@@ -371,6 +371,9 @@ declare global {
       getSscRegistration: (admNo: number) => Promise<any>;
       saveSscRegistration: (data: any) => Promise<any>;
       wipeAllData: (payload: { pin: string }) => Promise<{ wiped: boolean }>;
+      getAppVersion: () => Promise<{ version: string; isPackaged: boolean; updateState?: any }>;
+      checkForUpdates: () => Promise<{ status: string; version: string; latestVersion?: string; progress?: number; message?: string }>;
+      installUpdate: () => Promise<{ ok: boolean }>;
       getExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string }) => Promise<any[]>;
       saveExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string; rows: any[] }) => Promise<{ saved: number }>;
       getExamRemarks: () => Promise<any[]>;

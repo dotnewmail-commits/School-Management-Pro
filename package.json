@@ -10,7 +10,8 @@
     "electron:start": "vite build && electron .",
     "import-dbf": "python scripts/import_dbf.py",
     "dist:win": "vite build && electron-builder --win",
-    "release:win": "vite build && electron-builder --win --publish always"
+    "release:win": "vite build && electron-builder --win --publish always",
+    "release:patch": "npm version patch -m \"Release v%s\" && git push origin main --follow-tags && npm run release:win"
   },
   "build": {
     "appId": "com.dropsolution.schoolmanagementpro",

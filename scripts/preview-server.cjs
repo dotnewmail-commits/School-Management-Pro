@@ -333,6 +333,37 @@ function handleChannel(channel, arg) {
       return ledgerService.issuePdfDocument(db, arg || {});
     case 'pdf:logCirculation':
       return ledgerService.logPdfCirculation(db, arg || {});
+    case 'system:getAppVersion': {
+      const pkg = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
+      return { version: pkg.version || '1.0.0', isPackaged: false, updateState: { status: 'idle', version: pkg.version || '1.0.0' } };
+    }
+    case 'system:checkForUpdates': {
+      const pkg = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
+      const curVer = pkg.version || '1.0.0';
+      return fetch('https://api.github.com/repos/dotnewmail-commits/School-Management-Pro/releases/latest', {
+        headers: { 'User-Agent': 'School-Management-Pro' },
+      })
+        .then(async (r) => {
+          if (!r.ok) throw new Error('GitHub check failed');
+          const data = await r.json();
+          const latest = String(data.tag_name || '').replace(/^v/i, '') || curVer;
+          const isNewer = latest !== curVer;
+          return {
+            status: isNewer ? 'available' : 'not-available',
+            version: curVer,
+            latestVersion: latest,
+            message: isNewer ? `New release v${latest} is available on GitHub!` : `You are up to date (v${curVer}).`,
+          };
+        })
+        .catch(() => ({
+          status: 'not-available',
+          version: curVer,
+          latestVersion: curVer,
+          message: `Current version v${curVer} (connected to dotnewmail-commits/School-Management-Pro).`,
+        }));
+    }
+    case 'system:installUpdate':
+      return { ok: false };
     case 'sscReg:get':
       return feeBillQueries.getSscRegistration(db, arg);
     case 'sscReg:save':
@@ -385,10 +416,10 @@ async function start() {
       const channel = decodeURIComponent(req.url.slice(5));
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
-      req.on('end', () => {
+      req.on('end', async () => {
         try {
           const parsed = body ? JSON.parse(body) : {};
-          const result = handleChannel(channel, parsed.arg);
+          const result = await handleChannel(channel, parsed.arg);
           res.end(JSON.stringify({ ok: true, data: result }));
         } catch (err) {
           res.statusCode = 500;

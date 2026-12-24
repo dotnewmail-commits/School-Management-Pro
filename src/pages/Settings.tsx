@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Database, FileText, Image as ImageIcon, Keyboard, Lock, Palette, Save, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import { Check, Database, Download, FileText, Image as ImageIcon, Keyboard, Lock, Palette, RefreshCw, Save, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
 import { FeeBillSettings, SchoolSettings, VoucherTemplateId } from '../types';
 import { useEscapeHandler } from '../utils/shortcuts';
 import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
@@ -16,6 +16,9 @@ export const Settings: React.FC = () => {
   const [wiping, setWiping] = useState(false);
   const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedTheme());
   const [activeFont, setActiveFont] = useState<AppFontSize>(() => getSavedFontSize());
+  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [updateInfo, setUpdateInfo] = useState<{ status: string; latestVersion?: string; progress?: number; message?: string }>({ status: 'idle' });
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const changeTheme = (t: AppThemeId) => {
     setActiveTheme(t);
@@ -38,12 +41,27 @@ export const Settings: React.FC = () => {
   }, [wipeModalOpen]);
 
   const loadData = async () => {
-    const [st, bs] = await Promise.all([
+    const [st, bs, ver] = await Promise.all([
       window.api.getSettings(),
       window.api.getFeeBillSettings(),
+      window.api.getAppVersion().catch(() => ({ version: '1.0.0', updateState: { status: 'idle' } })),
     ]);
     setSettings(st);
     setBillSettings(bs);
+    if (ver?.version) setAppVersion(ver.version);
+    if (ver?.updateState) setUpdateInfo(ver.updateState);
+  };
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await window.api.checkForUpdates();
+      setUpdateInfo(res || { status: 'not-available' });
+    } catch (err: any) {
+      setUpdateInfo({ status: 'error', message: err?.message || 'Could not check for updates.' });
+    } finally {
+      setCheckingUpdate(false);
+    }
   };
 
   const selectVoucherTemplate = async (templateId: VoucherTemplateId) => {
@@ -167,6 +185,46 @@ export const Settings: React.FC = () => {
           <Check className="w-4 h-4" /> {msg}
         </div>
       )}
+
+      {/* Software Updates Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-600 shrink-0">
+            <RefreshCw className={`w-5 h-5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="font-bold text-slate-800 text-sm">Software Updates</h2>
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono text-[11px] font-bold">
+                v{appVersion}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {updateInfo.message || 'Connected to GitHub Releases (dotnewmail-commits/School-Management-Pro)'}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          {updateInfo.status === 'downloaded' && (
+            <button
+              type="button"
+              onClick={() => window.api.installUpdate()}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm"
+            >
+              <Download className="w-4 h-4" /> Restart &amp; Install Update
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCheckForUpdates}
+            disabled={checkingUpdate}
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+          </button>
+        </div>
+      </div>
 
       {/* Theme & Responsive Font Size Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">

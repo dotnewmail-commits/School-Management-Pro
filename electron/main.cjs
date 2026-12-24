@@ -160,14 +160,37 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+let updateState = {
+  status: 'idle',
+  version: '1.0.0',
+  latestVersion: '',
+  progress: 0,
+  message: '',
+};
+
 function setupAutoUpdater() {
+  updateState.version = app.getVersion();
   if (!app.isPackaged || !autoUpdater || process.argv.includes('--screenshot')) return;
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('checking-for-update', () => {
+    updateState = { ...updateState, status: 'checking', message: 'Checking GitHub Releases...' };
+  });
+  autoUpdater.on('update-available', (info) => {
+    updateState = { ...updateState, status: 'available', latestVersion: info?.version || '', message: `Update v${info?.version || ''} found. Downloading...` };
+  });
+  autoUpdater.on('update-not-available', (info) => {
+    updateState = { ...updateState, status: 'not-available', latestVersion: info?.version || app.getVersion(), message: `You are on the latest version (v${app.getVersion()}).` };
+  });
+  autoUpdater.on('download-progress', (p) => {
+    updateState = { ...updateState, status: 'downloading', progress: Math.round(p?.percent || 0), message: `Downloading update (${Math.round(p?.percent || 0)}%)...` };
+  });
   autoUpdater.on('error', (err) => {
     console.warn('[AutoUpdater] Check skipped/failed:', err?.message || err);
+    updateState = { ...updateState, status: 'error', message: err?.message || 'Could not reach GitHub Releases.' };
   });
   autoUpdater.on('update-downloaded', (info) => {
+    updateState = { ...updateState, status: 'downloaded', latestVersion: info?.version || '', progress: 100, message: `Update v${info?.version || ''} ready to install.` };
     const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     dialog.showMessageBox(win, {
       type: 'info',
@@ -190,6 +213,54 @@ function setupAutoUpdater() {
 
 function registerIpcHandlers() {
   // --- DASHBOARD & SETTINGS ---
+  ipcMain.handle('system:getAppVersion', () => ({
+    version: app.getVersion(),
+    isPackaged: app.isPackaged,
+    updateState,
+  }));
+  ipcMain.handle('system:checkForUpdates', async () => {
+    const curVer = app.getVersion();
+    if (!app.isPackaged || !autoUpdater) {
+      try {
+        const res = await fetch('https://api.github.com/repos/dotnewmail-commits/School-Management-Pro/releases/latest', {
+          headers: { 'User-Agent': 'School-Management-Pro' },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const latest = String(data.tag_name || '').replace(/^v/i, '');
+          const isNewer = latest && latest !== curVer;
+          updateState = {
+            ...updateState,
+            version: curVer,
+            latestVersion: latest || curVer,
+            status: isNewer ? 'available' : 'not-available',
+            message: isNewer
+              ? `New release v${latest} is available on GitHub!`
+              : `You are up to date (v${curVer}).`,
+          };
+          return updateState;
+        }
+      } catch {}
+      updateState = { ...updateState, version: curVer, status: 'not-available', message: `Current version v${curVer} (dev mode).` };
+      return updateState;
+    }
+    try {
+      updateState = { ...updateState, status: 'checking', message: 'Checking GitHub Releases...' };
+      await autoUpdater.checkForUpdates();
+      return updateState;
+    } catch (err) {
+      updateState = { ...updateState, status: 'error', message: err?.message || 'Failed to check for updates.' };
+      return updateState;
+    }
+  });
+  ipcMain.handle('system:installUpdate', () => {
+    if (app.isPackaged && autoUpdater && updateState.status === 'downloaded') {
+      autoUpdater.quitAndInstall();
+      return { ok: true };
+    }
+    return { ok: false };
+  });
+
   ipcMain.handle('dashboard:stats', () => feeBillQueries.getDashboardStats(db));
 
   ipcMain.handle('settings:get', () => feeBillQueries.getSchoolSettingsFull(db));
