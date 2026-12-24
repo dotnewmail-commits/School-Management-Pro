@@ -1,0 +1,707 @@
+const { app, BrowserWindow, ipcMain, dialog, protocol, session } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { execFile } = require('child_process');
+const db = require('./db.cjs');
+const studentQueries = require('./student-queries.cjs');
+const moduleQueries = require('./module-queries.cjs');
+const feeBillQueries = require('./fee-bill-queries.cjs');
+const ledgerService = require('./ledger-service.cjs');
+const examQueries = require('./exam-queries.cjs');
+const attendanceQueries = require('./attendance-queries.cjs');
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch {
+  // Optional in dev if not bundled
+}
+
+let mainWindow = null;
+let dbBaseDir = path.join(__dirname, '..');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'smp-media', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } },
+]);
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1380,
+    height: 860,
+    minWidth: 1100,
+    minHeight: 700,
+    title: 'School Management Pro — 2026-2027',
+    backgroundColor: '#f8fafc',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+
+  const isDev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
+  if (isDev) {
+    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  const ssIdx = process.argv.indexOf('--screenshot');
+  if (ssIdx !== -1 && process.argv[ssIdx + 1]) {
+    const outPath = process.argv[ssIdx + 1];
+    mainWindow.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        const img = await mainWindow.webContents.capturePage();
+        fs.writeFileSync(outPath, img.toPNG());
+        app.quit();
+      }, 1200);
+    });
+  }
+}
+
+function copyMissingDirFiles(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const destFile = path.join(destDir, entry.name);
+    if (!fs.existsSync(destFile)) {
+      fs.copyFileSync(path.join(srcDir, entry.name), destFile);
+    }
+  }
+}
+
+app.whenReady().then(async () => {
+  dbBaseDir = path.join(__dirname, '..');
+  if (app.isPackaged) {
+    dbBaseDir = app.getPath('userData');
+    const userDb = path.join(dbBaseDir, 'data', 'school.db');
+    const seedDb = path.join(process.resourcesPath, 'data', 'school.db');
+    if (!fs.existsSync(userDb) && fs.existsSync(seedDb)) {
+      fs.mkdirSync(path.dirname(userDb), { recursive: true });
+      fs.copyFileSync(seedDb, userDb);
+    }
+    copyMissingDirFiles(path.join(process.resourcesPath, 'data', 'assets'), path.join(dbBaseDir, 'data', 'assets'));
+    copyMissingDirFiles(path.join(process.resourcesPath, 'data', 'photos'), path.join(dbBaseDir, 'data', 'photos'));
+  }
+  await db.initDatabase(dbBaseDir);
+
+  protocol.handle('smp-media', (request) => {
+    try {
+      const url = new URL(request.url);
+      const pathname = decodeURIComponent(url.pathname || '');
+      if (pathname.startsWith('/asset/')) {
+        const name = path.basename(pathname.slice('/asset/'.length));
+        const candidates = [
+          path.join(dbBaseDir, 'data', 'assets', name),
+          app.isPackaged ? path.join(process.resourcesPath, 'data', 'assets', name) : null,
+          path.join(__dirname, '..', 'data', 'assets', name),
+        ].filter(Boolean);
+        for (const p of candidates) {
+          if (fs.existsSync(p)) {
+            const ext = path.extname(name).toLowerCase();
+            const mime = ext === '.png' ? 'image/png' : ext === '.svg' ? 'image/svg+xml' : 'image/jpeg';
+            return new Response(fs.readFileSync(p), { headers: { 'Content-Type': mime } });
+          }
+        }
+        return new Response('', { status: 404 });
+      }
+      if (pathname.startsWith('/photo/')) {
+        const admNo = path.basename(pathname.slice('/photo/'.length));
+        const row = db.queryOne('SELECT photo_path FROM students WHERE admission_no = ?', [Number(admNo)]);
+        const candidates = [
+          row?.photo_path,
+          path.join(dbBaseDir, 'data', 'photos', `student${admNo}.jpg`),
+          app.isPackaged ? path.join(process.resourcesPath, 'data', 'photos', `student${admNo}.jpg`) : null,
+          path.join(__dirname, '..', 'data', 'photos', `student${admNo}.jpg`),
+        ].filter(Boolean);
+        for (const p of candidates) {
+          if (fs.existsSync(p)) {
+            return new Response(fs.readFileSync(p), { headers: { 'Content-Type': 'image/jpeg' } });
+          }
+        }
+        return new Response('', { status: 404 });
+      }
+    } catch {}
+    return new Response('', { status: 404 });
+  });
+
+  session.defaultSession.webRequest.onBeforeRequest(
+    { urls: ['file:///*/api/asset/*', 'file:///*/api/photo/*', 'file://*/api/asset/*', 'file://*/api/photo/*'] },
+    (details, callback) => {
+      const idx = details.url.indexOf('/api/');
+      if (idx !== -1) {
+        const sub = details.url.slice(idx + '/api/'.length).split('?')[0];
+        callback({ redirectURL: `smp-media://local/${sub}` });
+        return;
+      }
+      callback({});
+    }
+  );
+
+  // Register custom protocol to safely serve local student photos
+  protocol.registerFileProtocol('local-photo', (request, callback) => {
+    const filePath = decodeURIComponent(request.url.replace('local-photo://', ''));
+    callback({ path: filePath });
+  });
+
+  registerIpcHandlers();
+  createWindow();
+  setupAutoUpdater();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+function setupAutoUpdater() {
+  if (!app.isPackaged || !autoUpdater || process.argv.includes('--screenshot')) return;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('error', (err) => {
+    console.warn('[AutoUpdater] Check skipped/failed:', err?.message || err);
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    dialog.showMessageBox(win, {
+      type: 'info',
+      title: 'Update Ready',
+      message: `School Management Pro v${info?.version || 'new'} has been downloaded.`,
+      detail: 'Restart the application now to install the update?',
+      buttons: ['Restart & Update', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    }).then((res) => {
+      if (res.response === 0) {
+        autoUpdater.quitAndInstall();
+      }
+    }).catch(() => {});
+  });
+  setTimeout(() => {
+    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+  }, 4000);
+}
+
+function registerIpcHandlers() {
+  // --- DASHBOARD & SETTINGS ---
+  ipcMain.handle('dashboard:stats', () => feeBillQueries.getDashboardStats(db));
+
+  ipcMain.handle('settings:get', () => feeBillQueries.getSchoolSettingsFull(db));
+  ipcMain.handle('settings:update', (_e, data) => {
+    const appRoot = app.isPackaged ? app.getPath('userData') : path.join(__dirname, '..');
+    return feeBillQueries.saveSchoolSettingsFull(db, data, appRoot);
+  });
+
+  // --- CLASSES ---
+  ipcMain.handle('classes:list', () => db.queryAll("SELECT * FROM classes ORDER BY class_name, section"));
+  ipcMain.handle('classes:add', (_e, data) => {
+    return db.runSql(
+      "INSERT OR IGNORE INTO classes (class_name, section, class_teacher, monthly_fee) VALUES (?, ?, ?, ?)",
+      [data.class_name, data.section || 'A', data.class_teacher || '', Number(data.monthly_fee) || 0]
+    );
+  });
+  ipcMain.handle('classes:delete', (_e, id) => db.runSql("DELETE FROM classes WHERE id = ?", [id]));
+
+  // --- STUDENTS ---
+  ipcMain.handle('students:list', (_e, filters = {}) => {
+    let sql = "SELECT * FROM students WHERE 1=1";
+    const params = [];
+    if (filters.search) {
+      sql += " AND (name LIKE ? OR father_name LIKE ? OR CAST(admission_no AS TEXT) LIKE ? OR mobile LIKE ? OR COALESCE(family_no,'') LIKE ? OR REPLACE(REPLACE(COALESCE(father_nic,''),'-',''),' ','') LIKE ?)";
+      const q = `%${filters.search}%`;
+      const nicQ = `%${String(filters.search).replace(/[\s-]/g, '')}%`;
+      params.push(q, q, q, q, q, nicQ);
+    }
+    if (filters.class_name && filters.class_name !== 'All') {
+      sql += " AND class_name = ?";
+      params.push(filters.class_name);
+    }
+    if (filters.section && filters.section !== 'All') {
+      sql += " AND section = ?";
+      params.push(filters.section);
+    }
+    if (filters.status && filters.status !== 'All') {
+      sql += " AND status = ?";
+      params.push(filters.status);
+    }
+    sql += " ORDER BY admission_no DESC";
+    return db.queryAll(sql, params);
+  });
+
+  ipcMain.handle('students:nextAdmNo', () => {
+    const row = db.queryOne("SELECT COALESCE(MAX(admission_no), 0) + 1 as nextNo FROM students");
+    return row ? row.nextNo : 1;
+  });
+
+  ipcMain.handle('students:meta', () => studentQueries.getStudentMeta(db));
+  ipcMain.handle('students:findByField', (_e, payload) => studentQueries.findStudentByField(db, payload));
+  ipcMain.handle('students:create', (_e, s) => studentQueries.createStudent(db, s));
+  ipcMain.handle('students:update', (_e, s) => studentQueries.updateStudent(db, s));
+  ipcMain.handle('students:savePhoto', (_e, payload) => {
+    const baseDir = app.isPackaged ? app.getPath('userData') : path.join(__dirname, '..');
+    return studentQueries.saveStudentPhoto(db, baseDir, payload);
+  });
+
+  ipcMain.handle('students:delete', (_e, id) => db.runSql("DELETE FROM students WHERE id = ?", [id]));
+
+  // --- FEES & TRANSACTIONS ---
+  ipcMain.handle('fees:transactions', (_e, filters = {}) => {
+    feeBillQueries.reconcileUnlinkedTransactions(db);
+    return feeBillQueries.listFeeTransactions(db, filters);
+  });
+
+  ipcMain.handle('fees:bills', (_e, filters = {}) => {
+    let sql = "SELECT * FROM fee_bills WHERE 1=1";
+    const params = [];
+    if (filters.search) {
+      sql += " AND (student_name LIKE ? OR CAST(admission_no AS TEXT) LIKE ?)";
+      const q = `%${filters.search}%`;
+      params.push(q, q);
+    }
+    if (filters.month_name && filters.month_name !== 'All') {
+      sql += " AND month_name = ?";
+      params.push(filters.month_name);
+    }
+    if (filters.status && filters.status !== 'All') {
+      sql += " AND status = ?";
+      params.push(filters.status);
+    }
+    sql += " ORDER BY id DESC LIMIT 500";
+    return db.queryAll(sql, params);
+  });
+
+  ipcMain.handle('fees:collect', (_e, tx) => feeBillQueries.collectFeePayment(db, tx));
+
+  ipcMain.handle('fees:deleteTransaction', (_e, id) => feeBillQueries.deleteFeeTransaction(db, id));
+
+  ipcMain.handle('fees:generateMonthlyBills', (_e, { month_name, default_fee }) => {
+    const activeStudents = db.queryAll("SELECT * FROM students WHERE status = 'Active'");
+    let created = 0;
+    const today = new Date().toISOString().slice(0, 10);
+    const due = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+    db.runBatch(() => {
+      for (const s of activeStudents) {
+        const fee = Number(s.monthly_fee) > 0 ? Number(s.monthly_fee) : Number(default_fee || 2500);
+        const exists = db.queryOne(
+          "SELECT id FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?",
+          [s.admission_no, month_name, s.session || '2026-2027']
+        );
+        if (!exists) {
+          db.getDb().run(
+            `INSERT INTO fee_bills (
+              admission_no, student_name, father_name, class_name, section,
+              month_name, session, tuition_fee, total_amount, paid_amount, balance,
+              issue_date, due_date, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'Unpaid')`,
+            [
+              s.admission_no, s.name, s.father_name, s.class_name, s.section,
+              month_name, s.session || '2026-2027', fee, fee, fee, today, due
+            ]
+          );
+          created++;
+        }
+      }
+    });
+    return { created };
+  });
+
+  // --- ATTENDANCE ---
+  ipcMain.handle('attendance:getByClassDate', (_e, { class_name, section, att_date }) => {
+    let sql = `
+      SELECT s.admission_no, s.name, s.father_name, s.class_name, s.section,
+             COALESCE(a.status, 'P') as status, COALESCE(a.remarks, '') as remarks
+      FROM students s
+      LEFT JOIN student_attendance a ON a.admission_no = s.admission_no AND a.att_date = ?
+      WHERE s.status = 'Active'
+    `;
+    const params = [att_date];
+    if (class_name && class_name !== 'All') {
+      sql += " AND s.class_name = ?";
+      params.push(class_name);
+    }
+    if (section && section !== 'All') {
+      sql += " AND s.section = ?";
+      params.push(section);
+    }
+    sql += " ORDER BY s.admission_no ASC";
+    return db.queryAll(sql, params);
+  });
+
+  ipcMain.handle('attendance:saveBatch', (_e, { att_date, records }) => {
+    return db.runBatch(() => {
+      for (const r of records) {
+        db.getDb().run(
+          `INSERT INTO student_attendance (admission_no, student_name, class_name, section, att_date, status, remarks)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(admission_no, att_date) DO UPDATE SET status=excluded.status, remarks=excluded.remarks`,
+          [r.admission_no, r.name, r.class_name, r.section, att_date, r.status, r.remarks || '']
+        );
+      }
+      return { saved: records.length };
+    });
+  });
+
+  // --- STAFF ---
+  ipcMain.handle('staff:list', () => db.queryAll("SELECT * FROM staff ORDER BY id DESC"));
+  ipcMain.handle('staff:create', (_e, st) => {
+    return db.runSql(
+      `INSERT INTO staff (code, name, father_name, designation, mobile, class_assigned, basic_salary, joining_date, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        Number(st.code) || Math.floor(1000 + Math.random() * 9000),
+        st.name, st.father_name || '', st.designation || 'Teacher',
+        st.mobile || '', st.class_assigned || '', Number(st.basic_salary) || 0,
+        st.joining_date || new Date().toISOString().slice(0, 10), st.status || 'Active'
+      ]
+    );
+  });
+  ipcMain.handle('staff:delete', (_e, id) => db.runSql("DELETE FROM staff WHERE id = ?", [id]));
+
+  // --- EXAMS & RESULTS ---
+  ipcMain.handle('exams:list', (_e, filters = {}) => {
+    let sql = "SELECT * FROM exam_results WHERE 1=1";
+    const params = [];
+    if (filters.class_name && filters.class_name !== 'All') {
+      sql += " AND class_name = ?";
+      params.push(filters.class_name);
+    }
+    if (filters.exam_name && filters.exam_name !== 'All') {
+      sql += " AND exam_name = ?";
+      params.push(filters.exam_name);
+    }
+    if (filters.admission_no) {
+      sql += " AND admission_no = ?";
+      params.push(Number(filters.admission_no));
+    }
+    sql += " ORDER BY id DESC LIMIT 500";
+    return db.queryAll(sql, params);
+  });
+
+  ipcMain.handle('exams:add', (_e, r) => {
+    const tot = Number(r.total_marks) || 100;
+    const obt = Number(r.obtained_marks) || 0;
+    const pct = tot > 0 ? Math.round((obt / tot) * 1000) / 10 : 0;
+    const grade = pct >= 90 ? 'A+' : pct >= 80 ? 'A' : pct >= 70 ? 'B' : pct >= 60 ? 'C' : pct >= 50 ? 'D' : 'F';
+    return db.runSql(
+      `INSERT INTO exam_results (
+        admission_no, student_name, father_name, class_name, section, session,
+        exam_name, subject, total_marks, obtained_marks, percentage, grade, exam_date
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        Number(r.admission_no), r.student_name, r.father_name || '', r.class_name, r.section || 'A',
+        r.session || '2026-2027', r.exam_name || 'Term Exam', r.subject, tot, obt, pct, grade,
+        r.exam_date || new Date().toISOString().slice(0, 10)
+      ]
+    );
+  });
+
+  ipcMain.handle('exams:delete', (_e, id) => db.runSql("DELETE FROM exam_results WHERE id = ?", [id]));
+
+  // --- TIMETABLE ---
+  ipcMain.handle('timetable:list', () => db.queryAll("SELECT * FROM timetable ORDER BY day_of_week, period_no"));
+  ipcMain.handle('timetable:add', (_e, t) => {
+    return db.runSql(
+      "INSERT INTO timetable (teacher_name, class_name, section, day_of_week, period_no, subject, time_slot) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [t.teacher_name, t.class_name, t.section || 'A', t.day_of_week, Number(t.period_no), t.subject, t.time_slot || '']
+    );
+  });
+  ipcMain.handle('timetable:delete', (_e, id) => db.runSql("DELETE FROM timetable WHERE id = ?", [id]));
+
+  // --- CERTIFICATES ---
+  ipcMain.handle('certificates:list', (_e, search = '') => {
+    if (search) {
+      const q = `%${search}%`;
+      return db.queryAll(
+        "SELECT * FROM certificates WHERE student_name LIKE ? OR CAST(admission_no AS TEXT) LIKE ? ORDER BY id DESC LIMIT 300",
+        [q, q]
+      );
+    }
+    return db.queryAll("SELECT * FROM certificates ORDER BY id DESC LIMIT 300");
+  });
+
+  ipcMain.handle('certificates:issue', (_e, c) => {
+    return db.runSql(
+      `INSERT INTO certificates (cert_no, admission_no, student_name, father_name, class_name, section, dob, reg_no, cert_type, issue_date, remarks, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Issued')`,
+      [
+        c.cert_no || ('CERT-' + Date.now().toString().slice(-5)),
+        Number(c.admission_no), c.student_name, c.father_name || '', c.class_name || '',
+        c.section || 'A', c.dob || '', c.reg_no || '', c.cert_type || 'School Leaving Certificate',
+        c.issue_date || new Date().toISOString().slice(0, 10), c.remarks || ''
+      ]
+    );
+  });
+
+  // --- LIBRARY ---
+  ipcMain.handle('library:books', () => db.queryAll("SELECT * FROM library_books ORDER BY id DESC"));
+  ipcMain.handle('library:addBook', (_e, b) => {
+    const copies = Number(b.total_copies) || 1;
+    return db.runSql(
+      "INSERT INTO library_books (title, author, class_level, total_copies, available_copies, price, remarks) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [b.title, b.author || '', b.class_level || '', copies, copies, Number(b.price) || 0, b.remarks || '']
+    );
+  });
+  ipcMain.handle('library:issues', () => db.queryAll("SELECT * FROM book_issues ORDER BY id DESC"));
+  ipcMain.handle('library:issueBook', (_e, data) => {
+    return db.runBatch(() => {
+      db.getDb().run(
+        "INSERT INTO book_issues (book_id, book_title, admission_no, student_name, issue_date, due_date, status) VALUES (?, ?, ?, ?, ?, ?, 'Issued')",
+        [data.book_id, data.book_title, Number(data.admission_no), data.student_name, data.issue_date || new Date().toISOString().slice(0, 10), data.due_date || '']
+      );
+      db.getDb().run("UPDATE library_books SET available_copies = MAX(0, available_copies - 1) WHERE id = ?", [data.book_id]);
+    });
+  });
+  ipcMain.handle('library:returnBook', (_e, { issue_id, book_id }) => {
+    return db.runBatch(() => {
+      db.getDb().run("UPDATE book_issues SET status='Returned', return_date=? WHERE id=?", [new Date().toISOString().slice(0, 10), issue_id]);
+      db.getDb().run("UPDATE library_books SET available_copies = available_copies + 1 WHERE id = ?", [book_id]);
+    });
+  });
+
+  // --- VISITORS ---
+  ipcMain.handle('visitors:list', () => db.queryAll("SELECT * FROM visitors ORDER BY id DESC LIMIT 200"));
+  ipcMain.handle('visitors:add', (_e, v) => {
+    return db.runSql(
+      "INSERT INTO visitors (visitor_name, phone, nic, visit_to, purpose, visit_date, time_in) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [v.visitor_name, v.phone || '', v.nic || '', v.visit_to || '', v.purpose || '', v.visit_date || new Date().toISOString().slice(0, 10), v.time_in || new Date().toTimeString().slice(0, 5)]
+    );
+  });
+  ipcMain.handle('visitors:checkout', (_e, id) => {
+    return db.runSql("UPDATE visitors SET time_out = ? WHERE id = ?", [new Date().toTimeString().slice(0, 5), id]);
+  });
+
+  // --- EXPENSES & CASH HEADS ---
+  ipcMain.handle('expenses:heads', () => db.queryAll("SELECT * FROM cash_heads ORDER BY head_name"));
+  ipcMain.handle('expenses:list', () => db.queryAll("SELECT * FROM expenses ORDER BY id DESC LIMIT 200"));
+  ipcMain.handle('expenses:add', (_e, ex) => {
+    return db.runSql(
+      "INSERT INTO expenses (voucher_no, head_name, description, amount, expense_date, paid_to, payment_method) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [ex.voucher_no || ('V-' + Date.now().toString().slice(-5)), ex.head_name, ex.description || '', Number(ex.amount) || 0, ex.expense_date || new Date().toISOString().slice(0, 10), ex.paid_to || '', ex.payment_method || 'Cash']
+    );
+  });
+
+  // --- DBF RE-IMPORT ---
+  ipcMain.handle('system:reimportDbf', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select DBF Data Folder (e.g. d:\\688\\data\\2026-2027)',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || !res.filePaths.length) return { canceled: true };
+    const folder = res.filePaths[0];
+    const scriptPath = path.join(__dirname, '..', 'scripts', 'import_dbf.py');
+    return new Promise((resolve, reject) => {
+      execFile('python', [scriptPath, folder], async (err, stdout, stderr) => {
+        if (err) return reject(new Error(stderr || err.message));
+        await db.initDatabase(path.join(__dirname, '..'));
+        resolve({ canceled: false, output: stdout });
+      });
+    });
+  });
+
+  // --- PRINT CURRENT VIEW ---
+  ipcMain.handle('system:print', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (win) win.webContents.print({ silent: false, printBackground: true });
+  });
+
+  ipcMain.handle('system:savePdf', async (event, payload = {}) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (!win) return { canceled: true };
+    const safeName = String(payload.title || 'School-Report')
+      .replace(/[\\/:*?"<>|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'School-Report';
+    const res = await dialog.showSaveDialog(win, {
+      title: 'Save as PDF',
+      defaultPath: `${safeName}.pdf`,
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    });
+    if (res.canceled || !res.filePath) return { canceled: true };
+    const paper = String(payload.paperSize || 'A4 portrait').toLowerCase();
+    const landscape = paper.includes('landscape');
+    const pageSize = paper.includes('legal') ? 'Legal' : 'A4';
+    const pdfBuffer = await win.webContents.printToPDF({
+      printBackground: true,
+      landscape,
+      pageSize,
+      margins: { top: 0.2, bottom: 0.2, left: 0.2, right: 0.2 },
+    });
+    fs.writeFileSync(res.filePath, pdfBuffer);
+    return { canceled: false, filePath: res.filePath };
+  });
+
+  // --- DEFINE FORM FIELDS ---
+  ipcMain.handle('formFields:get', () => {
+    const config = db.queryOne("SELECT * FROM form_field_config WHERE id = 1") || {
+      bank_account_no: '',
+      session_start_month: 'March',
+      month_language: 'English',
+    };
+    const rows = db.queryAll("SELECT * FROM form_fields ORDER BY sr_no ASC");
+    return { config, rows };
+  });
+
+  ipcMain.handle('formFields:save', (_e, { config, rows }) => {
+    return db.runBatch(() => {
+      db.getDb().run(
+        "UPDATE form_field_config SET bank_account_no=?, session_start_month=?, month_language=? WHERE id=1",
+        [config.bank_account_no || '', config.session_start_month || 'March', config.month_language || 'English']
+      );
+      for (const r of rows) {
+        db.getDb().run(
+          `INSERT INTO form_fields (
+            sr_no, session_name, level_name, gender, status, designation, dep_board,
+            medium, blood_group, religion, condition_val, last_date_of_fee, fine_per_day,
+            banks_copy, school_copy, student_copy, currency, slip_record, show_fee_status,
+            board_name, school_code, student_addresses
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(sr_no) DO UPDATE SET
+            session_name=excluded.session_name, level_name=excluded.level_name, gender=excluded.gender,
+            status=excluded.status, designation=excluded.designation, dep_board=excluded.dep_board,
+            medium=excluded.medium, blood_group=excluded.blood_group, religion=excluded.religion,
+            condition_val=excluded.condition_val, last_date_of_fee=excluded.last_date_of_fee,
+            fine_per_day=excluded.fine_per_day, banks_copy=excluded.banks_copy,
+            school_copy=excluded.school_copy, student_copy=excluded.student_copy,
+            currency=excluded.currency, slip_record=excluded.slip_record,
+            show_fee_status=excluded.show_fee_status, board_name=excluded.board_name,
+            school_code=excluded.school_code, student_addresses=excluded.student_addresses`,
+          [
+            r.sr_no, r.session_name || '', r.level_name || '', r.gender || '', r.status || '',
+            r.designation || '', r.dep_board || '', r.medium || '', r.blood_group || '',
+            r.religion || '', r.condition_val || '', Number(r.last_date_of_fee) || 10,
+            Number(r.fine_per_day) || 0, r.banks_copy || '', r.school_copy || '',
+            r.student_copy || '', r.currency || 'Rs.', r.slip_record || '',
+            r.show_fee_status || '', r.board_name || '', r.school_code || '', r.student_addresses || ''
+          ]
+        );
+      }
+      return { saved: true };
+    });
+  });
+
+  ipcMain.handle('medical:get', (_e, admNo) => moduleQueries.getMedicalHistory(db, admNo));
+  ipcMain.handle('medical:save', (_e, m) => moduleQueries.saveMedicalHistory(db, m));
+  ipcMain.handle('calendar:list', () => moduleQueries.listCalendar(db));
+  ipcMain.handle('calendar:add', (_e, c) => moduleQueries.addCalendar(db, c));
+  ipcMain.handle('calendar:delete', (_e, id) => moduleQueries.deleteCalendar(db, id));
+  ipcMain.handle('classBooks:list', (_e, f) => moduleQueries.listClassBooks(db, f));
+  ipcMain.handle('classBooks:add', (_e, b) => moduleQueries.addClassBook(db, b));
+  ipcMain.handle('classBooks:delete', (_e, id) => moduleQueries.deleteClassBook(db, id));
+  ipcMain.handle('pos:listSales', () => moduleQueries.listPosSales(db));
+  ipcMain.handle('pos:listUdharPayments', () => moduleQueries.listUdharPayments(db));
+  ipcMain.handle('pos:createSale', (_e, sale) => moduleQueries.createPosSale(db, sale));
+  ipcMain.handle('pos:payUdhar', (_e, payload) => moduleQueries.payPosUdhar(db, payload));
+  ipcMain.handle('defineFee:get', () => moduleQueries.getDefineFee(db));
+  ipcMain.handle('defineFee:save', (_e, payload) => moduleQueries.saveDefineFee(db, payload));
+  ipcMain.handle('feeBills:getSettings', () => feeBillQueries.getFeeBillSettings(db));
+  ipcMain.handle('feeBills:saveSettings', (_e, cfg) => feeBillQueries.saveFeeBillSettings(db, cfg));
+  ipcMain.handle('feeBills:listDetailed', (_e, payload) => feeBillQueries.listFeeBillsDetailed(db, payload));
+  ipcMain.handle('feeBills:saveBatch', (_e, payload) => feeBillQueries.saveFeeBillsBatch(db, payload));
+  ipcMain.handle('feeBills:history', (_e, payload) => feeBillQueries.getStudentPaymentHistory(db, payload.admission_no, payload.session));
+  ipcMain.handle('feeBills:makeNewMonth', (_e, payload) => feeBillQueries.makeNewMonthTerm(db, payload));
+  ipcMain.handle('feeBills:prevMonthBalances', (_e, payload) => feeBillQueries.getPreviousMonthBillsMap(db, payload.prev_month, payload.session));
+  ipcMain.handle('feeBills:linkFamily', (_e, payload) => feeBillQueries.linkFamilySiblings(db, payload || {}));
+  ipcMain.handle('feeBills:autoLinkSiblings', () => feeBillQueries.autoLinkSiblingsByParent(db));
+  ipcMain.handle('fees:familyReport', (_e, payload) => feeBillQueries.getFamilyFeeReport(db, payload || {}));
+  ipcMain.handle('ledger:reverseReceipt', (_e, payload) => ledgerService.reverseReceiptTransaction(db, payload.id, payload.reason, payload.actor_id));
+  ipcMain.handle('ledger:editReceipt', (_e, payload) => ledgerService.editReceiptTransaction(db, payload || {}));
+  ipcMain.handle('ledger:reconciliationSummary', (_e, payload) => ledgerService.getReconciliationSummary(db, payload || {}));
+  ipcMain.handle('ledger:studentKhata', (_e, payload) => ledgerService.getStudentKhata(db, payload || {}));
+  ipcMain.handle('pdf:issueDocument', (_e, payload) => ledgerService.issuePdfDocument(db, payload || {}));
+  ipcMain.handle('pdf:logCirculation', (_e, payload) => ledgerService.logPdfCirculation(db, payload || {}));
+  ipcMain.handle('sscReg:get', (_e, admNo) => feeBillQueries.getSscRegistration(db, admNo));
+  ipcMain.handle('sscReg:save', (_e, data) => feeBillQueries.saveSscRegistration(db, data));
+  ipcMain.handle('system:wipeAllData', (_e, payload) => feeBillQueries.wipeAllOperationalData(db, payload?.pin, dbBaseDir));
+
+  ipcMain.handle('examSettings:getSubjects', (_e, payload) => examQueries.getExamSubjects(db, payload || {}));
+  ipcMain.handle('examSettings:saveSubjects', (_e, payload) => examQueries.saveExamSubjects(db, payload || {}));
+  ipcMain.handle('examSettings:getRemarks', () => examQueries.getExamRemarksBank(db));
+  ipcMain.handle('examSettings:saveRemarks', (_e, rows) => examQueries.saveExamRemarksBank(db, rows || []));
+  ipcMain.handle('examSettings:getGrading', () => examQueries.getExamGradingRules(db));
+  ipcMain.handle('examSettings:saveGrading', (_e, rows) => examQueries.saveExamGradingRules(db, rows || []));
+  ipcMain.handle('examSettings:getDatesheet', (_e, payload) => examQueries.getExamDatesheet(db, payload || {}));
+  ipcMain.handle('examSettings:saveDatesheet', (_e, payload) => examQueries.saveExamDatesheet(db, payload || {}));
+  ipcMain.handle('examSettings:listAllDatesheets', (_e, payload) => examQueries.listAllDatesheets(db, payload || {}));
+  ipcMain.handle('examGrid:get', (_e, payload) => examQueries.getExamMarksGrid(db, payload || {}));
+  ipcMain.handle('examGrid:save', (_e, payload) => examQueries.saveExamMarksGrid(db, payload || {}));
+  ipcMain.handle('examGrid:allSession', (_e, payload) => examQueries.getAllSessionMarks(db, payload || {}));
+  ipcMain.handle('examConduct:get', (_e, payload) => examQueries.getConductAssessment(db, payload || {}));
+  ipcMain.handle('examConduct:save', (_e, payload) => examQueries.saveConductAssessment(db, payload || {}));
+  ipcMain.handle('attMonthly:getStudents', (_e, payload) => attendanceQueries.getMonthlyStudentAttendance(db, payload || {}));
+  ipcMain.handle('attMonthly:saveStudents', (_e, payload) => attendanceQueries.saveMonthlyStudentAttendance(db, payload || {}));
+  ipcMain.handle('attMonthly:getStaff', (_e, payload) => attendanceQueries.getMonthlyStaffAttendance(db, payload || {}));
+  ipcMain.handle('attMonthly:saveStaff', (_e, payload) => attendanceQueries.saveMonthlyStaffAttendance(db, payload || {}));
+
+  ipcMain.handle('system:openBookPosWindow', () => {
+    const posWin = new BrowserWindow({
+      width: 1380,
+      height: 860,
+      minWidth: 1024,
+      minHeight: 680,
+      title: 'KitabPOS — Bookshop & Stationery Suite',
+      backgroundColor: '#F6F7F9',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    posWin.setMenuBarVisibility(false);
+    const isDev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
+    if (isDev) {
+      posWin.loadURL(`${process.env.VITE_DEV_SERVER_URL}kitabpos/index.html`);
+    } else {
+      posWin.loadFile(path.join(__dirname, '..', 'dist', 'kitabpos', 'index.html'));
+    }
+  });
+
+  ipcMain.handle('system:openModuleWindow', (_e, { mode, title } = {}) => {
+    const modWin = new BrowserWindow({
+      width: 1400,
+      height: 860,
+      minWidth: 1080,
+      minHeight: 680,
+      title: title || 'School Management Pro',
+      backgroundColor: '#f1f6bc',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    modWin.setMenuBarVisibility(false);
+    const isDev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
+    if (isDev) {
+      modWin.loadURL(`${process.env.VITE_DEV_SERVER_URL}?mode=${encodeURIComponent(mode)}`);
+    } else {
+      modWin.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { search: `mode=${encodeURIComponent(mode)}` });
+    }
+  });
+
+  ipcMain.handle('system:openFeeBillWindow', () => {
+    const fbWin = new BrowserWindow({
+      width: 1400,
+      height: 840,
+      minWidth: 1100,
+      minHeight: 680,
+      title: 'MAKE FEE BILL',
+      backgroundColor: '#f1f6bc',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    fbWin.setMenuBarVisibility(false);
+    const isDev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
+    if (isDev) {
+      fbWin.loadURL(`${process.env.VITE_DEV_SERVER_URL}?mode=feebill`);
+    } else {
+      fbWin.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { search: 'mode=feebill' });
+    }
+  });
+}

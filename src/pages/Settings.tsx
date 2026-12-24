@@ -1,0 +1,517 @@
+import React, { useEffect, useState } from 'react';
+import { Check, Database, FileText, Image as ImageIcon, Keyboard, Lock, Palette, Save, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import { FeeBillSettings, SchoolSettings, VoucherTemplateId } from '../types';
+import { useEscapeHandler } from '../utils/shortcuts';
+import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
+import { VOUCHER_TEMPLATES } from '../utils/voucherTemplates';
+import { showToast } from '../utils/toast';
+
+export const Settings: React.FC = () => {
+  const [settings, setSettings] = useState<SchoolSettings | null>(null);
+  const [billSettings, setBillSettings] = useState<FeeBillSettings | null>(null);
+  const [msg, setMsg] = useState('');
+  const [wipeModalOpen, setWipeModalOpen] = useState(false);
+  const [wipePin, setWipePin] = useState('');
+  const [wipeError, setWipeError] = useState('');
+  const [wiping, setWiping] = useState(false);
+  const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedTheme());
+  const [activeFont, setActiveFont] = useState<AppFontSize>(() => getSavedFontSize());
+
+  const changeTheme = (t: AppThemeId) => {
+    setActiveTheme(t);
+    applyThemeToDom(t, activeFont);
+    window.dispatchEvent(new CustomEvent('app:theme-change', { detail: { theme: t, fontSize: activeFont } }));
+  };
+
+  const changeFont = (f: AppFontSize) => {
+    setActiveFont(f);
+    applyThemeToDom(activeTheme, f);
+    window.dispatchEvent(new CustomEvent('app:theme-change', { detail: { theme: activeTheme, fontSize: f } }));
+  };
+
+  useEscapeHandler(() => {
+    if (wipeModalOpen) {
+      setWipeModalOpen(false);
+      return true;
+    }
+    return false;
+  }, [wipeModalOpen]);
+
+  const loadData = async () => {
+    const [st, bs] = await Promise.all([
+      window.api.getSettings(),
+      window.api.getFeeBillSettings(),
+    ]);
+    setSettings(st);
+    setBillSettings(bs);
+  };
+
+  const selectVoucherTemplate = async (templateId: VoucherTemplateId) => {
+    if (!billSettings) return;
+    const next = { ...billSettings, voucher_template: templateId };
+    setBillSettings(next);
+    await window.api.saveFeeBillSettings(next);
+    const tplName = VOUCHER_TEMPLATES.find((t) => t.id === templateId)?.name || templateId;
+    setMsg(`Voucher template updated to "${tplName}".`);
+    setTimeout(() => setMsg(''), 3500);
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    await window.api.updateSettings(settings);
+    setMsg('School profile, administrator, logo, stamp & signatures saved across all documents.');
+    setTimeout(() => setMsg(''), 4000);
+  };
+
+  const handleImageUpload = (
+    field: 'logo_data' | 'principal_sig_data' | 'accountant_sig_data' | 'stamp_data',
+    file?: File
+  ) => {
+    if (!file || !settings) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setSettings({ ...settings, [field]: String(reader.result || '') });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleWipeAllData = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWipeError('');
+    if (!wipePin.trim()) {
+      setWipeError('Please enter your Security PIN.');
+      return;
+    }
+    setWiping(true);
+    try {
+      await window.api.wipeAllData({ pin: wipePin.trim() });
+      setWipeModalOpen(false);
+      setWipePin('');
+      setMsg('All operational data (students, bills, payments, attendance, exams & POS) has been removed. Classes, Define Fee & Settings were kept.');
+      setTimeout(() => setMsg(''), 6000);
+    } catch (err: any) {
+      setWipeError(err?.message || 'Incorrect PIN or wipe failed.');
+    } finally {
+      setWiping(false);
+    }
+  };
+
+  const handleReimport = async () => {
+    if (!confirm('This will re-import all DBF tables from the selected folder into SQLite. Continue?')) return;
+    const res = await window.api.reimportDbf();
+    if (!res.canceled) {
+      showToast('DBF Re-import complete!', 'success');
+      loadData();
+    }
+  };
+
+  if (!settings) return null;
+
+  const assetBoxes: {
+    field: 'logo_data' | 'principal_sig_data' | 'accountant_sig_data' | 'stamp_data';
+    title: string;
+    hint: string;
+    fallbackUrl: string;
+  }[] = [
+    {
+      field: 'logo_data',
+      title: 'School Logo / Monogram',
+      hint: 'Auto-prints on all Fee Bills, Certificates, Forms & Reports',
+      fallbackUrl: '/api/asset/mono.jpg',
+    },
+    {
+      field: 'principal_sig_data',
+      title: "Principal's Signature",
+      hint: 'Auto-prints on Certificates, Fee Registers & Summaries',
+      fallbackUrl: '/api/asset/principal-sig.png',
+    },
+    {
+      field: 'accountant_sig_data',
+      title: 'Accountant / Authorized Signature',
+      hint: 'Auto-prints on Fee Vouchers & Fee Collection Receipts',
+      fallbackUrl: '/api/asset/accountant-sig.png',
+    },
+    {
+      field: 'stamp_data',
+      title: 'Official School Stamp',
+      hint: 'Auto-prints on Vouchers, Certificates & Leaving Forms',
+      fallbackUrl: '/api/asset/stamp.png',
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">School Settings &amp; Document Branding</h1>
+          <p className="text-xs text-slate-500">
+            Configure institution details, administrator name, school logo, stamp, and signatures — automatically shown on all printed documents
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent('app:open-shortcuts'))}
+          className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm"
+        >
+          <Keyboard className="w-4 h-4 text-amber-400" /> View Shortcut Keys &amp; ESC Integration (F1)
+        </button>
+      </div>
+
+      {msg && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-xl flex items-center gap-2">
+          <Check className="w-4 h-4" /> {msg}
+        </div>
+      )}
+
+      {/* Theme & Responsive Font Size Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <Palette className="w-5 h-5 text-indigo-600" />
+            <div>
+              <h2 className="font-bold text-slate-800 text-sm">Software Theme &amp; Font Size</h2>
+              <p className="text-xs text-slate-500">Applies across all tabs, tables, and separate windows (printouts remain crisp black-on-white)</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+            {FONT_OPTIONS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => changeFont(f.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  activeFont === f.id ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                {f.label} ({f.px})
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {THEME_OPTIONS.map((t) => {
+            const isSel = activeTheme === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => changeTheme(t.id)}
+                className={`p-3 rounded-xl border-2 text-left transition ${
+                  isSel ? 'border-indigo-600 bg-indigo-50/40 shadow-sm' : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-center gap-2 mb-2">
+                  <div className="w-8 h-6 rounded border border-slate-300 flex overflow-hidden shrink-0">
+                    <span className="w-2.5 h-full" style={{ backgroundColor: t.previewSidebar }} />
+                    <span className="flex-1 h-full flex items-end justify-end p-0.5" style={{ backgroundColor: t.previewBg }}>
+                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: t.previewAccent }} />
+                    </span>
+                  </div>
+                  <span className="font-bold text-xs text-slate-900">{t.name}</span>
+                  {isSel && <Check className="w-3.5 h-3.5 text-indigo-600 ml-auto" />}
+                </div>
+                <p className="text-[11px] text-slate-500 leading-snug">{t.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Fee Voucher / Challan Template Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <FileText className="w-5 h-5 text-indigo-600" />
+            <div>
+              <h2 className="font-bold text-slate-800 text-sm">Fee Voucher / Challan Template</h2>
+              <p className="text-xs text-slate-500">Choose from Pakistani &amp; International school voucher designs (applies to Make Fee Bill &amp; Fee Collection)</p>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-bold">
+            Active: {VOUCHER_TEMPLATES.find((t) => t.id === (billSettings?.voucher_template || 'classic'))?.name}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          {VOUCHER_TEMPLATES.map((tpl) => {
+            const isSel = (billSettings?.voucher_template || 'classic') === tpl.id;
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => selectVoucherTemplate(tpl.id)}
+                className={`p-3 rounded-xl border-2 text-left transition flex flex-col gap-2 ${
+                  isSel ? 'border-indigo-600 bg-indigo-50/40 shadow-sm' : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                {/* Mini Voucher Preview */}
+                <div className="w-full rounded-md overflow-hidden border bg-white text-[8px]" style={{ borderColor: tpl.borderColor }}>
+                  <div className="px-2 py-1 font-bold flex items-center justify-between" style={{ backgroundColor: tpl.headerBg, color: tpl.headerText, borderBottom: `1px solid ${tpl.borderColor}` }}>
+                    <span className="truncate">SCHOOL NAME</span>
+                    <span className="px-1 rounded text-[7px]" style={{ backgroundColor: tpl.badgeBg, color: tpl.badgeText }}>COPY</span>
+                  </div>
+                  <div className="p-1.5 space-y-1">
+                    <div className="h-1.5 rounded w-3/4" style={{ backgroundColor: tpl.accentBg, border: `1px solid ${tpl.borderColor}` }} />
+                    <div className="h-1.5 rounded w-full" style={{ backgroundColor: tpl.tableStripe }} />
+                    <div className="px-1 py-0.5 rounded font-bold text-right" style={{ backgroundColor: tpl.totalBg, color: tpl.totalText }}>
+                      Total: 6,500
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-start justify-between gap-1">
+                  <div>
+                    <div className="font-bold text-xs text-slate-900 leading-tight">{tpl.name}</div>
+                    <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                      {tpl.regionTag}
+                    </span>
+                  </div>
+                  {isSel && <Check className="w-4 h-4 text-indigo-600 shrink-0" />}
+                </div>
+                <p className="text-[11px] text-slate-500 leading-snug">{tpl.description}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <form onSubmit={handleSaveSettings} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Left: Institution Profile & Administrator */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <h2 className="font-bold text-slate-800">Institution Profile &amp; Administrator</h2>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">School Name</label>
+            <input
+              type="text"
+              value={settings.school_name}
+              onChange={(e) => setSettings({ ...settings, school_name: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Administrator / Handling Name</label>
+              <input
+                type="text"
+                value={settings.admin_name || 'Admin'}
+                onChange={(e) => setSettings({ ...settings, admin_name: e.target.value })}
+                placeholder="e.g. Admin / Maryam Zaheer"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Principal Name</label>
+              <input
+                type="text"
+                value={settings.principal_name || ''}
+                onChange={(e) => setSettings({ ...settings, principal_name: e.target.value })}
+                placeholder="Printed under Principal's Signature"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Academic Session</label>
+              <input
+                type="text"
+                value={settings.session}
+                onChange={(e) => setSettings({ ...settings, session: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Currency</label>
+              <input
+                type="text"
+                value={settings.currency}
+                onChange={(e) => setSettings({ ...settings, currency: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Phone</label>
+              <input
+                type="text"
+                value={settings.phone}
+                onChange={(e) => setSettings({ ...settings, phone: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Email</label>
+              <input
+                type="email"
+                value={settings.email || ''}
+                onChange={(e) => setSettings({ ...settings, email: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Address</label>
+            <input
+              type="text"
+              value={settings.address}
+              onChange={(e) => setSettings({ ...settings, address: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Data Wipe Security PIN (Default: 1234)</label>
+            <input
+              type="password"
+              value={settings.security_pin || '1234'}
+              onChange={(e) => setSettings({ ...settings, security_pin: e.target.value })}
+              placeholder="Enter 4-6 digit Security PIN"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl font-mono"
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold inline-flex items-center gap-2 shadow-sm"
+          >
+            <Save className="w-4 h-4" /> Save Settings &amp; Branding
+          </button>
+
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <h3 className="font-semibold text-sm text-slate-800">FoxPro DBF Migration &amp; Data Reset</h3>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleReimport}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-2"
+              >
+                <Database className="w-4 h-4" /> Re-import from .DBF Folder
+              </button>
+              <button
+                type="button"
+                onClick={() => { setWipePin(''); setWipeError(''); setWipeModalOpen(true); }}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-2"
+              >
+                <Trash2 className="w-4 h-4" /> Remove All Data (PIN Required)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Logo, Signatures & Stamp Uploads */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="font-bold text-slate-800">Logo, Signatures &amp; Stamp</h2>
+              <p className="text-xs text-slate-500">Transparent PNG recommended for signatures &amp; stamp</p>
+            </div>
+            <button
+              type="submit"
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <Save className="w-3.5 h-3.5" /> Save All
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {assetBoxes.map((box) => {
+              const val = (settings[box.field] as string) || '';
+              return (
+                <div key={box.field} className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
+                  <div className="text-xs font-bold text-slate-800">{box.title}</div>
+                  <div className="h-24 bg-white border border-dashed border-slate-300 rounded-lg flex items-center justify-center overflow-hidden p-2">
+                    <img
+                      src={val || box.fallbackUrl}
+                      alt={box.title}
+                      className="max-h-full max-w-full object-contain"
+                      onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-snug">{box.hint}</p>
+                  <div className="flex items-center gap-2">
+                    <label className="flex-1 px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-300 rounded-lg text-xs font-semibold text-blue-700 flex items-center justify-center gap-1.5 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" /> Upload
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleImageUpload(box.field, e.target.files?.[0])}
+                      />
+                    </label>
+                    {val && (
+                      <button
+                        type="button"
+                        onClick={() => setSettings({ ...settings, [box.field]: '' })}
+                        className="px-2.5 py-1.5 bg-white hover:bg-red-50 border border-slate-300 rounded-lg text-xs text-red-600"
+                        title="Clear"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {!val && (
+                      <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                        <ImageIcon className="w-3 h-3" /> Default
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </form>
+
+      {wipeModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center z-50 p-4">
+          <form onSubmit={handleWipeAllData} className="bg-white rounded-2xl border border-red-200 shadow-2xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div className="flex items-center gap-2 text-red-700 font-bold text-sm">
+                <ShieldAlert className="w-5 h-5" /> Remove All Operational Data
+              </div>
+              <button type="button" onClick={() => setWipeModalOpen(false)} className="text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              This will permanently remove all <strong>Students, Student Photos, Fee Bills, Fee Transactions, Attendance, Exams, Certificates, Staff, Expenses &amp; Book POS Sales</strong>.
+              Your <strong>Classes, Define Fee rates &amp; School Branding</strong> will be kept.
+            </p>
+            <div>
+              <label className="block text-xs font-bold text-slate-800 mb-1 flex items-center gap-1">
+                <Lock className="w-3.5 h-3.5 text-red-600" /> Enter Security PIN to Confirm Delete
+              </label>
+              <input
+                type="password"
+                autoFocus
+                value={wipePin}
+                onChange={(e) => { setWipePin(e.target.value); setWipeError(''); }}
+                placeholder="Enter Security PIN (default: 1234)"
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono"
+              />
+              {wipeError && <p className="text-xs text-red-600 font-semibold mt-1">{wipeError}</p>}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setWipeModalOpen(false)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={wiping}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
+              >
+                {wiping ? 'Removing...' : 'Verify PIN & Delete All Data'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

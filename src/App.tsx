@@ -1,0 +1,594 @@
+import React, { useEffect, useState } from 'react';
+import {
+  LayoutDashboard,
+  Wallet,
+  CalendarCheck,
+  Award,
+  Clock,
+  FileCheck2,
+  LogIn,
+  Settings as SettingsIcon,
+  GraduationCap,
+  FolderKanban,
+  ShoppingCart,
+  Keyboard,
+  Menu,
+  Palette,
+  Search,
+  ChevronRight,
+  ArrowLeft,
+  X,
+} from 'lucide-react';
+import { Dashboard } from './pages/Dashboard';
+import { StudentsRecordMenu } from './pages/StudentsRecordMenu';
+import { InstitutionsAccountMenu } from './pages/InstitutionsAccountMenu';
+import { DefineFee } from './pages/DefineFee';
+import { MakeFeeBill } from './pages/MakeFeeBill';
+import { DefineFormFields } from './pages/DefineFormFields';
+import { DefineClasses } from './pages/DefineClasses';
+import { DefineSection } from './pages/DefineSection';
+import { StudentBioDataForm } from './pages/StudentBioDataForm';
+import { StudentPictures } from './pages/StudentPictures';
+import { PrintableAdmissionForm } from './pages/PrintableAdmissionForm';
+import { ListCurrentStudents } from './pages/ListCurrentStudents';
+import { StrengthStatement } from './pages/StrengthStatement';
+import { AdmissionWithdrawalRegister } from './pages/AdmissionWithdrawalRegister';
+import { StudentMedicalHistory } from './pages/StudentMedicalHistory';
+import { StudentsInfoPhoneDir } from './pages/StudentsInfoPhoneDir';
+import { StudentIdCards } from './pages/StudentIdCards';
+import { BirthdayList, AcademicCalendarView, MakeBooksList, AnnualStatistics, StudentProfileView } from './pages/StudentExtras';
+import { Students } from './pages/Students';
+import { SscHsscRegistration } from './pages/SscHsscRegistration';
+import { RegistrationProforma } from './pages/RegistrationProforma';
+import { FeeCollection } from './pages/FeeCollection';
+import { FeeDefaulters } from './pages/FeeDefaulters';
+import { FeeRegister } from './pages/FeeRegister';
+import { Attendance } from './pages/Attendance';
+import { Exams } from './pages/Exams';
+import { StaffTimetable } from './pages/StaffTimetable';
+import { Certificates } from './pages/Certificates';
+import { LibraryVisitors } from './pages/LibraryVisitors';
+import { Settings } from './pages/Settings';
+import { useSchoolBranding } from './components/OfficialSignature';
+import { SchoolSplashScreen } from './components/SchoolSplashScreen';
+import { ToastContainer } from './components/ToastContainer';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { CommandPalette } from './components/CommandPalette';
+import { getModuleMeta, ModuleEntry } from './utils/modules';
+import { SHORTCUT_LIST } from './utils/shortcuts';
+import {
+  AppFontSize,
+  AppThemeId,
+  applyThemeToDom,
+  FONT_OPTIONS,
+  getSavedFontSize,
+  getSavedTheme,
+  THEME_OPTIONS,
+} from './utils/theme';
+
+const STUDENT_RECORD_TABS = new Set([
+  'define-form-fields', 'define-classes', 'define-section',
+  'add-student-biodata', 'edit-student-biodata', 'student-pictures',
+  'print-empty-form', 'print-filled-form', 'list-current-students',
+  'strength-statement', 'admission-register', 'withdrawal-register',
+  'student-medical', 'phone-directory', 'student-id-cards',
+  'student-birthdays', 'academic-calendar', 'make-books-list',
+  'annual-statistics', 'student-profile', 'ssc-registration', 'ssc-proforma',
+]);
+
+const ACCOUNT_TABS = new Set([
+  'define-fee', 'make-fee-bill', 'fee-collection', 'fee-defaulters', 'fee-register',
+]);
+
+const NAV_ITEMS = [
+  { id: 'dashboard', label: 'START (Dashboard)', icon: LayoutDashboard },
+  { id: 'students-record', label: "Student's Record", icon: FolderKanban },
+  { id: 'institutions-account', label: "Institution's Account", icon: Wallet },
+  { id: 'attendance', label: 'Attendance', icon: CalendarCheck },
+  { id: 'exams', label: 'Examination Modules', icon: Award },
+  { id: 'timetable', label: 'Timetable', icon: Clock },
+  { id: 'certificates', label: 'Certificates & Letters', icon: FileCheck2 },
+  { id: 'book-pos', label: 'Book Selling POS & Khata', icon: ShoppingCart },
+  { id: 'visitors', label: 'Administration / Visitors', icon: LogIn },
+  { id: 'settings', label: 'Tools & Settings', icon: SettingsIcon },
+];
+
+export default function App() {
+  const search = typeof window !== 'undefined' ? window.location.search : '';
+  const isBookPosWindow = search.includes('mode=bookpos');
+  const isFeeBillWindow = search.includes('mode=feebill');
+  const isFeeCollectionWindow = search.includes('mode=feecollection');
+  const isFeeDefaultersWindow = search.includes('mode=feedefaulters');
+  const isFeeRegisterWindow = search.includes('mode=feeregister');
+  const isStandaloneSubWindow = isBookPosWindow || isFeeBillWindow || isFeeCollectionWindow || isFeeDefaultersWindow || isFeeRegisterWindow;
+  const [showSplash, setShowSplash] = useState(() => !isStandaloneSubWindow);
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [themeId, setThemeId] = useState<AppThemeId>(() => getSavedTheme());
+  const [fontSize, setFontSize] = useState<AppFontSize>(() => getSavedFontSize());
+  const branding = useSchoolBranding();
+
+  useEffect(() => {
+    applyThemeToDom(themeId, fontSize);
+  }, [themeId, fontSize]);
+
+  useEffect(() => {
+    const onThemeChange = (e: any) => {
+      if (e?.detail?.theme) setThemeId(e.detail.theme);
+      if (e?.detail?.fontSize) setFontSize(e.detail.fontSize);
+    };
+    window.addEventListener('app:theme-change', onThemeChange);
+    return () => window.removeEventListener('app:theme-change', onThemeChange);
+  }, []);
+
+  useEffect(() => {
+    const onOpenShortcuts = () => setShowShortcutsModal(true);
+    window.addEventListener('app:open-shortcuts', onOpenShortcuts);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showCommandPalette) {
+          e.preventDefault();
+          setShowCommandPalette(false);
+          return;
+        }
+        if (showShortcutsModal) {
+          e.preventDefault();
+          setShowShortcutsModal(false);
+          return;
+        }
+        const ev = new CustomEvent('app:escape', { cancelable: true });
+        window.dispatchEvent(ev);
+        if (ev.defaultPrevented) return;
+
+        if (isBookPosWindow || isFeeBillWindow || isFeeCollectionWindow || isFeeDefaultersWindow || isFeeRegisterWindow) {
+          window.close();
+          return;
+        }
+        if (STUDENT_RECORD_TABS.has(activeTab)) {
+          setActiveTab('students-record');
+        } else if (ACCOUNT_TABS.has(activeTab)) {
+          setActiveTab('institutions-account');
+        } else if (activeTab !== 'dashboard') {
+          setActiveTab('dashboard');
+        }
+        return;
+      }
+
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setShowShortcutsModal((v) => !v);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('app:save'));
+        return;
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const k = e.key.toLowerCase();
+        const tabMap: Record<string, string> = {
+          '1': 'dashboard',
+          '2': 'students-record',
+          '3': 'institutions-account',
+          '4': 'attendance',
+          '5': 'exams',
+          '6': 'timetable',
+          '7': 'certificates',
+          '9': 'settings',
+          'a': 'add-student-biodata',
+          'n': 'add-student-biodata',
+          'e': 'edit-student-biodata',
+          'p': 'student-pictures',
+          'm': 'attendance',
+          'l': 'list-current-students',
+        };
+        if (k === '8') {
+          e.preventDefault();
+          window.api.openBookPosWindow();
+          return;
+        }
+        if (k === 'f' || k === 'c') {
+          e.preventDefault();
+          window.api.openModuleWindow({ mode: 'feecollection', title: 'Fee Collection' });
+          return;
+        }
+        if (k === 'b') {
+          e.preventDefault();
+          window.api.openModuleWindow({ mode: 'feebill', title: 'Make Fee Bill' });
+          return;
+        }
+        if (k === 'd') {
+          e.preventDefault();
+          window.api.openModuleWindow({ mode: 'feedefaulters', title: 'Fee Defaulters' });
+          return;
+        }
+        if (k === 'r') {
+          e.preventDefault();
+          window.api.openModuleWindow({ mode: 'feeregister', title: 'Fee Register' });
+          return;
+        }
+        if (tabMap[k]) {
+          e.preventDefault();
+          setActiveTab(tabMap[k]);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('app:open-shortcuts', onOpenShortcuts);
+    };
+  }, [activeTab, showShortcutsModal, showCommandPalette, isBookPosWindow, isFeeBillWindow, isFeeCollectionWindow, isFeeDefaultersWindow, isFeeRegisterWindow]);
+
+  const handleCommandSelect = (entry: ModuleEntry) => {
+    if (entry.windowAction === 'bookpos') {
+      window.api.openBookPosWindow();
+      return;
+    }
+    if (entry.windowAction === 'feebill') {
+      window.api.openFeeBillWindow();
+      return;
+    }
+    if (entry.windowAction === 'feecollection') {
+      window.api.openModuleWindow({ mode: 'feecollection', title: 'Fee Collection' });
+      return;
+    }
+    if (entry.windowAction === 'feedefaulters') {
+      window.api.openModuleWindow({ mode: 'feedefaulters', title: 'FEE DEFAULTERS' });
+      return;
+    }
+    if (entry.windowAction === 'feeregister') {
+      window.api.openModuleWindow({ mode: 'feeregister', title: 'FEE REGISTER' });
+      return;
+    }
+    setActiveTab(entry.id);
+  };
+
+  const activeMeta = getModuleMeta(activeTab);
+
+  if (isBookPosWindow) {
+    return (
+      <iframe
+        src="./kitabpos/index.html"
+        title="KitabPOS — Bookshop & Stationery Suite"
+        className="h-screen w-screen border-0 block"
+      />
+    );
+  }
+
+  if (isFeeBillWindow) {
+    return (
+      <div className="h-screen w-screen bg-[#f1f6bc] text-slate-900 overflow-hidden print:bg-white print:h-auto print:w-full print:overflow-visible">
+        <MakeFeeBill onBack={() => window.close()} />
+      </div>
+    );
+  }
+
+  if (isFeeCollectionWindow) {
+    return (
+      <div className="h-screen w-screen bg-[#f1f6bc] text-slate-900 overflow-hidden print:bg-white print:h-auto print:w-full print:overflow-visible">
+        <FeeCollection onBack={() => window.close()} />
+      </div>
+    );
+  }
+
+  if (isFeeDefaultersWindow) {
+    return (
+      <div className="h-screen w-screen bg-[#f1f6bc] text-slate-900 overflow-hidden print:bg-white print:h-auto print:w-full print:overflow-visible">
+        <FeeDefaulters onBack={() => window.close()} />
+      </div>
+    );
+  }
+
+  if (isFeeRegisterWindow) {
+    return (
+      <div className="h-screen w-screen bg-[#f1f6bc] text-slate-900 overflow-hidden print:bg-white print:h-auto print:w-full print:overflow-visible">
+        <FeeRegister onBack={() => window.close()} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-screen overflow-hidden print:block print:h-auto print:overflow-visible print:bg-white" style={{ backgroundColor: 'var(--smp-bg)', color: 'var(--smp-text)' }}>
+      {showSplash && !isStandaloneSubWindow && (
+        <SchoolSplashScreen branding={branding} onFinish={() => setShowSplash(false)} />
+      )}
+      {/* Top Bar */}
+      <header
+        className="h-13 min-h-[52px] text-white px-3 sm:px-4 flex items-center justify-between gap-2 border-b border-white/10 shrink-0 no-print shadow-sm"
+        style={{ backgroundColor: 'var(--smp-header)' }}
+      >
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (window.innerWidth < 768) setMobileMenuOpen((v) => !v);
+              else setSidebarCollapsed((v) => !v);
+            }}
+            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition shrink-0"
+            title="Toggle Sidebar"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => setActiveTab('dashboard')}
+            className="px-3 py-1 rounded-full text-xs font-bold tracking-wide transition flex items-center gap-1.5 shrink-0 shadow-sm"
+            style={{ backgroundColor: 'var(--smp-accent)' }}
+          >
+            <GraduationCap className="w-4 h-4" /> START
+          </button>
+          <span className="text-xs sm:text-sm font-semibold text-slate-100 truncate">
+            {branding?.school_name || 'Native School for Girls High School'} ({branding?.address || '34-I, A-2 Township, Lahore.'}) &bull; {branding?.session || '2026-2027'}
+          </span>
+        </div>
+        <div className="text-xs text-slate-200 flex items-center gap-2 shrink-0">
+          {/* Quick Search / Command Palette */}
+          <button
+            type="button"
+            onClick={() => setShowCommandPalette(true)}
+            className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-slate-200 text-xs transition"
+            title="Quick Jump to any module (Ctrl+K)"
+          >
+            <Search className="w-3.5 h-3.5 text-slate-300" />
+            <span className="text-slate-300">Quick Jump...</span>
+            <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-black/25 rounded text-slate-200">
+              Ctrl+K
+            </kbd>
+          </button>
+          {/* Theme Switcher */}
+          <div className="hidden sm:flex items-center gap-1 bg-white/10 border border-white/15 rounded-lg px-2 py-1">
+            <Palette className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <select
+              value={themeId}
+              onChange={(e) => setThemeId(e.target.value as AppThemeId)}
+              className="bg-transparent text-white text-xs font-semibold focus:outline-none cursor-pointer"
+              title="Switch App Theme"
+            >
+              {THEME_OPTIONS.map((t) => (
+                <option key={t.id} value={t.id} className="text-slate-900 bg-white">
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          {/* Font Size Switcher */}
+          <div className="hidden md:flex items-center bg-white/10 border border-white/15 rounded-lg overflow-hidden" title="Adjust Font Size">
+            {FONT_OPTIONS.map((f, idx) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFontSize(f.id)}
+                className={`px-2 py-1 text-xs font-bold transition ${
+                  fontSize === f.id ? 'bg-white text-slate-900' : 'text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                {idx === 0 ? 'A-' : idx === 1 ? 'A' : 'A+'}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowShortcutsModal(true)}
+            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-slate-100 flex items-center gap-1.5 text-xs font-semibold"
+            title="View Shortcut Keys (F1)"
+          >
+            <Keyboard className="w-3.5 h-3.5 text-amber-300" /> <span className="hidden lg:inline">Shortcuts (F1)</span>
+          </button>
+          <span className="hidden xl:inline">User: <strong className="text-white">{branding?.admin_name || 'Admin'}</strong></span>
+        </div>
+      </header>
+
+      <div className="flex flex-1 min-h-0 overflow-hidden relative print:block print:h-auto print:overflow-visible">
+        {/* Mobile Backdrop */}
+        {mobileMenuOpen && (
+          <div
+            className="fixed inset-0 bg-black/50 z-30 md:hidden no-print"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+        )}
+
+        {/* Left Navigation Panel (Collapsible on Desktop, Drawer on Mobile) */}
+        <aside
+          className={`${
+            mobileMenuOpen ? 'fixed inset-y-0 left-0 z-40 flex w-64' : 'hidden md:flex'
+          } ${sidebarCollapsed ? 'md:w-16' : 'md:w-60'} text-slate-300 flex-col shrink-0 border-r border-white/10 no-print transition-all duration-200`}
+          style={{ backgroundColor: 'var(--smp-sidebar)' }}
+        >
+          <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active =
+                activeTab === item.id ||
+                (item.id === 'students-record' && STUDENT_RECORD_TABS.has(activeTab)) ||
+                (item.id === 'institutions-account' && ACCOUNT_TABS.has(activeTab));
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    if (item.id === 'book-pos') {
+                      window.api.openBookPosWindow();
+                      return;
+                    }
+                    setActiveTab(item.id);
+                  }}
+                  title={item.label}
+                  className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3'} py-2.5 rounded-xl text-xs sm:text-[13px] font-semibold transition text-left ${
+                    active
+                      ? 'text-white shadow-md'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                  style={active ? { backgroundColor: 'var(--smp-accent)' } : undefined}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                </button>
+              );
+            })}
+          </nav>
+
+          {!sidebarCollapsed && (
+            <div className="p-3 border-t border-white/10 text-[11px] text-slate-400 flex items-center justify-between">
+              <span>Local SQLite Ledger</span>
+              <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Ready
+              </span>
+            </div>
+          )}
+        </aside>
+
+        {/* Main Workspace */}
+        <main
+          className={`flex-1 min-h-0 ${(activeTab === 'make-fee-bill' || activeTab === 'fee-collection' || activeTab === 'fee-defaulters' || activeTab === 'fee-register') ? 'overflow-hidden p-1.5 sm:p-2' : 'overflow-y-auto p-3 sm:p-5'} print:bg-white print:p-0 print:overflow-visible`}
+          style={{ backgroundColor: 'var(--smp-bg)' }}
+        >
+          {activeTab !== 'dashboard' && activeMeta?.parentTab && (
+            <div className="flex items-center justify-between gap-2 mb-3 pb-2 border-b border-slate-200/80 text-xs no-print">
+              <div className="flex items-center gap-1.5 text-slate-500 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('dashboard')}
+                  className="hover:text-slate-900 font-medium transition"
+                >
+                  Dashboard
+                </button>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(activeMeta.parentTab!)}
+                  className="hover:text-slate-900 font-medium transition"
+                >
+                  {activeMeta.category}
+                </button>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <span className="font-semibold text-slate-900">{activeMeta.label}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab(activeMeta.parentTab!)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-medium transition shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Back
+              </button>
+            </div>
+          )}
+          <ErrorBoundary resetKey={activeTab} onResetToDashboard={() => setActiveTab('dashboard')}>
+          {activeTab === 'dashboard' && <Dashboard onNavigate={setActiveTab} />}
+          {activeTab === 'students-record' && <StudentsRecordMenu onNavigate={setActiveTab} />}
+          {activeTab === 'institutions-account' && <InstitutionsAccountMenu onNavigate={setActiveTab} />}
+          {activeTab === 'define-fee' && <DefineFee onBack={() => setActiveTab('institutions-account')} />}
+          {activeTab === 'make-fee-bill' && <MakeFeeBill onBack={() => setActiveTab('institutions-account')} />}
+          {activeTab === 'fee-collection' && <FeeCollection onBack={() => setActiveTab('institutions-account')} />}
+          {activeTab === 'fee-defaulters' && <FeeDefaulters onBack={() => setActiveTab('institutions-account')} />}
+          {activeTab === 'fee-register' && <FeeRegister onBack={() => setActiveTab('institutions-account')} />}
+          {activeTab === 'define-form-fields' && <DefineFormFields onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'define-classes' && <DefineClasses onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'define-section' && <DefineSection onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'add-student-biodata' && <StudentBioDataForm mode="add" onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'edit-student-biodata' && <StudentBioDataForm mode="edit" onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'student-pictures' && <StudentPictures onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'print-empty-form' && <PrintableAdmissionForm mode="empty" onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'print-filled-form' && <PrintableAdmissionForm mode="filled" onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'list-current-students' && <ListCurrentStudents onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'strength-statement' && <StrengthStatement onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'admission-register' && <AdmissionWithdrawalRegister mode="admission" onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'withdrawal-register' && <AdmissionWithdrawalRegister mode="withdrawal" onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'student-medical' && <StudentMedicalHistory onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'phone-directory' && <StudentsInfoPhoneDir onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'student-id-cards' && <StudentIdCards onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'student-birthdays' && <BirthdayList onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'academic-calendar' && <AcademicCalendarView onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'make-books-list' && <MakeBooksList onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'annual-statistics' && <AnnualStatistics onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'student-profile' && <StudentProfileView onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'ssc-registration' && <SscHsscRegistration onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'ssc-proforma' && <RegistrationProforma onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'students' && <Students />}
+          {activeTab === 'attendance' && <Attendance />}
+          {activeTab === 'exams' && <Exams />}
+          {activeTab === 'timetable' && <StaffTimetable mode="timetable" />}
+          {activeTab === 'staff' && <StaffTimetable mode="staff" />}
+          {activeTab === 'certificates' && <Certificates />}
+          {activeTab === 'library' && <LibraryVisitors mode="library" />}
+          {activeTab === 'visitors' && <LibraryVisitors mode="visitors" />}
+          {activeTab === 'settings' && <Settings />}
+          </ErrorBoundary>
+        </main>
+      </div>
+
+      {showShortcutsModal && (
+        <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center z-50 p-4 no-print">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Keyboard className="w-4 h-4 text-amber-400" /> Keyboard Shortcuts &amp; ESC Integration
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowShortcutsModal(false)}
+                className="p-1 rounded hover:bg-slate-800 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-3 text-xs">
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-900">
+                <strong>Staged ESC Behavior:</strong> Pressing <kbd className="px-1.5 py-0.5 bg-white border border-blue-300 rounded font-mono font-bold">Esc</kbd> closes any active <em>Edit Mode</em>, <em>Modal</em>, or <em>Print Preview</em> first. Press <kbd className="px-1.5 py-0.5 bg-white border border-blue-300 rounded font-mono font-bold">Esc</kbd> again to close the current tab/window. Unsaved form drafts are auto-saved locally.
+              </div>
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-700 text-left border-y border-slate-200">
+                    <th className="py-2 px-3 w-32">Shortcut</th>
+                    <th className="py-2 px-3">Action</th>
+                    <th className="py-2 px-3 w-36">Scope</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {SHORTCUT_LIST.map((s) => (
+                    <tr key={s.keys} className="hover:bg-slate-50">
+                      <td className="py-2 px-3">
+                        <kbd className="px-2 py-0.5 bg-slate-100 border border-slate-300 rounded font-mono font-bold text-slate-800">
+                          {s.keys}
+                        </kbd>
+                      </td>
+                      <td className="py-2 px-3 text-slate-800">{s.action}</td>
+                      <td className="py-2 px-3 text-slate-500">{s.scope}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowShortcutsModal(false)}
+                className="px-4 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-bold"
+              >
+                Close (Esc)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      <CommandPalette
+        open={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        onSelect={handleCommandSelect}
+      />
+      <ToastContainer />
+    </div>
+  );
+}

@@ -1,0 +1,394 @@
+export interface SchoolSettings {
+  id: number;
+  school_name: string;
+  session: string;
+  address: string;
+  phone: string;
+  email: string;
+  principal_name: string;
+  currency: string;
+  admin_name?: string;
+  logo_data?: string;
+  principal_sig_data?: string;
+  accountant_sig_data?: string;
+  stamp_data?: string;
+  security_pin?: string;
+}
+
+export interface ClassSection {
+  id: number;
+  class_name: string;
+  section: string;
+  class_teacher: string;
+  monthly_fee: number;
+}
+
+export interface Student {
+  id: number;
+  admission_no: number;
+  sr_no: number;
+  name: string;
+  father_name: string;
+  mother_name: string;
+  class_name: string;
+  section: string;
+  adm_class: string;
+  gender: string;
+  dob: string;
+  age?: string;
+  adm_date: string;
+  b_form_nic: string;
+  father_nic?: string;
+  mobile: string;
+  home_tel: string;
+  mother_mobile: string;
+  address: string;
+  occupation: string;
+  religion: string;
+  caste: string;
+  medium: string;
+  group_name: string;
+  family_no: string;
+  session: string;
+  status: string;
+  monthly_fee: number;
+  photo_path: string;
+  notes: string;
+}
+
+export interface FeeTransaction {
+  id: number;
+  invoice_id: string;
+  admission_no: number;
+  student_name: string;
+  father_name: string;
+  class_name: string;
+  section: string;
+  mobile: string;
+  amount: number;
+  total: number;
+  balance: number;
+  payment_method: string;
+  pay_date: string;
+  paid_status: string;
+  received_by: string;
+  bank_name: string;
+  cheque_no: string;
+  note: string;
+  bill_id?: number | null;
+  month_name?: string;
+  session?: string;
+}
+
+export interface FeeBill {
+  id: number;
+  admission_no: number;
+  student_name: string;
+  father_name: string;
+  class_name: string;
+  section: string;
+  month_name: string;
+  session: string;
+  tuition_fee: number;
+  other_charges: number;
+  arrears: number;
+  discount: number;
+  total_amount: number;
+  paid_amount: number;
+  balance: number;
+  issue_date: string;
+  due_date: string;
+  status: string;
+}
+
+export type VoucherTemplateId =
+  | 'classic'
+  | 'beacon_modern'
+  | 'islamic_emerald'
+  | 'british_international'
+  | 'ib_royal';
+
+export interface FeeBillSettings {
+  bill_heading: string;
+  secondary_bank_text: string;
+  bottom_note: string;
+  print_new_voucher: boolean;
+  print_picture: boolean;
+  print_family_no: boolean;
+  auto_save: boolean;
+  upload_copies: number;
+  expiry_date: string;
+  custom_months: string[];
+  right_note_heading?: string;
+  right_note_online?: string;
+  right_note_branch?: string;
+  right_note_bank?: string;
+  right_note_campus?: string;
+  voucher_template?: VoucherTemplateId;
+}
+
+export interface FeeBillDetailedRow {
+  bill_id: number | null;
+  admission_no: number;
+  name: string;
+  father_name: string;
+  class_name: string;
+  section: string;
+  level: string;
+  mobile: string;
+  whatsapp_no: string;
+  b_form_nic: string;
+  father_nic?: string;
+  family_no: string;
+  student_status: string;
+  session: string;
+  month_name: string;
+  tuition_fee: number;
+  discount: number;
+  other_charges: number;
+  admission_fee: number;
+  annual_exam_charges: number;
+  annual_science_charges: number;
+  arrears: number;
+  late_fee_fine: number;
+  payable_before: number;
+  payable_after: number;
+  paid_amount: number;
+  balance: number;
+  issued_date: string;
+  due_date: string;
+  expiry_date: string;
+  bill_no: string;
+  fee_status: string;
+  payment_status: string;
+  credit_balance?: number;
+  settlement_state?: 'CARRIED_FORWARD_OUT' | 'CARRIED_FORWARD_IN' | 'PARTIALLY_PAID' | 'SETTLED_LATER' | 'PAID_IN_FULL' | 'UNPAID';
+  transfer_note?: string;
+  settled_by_receipt_id?: string;
+  settled_in_period?: string;
+  arrears_from_month?: string;
+  arrears_transferred?: number;
+}
+
+export interface AttendanceRow {
+  admission_no: number;
+  name: string;
+  father_name: string;
+  class_name: string;
+  section: string;
+  status: string;
+  remarks: string;
+}
+
+export interface StaffMember {
+  id: number;
+  code: number;
+  name: string;
+  father_name: string;
+  designation: string;
+  mobile: string;
+  class_assigned: string;
+  basic_salary: number;
+  joining_date: string;
+  status: string;
+}
+
+export interface ExamResult {
+  id: number;
+  admission_no: number;
+  student_name: string;
+  father_name: string;
+  class_name: string;
+  section: string;
+  session: string;
+  exam_name: string;
+  subject: string;
+  total_marks: number;
+  obtained_marks: number;
+  percentage: number;
+  grade: string;
+  position: string;
+  exam_date: string;
+}
+
+export interface TimetableEntry {
+  id: number;
+  teacher_name: string;
+  class_name: string;
+  section: string;
+  day_of_week: string;
+  period_no: number;
+  subject: string;
+  time_slot: string;
+}
+
+export interface CertificateRecord {
+  id: number;
+  cert_no: string;
+  admission_no: number;
+  student_name: string;
+  father_name: string;
+  class_name: string;
+  section: string;
+  dob: string;
+  reg_no: string;
+  cert_type: string;
+  issue_date: string;
+  remarks: string;
+  status: string;
+}
+
+export interface LibraryBook {
+  id: number;
+  title: string;
+  author: string;
+  class_level: string;
+  total_copies: number;
+  available_copies: number;
+  price: number;
+  remarks: string;
+}
+
+export interface BookIssue {
+  id: number;
+  book_id: number;
+  book_title: string;
+  admission_no: number;
+  student_name: string;
+  issue_date: string;
+  due_date: string;
+  return_date: string;
+  status: string;
+}
+
+export interface VisitorRecord {
+  id: number;
+  visitor_name: string;
+  phone: string;
+  nic: string;
+  visit_to: string;
+  purpose: string;
+  visit_date: string;
+  time_in: string;
+  time_out: string;
+}
+
+export interface ExpenseRecord {
+  id: number;
+  voucher_no: string;
+  head_name: string;
+  description: string;
+  amount: number;
+  expense_date: string;
+  paid_to: string;
+  payment_method: string;
+}
+
+declare global {
+  interface Window {
+    api: {
+      dashboardStats: () => Promise<any>;
+      getSettings: () => Promise<SchoolSettings>;
+      updateSettings: (data: Partial<SchoolSettings>) => Promise<any>;
+      listClasses: () => Promise<ClassSection[]>;
+      addClass: (data: Partial<ClassSection>) => Promise<any>;
+      deleteClass: (id: number) => Promise<any>;
+      listStudents: (filters?: any) => Promise<Student[]>;
+      nextAdmNo: () => Promise<number>;
+      getStudentMeta: () => Promise<{ totalStudents: number; lastAdmNo: number }>;
+      findStudentByField: (payload: { field: string; value: string }) => Promise<Student[]>;
+      createStudent: (data: Partial<Student>) => Promise<any>;
+      updateStudent: (data: Partial<Student>) => Promise<any>;
+      saveStudentPhoto: (payload: { admission_no: number; dataUrl: string }) => Promise<{ photo_path: string }>;
+      deleteStudent: (id: number) => Promise<any>;
+      listTransactions: (filters?: any) => Promise<FeeTransaction[]>;
+      listBills: (filters?: any) => Promise<FeeBill[]>;
+      collectFee: (tx: any) => Promise<any>;
+      deleteTransaction: (id: number) => Promise<{ deleted: number }>;
+      generateMonthlyBills: (payload: { month_name: string; default_fee: number }) => Promise<{ created: number }>;
+      getAttendanceByClassDate: (payload: { class_name: string; section: string; att_date: string }) => Promise<AttendanceRow[]>;
+      saveAttendanceBatch: (payload: { att_date: string; records: AttendanceRow[] }) => Promise<any>;
+      listStaff: () => Promise<StaffMember[]>;
+      createStaff: (data: Partial<StaffMember>) => Promise<any>;
+      deleteStaff: (id: number) => Promise<any>;
+      listExams: (filters?: any) => Promise<ExamResult[]>;
+      addExamResult: (data: Partial<ExamResult>) => Promise<any>;
+      deleteExamResult: (id: number) => Promise<any>;
+      listTimetable: () => Promise<TimetableEntry[]>;
+      addTimetable: (data: Partial<TimetableEntry>) => Promise<any>;
+      deleteTimetable: (id: number) => Promise<any>;
+      listCertificates: (search?: string) => Promise<CertificateRecord[]>;
+      issueCertificate: (data: Partial<CertificateRecord>) => Promise<any>;
+      listBooks: () => Promise<LibraryBook[]>;
+      addBook: (data: Partial<LibraryBook>) => Promise<any>;
+      listBookIssues: () => Promise<BookIssue[]>;
+      issueBook: (data: any) => Promise<any>;
+      returnBook: (payload: { issue_id: number; book_id: number }) => Promise<any>;
+      listVisitors: () => Promise<VisitorRecord[]>;
+      addVisitor: (data: Partial<VisitorRecord>) => Promise<any>;
+      checkoutVisitor: (id: number) => Promise<any>;
+      listCashHeads: () => Promise<{ id: number; head_name: string; category: string }[]>;
+      listExpenses: () => Promise<ExpenseRecord[]>;
+      addExpense: (data: Partial<ExpenseRecord>) => Promise<any>;
+      reimportDbf: () => Promise<any>;
+      printPage: () => Promise<any>;
+      savePdf: (payload?: { title?: string; paperSize?: string }) => Promise<{ canceled: boolean; filePath?: string; browserPrint?: boolean }>;
+      getFormFields: () => Promise<{ config: any; rows: any[] }>;
+      saveFormFields: (payload: { config: any; rows: any[] }) => Promise<any>;
+      getMedicalHistory: (admNo: number) => Promise<any>;
+      saveMedicalHistory: (data: any) => Promise<any>;
+      listCalendar: () => Promise<any[]>;
+      addCalendar: (data: any) => Promise<any>;
+      deleteCalendar: (id: number) => Promise<any>;
+      listClassBooks: (filters?: any) => Promise<any[]>;
+      addClassBook: (data: any) => Promise<any>;
+      deleteClassBook: (id: number) => Promise<any>;
+      listPosSales: () => Promise<any[]>;
+      listUdharPayments: () => Promise<any[]>;
+      createPosSale: (sale: any) => Promise<any>;
+      payPosUdhar: (payload: { sale_id: number; amount: number; note?: string }) => Promise<any>;
+      openBookPosWindow: () => Promise<any>;
+      openModuleWindow: (payload: { mode: string; title?: string }) => Promise<any>;
+      openFeeBillWindow: () => Promise<any>;
+      getDefineFee: () => Promise<{ config: any; rows: any[] }>;
+      saveDefineFee: (payload: { config: any; rows: any[] }) => Promise<any>;
+      getFeeBillSettings: () => Promise<FeeBillSettings>;
+      saveFeeBillSettings: (cfg: Partial<FeeBillSettings>) => Promise<any>;
+      listFeeBillsDetailed: (payload: { month_name: string; session?: string; include_left?: boolean }) => Promise<FeeBillDetailedRow[]>;
+      saveFeeBillsBatch: (payload: { month_name: string; session: string; rows: FeeBillDetailedRow[] }) => Promise<{ saved: number }>;
+      getFeePaymentHistory: (payload: { admission_no: number; session?: string }) => Promise<{ month: string; short: string; total: number; paid: number; balance: number; status: string }[]>;
+      makeNewMonthTerm: (payload: { month_name: string; session: string; issue_date?: string; due_date?: string; expiry_date?: string; copy_from_month?: string; carry_arrears?: boolean; use_define_fee?: boolean }) => Promise<{ created: number; month_name: string }>;
+      getPrevMonthBalances: (payload: { prev_month: string; session?: string }) => Promise<Record<number, number>>;
+      linkFamilySiblings: (payload: { family_no?: string; admission_nos?: number[]; unlink_admission_nos?: number[] }) => Promise<{ family_no: string; linked: number; unlinked: number }>;
+      autoLinkSiblings: () => Promise<{ groupsLinked: number; studentsUpdated: number }>;
+      getFamilyFeeReport: (payload: { family_no?: string; father_nic?: string; admission_no?: number; session?: string }) => Promise<any>;
+      reverseReceipt: (payload: { id: number; reason?: string; actor_id?: string }) => Promise<{ reversed: number; reversal_invoice: string; reopened_transfers: number }>;
+      editReceipt: (payload: { id: number; amount: number; payment_method?: string; pay_date?: string; note?: string; reason?: string; actor_id?: string }) => Promise<{ edited: number; transaction: any; balance: number }>;
+      getReconciliationSummary: (payload?: { session?: string; month_name?: string }) => Promise<any>;
+      getStudentKhata: (payload: { admission_no: number; session?: string }) => Promise<any>;
+      issuePdfDocument: (payload: { doc_type: string; admission_no?: number; month_name?: string; session?: string; payload?: any; actor_id?: string }) => Promise<{ doc_id: string; version: number; status: string; verification_hash: string; generated_at: string; superseded_previous_id: string | null }>;
+      logPdfCirculation: (payload: { doc_id: string; event_type: string; actor_id?: string }) => Promise<{ ok: boolean }>;
+      getSscRegistration: (admNo: number) => Promise<any>;
+      saveSscRegistration: (data: any) => Promise<any>;
+      wipeAllData: (payload: { pin: string }) => Promise<{ wiped: boolean }>;
+      getExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string }) => Promise<any[]>;
+      saveExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string; rows: any[] }) => Promise<{ saved: number }>;
+      getExamRemarks: () => Promise<any[]>;
+      saveExamRemarks: (rows: any[]) => Promise<{ saved: number }>;
+      getExamGrading: () => Promise<any[]>;
+      saveExamGrading: (rows: any[]) => Promise<{ saved: number }>;
+      getExamDatesheet: (payload: { session?: string; class_name?: string; section?: string; group_name?: string; term_name?: string }) => Promise<{ rows: any[]; note: string; apply_all_classes: boolean; rolls: Record<number, string> }>;
+      saveExamDatesheet: (payload: { session?: string; class_name?: string; section?: string; group_name?: string; term_name?: string; rows: any[]; note?: string; apply_all_classes?: boolean; rolls?: Record<number, string> }) => Promise<{ saved: number }>;
+      listAllExamDatesheets: (payload: { session?: string; term_name?: string }) => Promise<any[]>;
+      getExamMarksGrid: (payload: { session?: string; exam_name?: string; class_name?: string; section?: string }) => Promise<any[]>;
+      saveExamMarksGrid: (payload: { session?: string; exam_name?: string; entries: any[] }) => Promise<{ saved: number }>;
+      getAllSessionExamMarks: (payload: { session?: string; class_name?: string; section?: string }) => Promise<any[]>;
+      getConductAssessment: (payload: { session?: string; admission_no: number }) => Promise<any>;
+      saveConductAssessment: (payload: { session?: string; admission_no: number; scores: Record<string, number>; total_obtained: number; position_in_class?: string }) => Promise<{ saved: number }>;
+      getMonthlyStudentAttendance: (payload: { session?: string; month_name?: string; class_name?: string; section?: string }) => Promise<{ students: any[]; marks: Record<number, Record<number, string>> }>;
+      saveMonthlyStudentAttendance: (payload: { session?: string; month_name?: string; entries: any[] }) => Promise<{ saved: number }>;
+      getMonthlyStaffAttendance: (payload: { session?: string; month_name?: string; designation?: string }) => Promise<{ staff: any[]; marks: Record<number, Record<number, string>> }>;
+      saveMonthlyStaffAttendance: (payload: { session?: string; month_name?: string; entries: any[] }) => Promise<{ saved: number }>;
+    };
+  }
+}

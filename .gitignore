@@ -1,0 +1,31 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+release/
+*.exe
+*.blockmap
+*.yml
+
+# Local school database, student photos & private assets
+data/school.db
+data/school.db-*
+data/*.bak
+data/*.backup
+data/photos/
+*.db
+*.db-shm
+*.db-wal
+*.bak
+*.backup
+__pycache__/
+*.pyc
+
+# Environment & secrets
+.env
+.env.*
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
