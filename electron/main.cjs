@@ -30,6 +30,7 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 700,
     title: 'School Management Pro — 2026-2027',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     backgroundColor: '#f8fafc',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

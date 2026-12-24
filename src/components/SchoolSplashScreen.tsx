@@ -101,6 +101,17 @@ export const SchoolSplashScreen: React.FC<SchoolSplashScreenProps> = ({ branding
         >
           Continue to Dashboard <ArrowRight className="w-3.5 h-3.5" />
         </button>
+
+        {/* Developer & Company Branding */}
+        <div className="mt-8 pt-4 border-t border-white/10 w-full max-w-md smp-fade-up-delayed">
+          <div className="text-[11px] text-slate-300 font-semibold tracking-wide">
+            Developed by <span className="text-amber-300 font-bold">Danish Ishaque</span> &bull;{' '}
+            <span className="text-white font-bold">Drop Solution</span>
+          </div>
+          <div className="text-[11px] text-indigo-200 mt-0.5 font-mono">
+            Phone / WhatsApp: <span className="text-white font-bold">03244201147</span>
+          </div>
+        </div>
       </div>
     </div>
   );

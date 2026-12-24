@@ -13,8 +13,9 @@
     "release:win": "vite build && electron-builder --win --publish always"
   },
   "build": {
-    "appId": "com.nativepublichigh.schoolpro",
-    "productName": "Native Public High School",
+    "appId": "com.dropsolution.schoolmanagementpro",
+    "productName": "School Management Pro",
+    "icon": "build/icon.ico",
     "publish": [
       {
         "provider": "github",
@@ -45,7 +46,8 @@
       }
     ],
     "win": {
-      "signAndEditExecutable": false,
+      "icon": "build/icon.ico",
+      "signExecutable": false,
       "target": [
         "nsis"
       ]
@@ -55,6 +57,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "shortcutName": "School Management Pro",
       "artifactName": "School-Management-Pro-Setup-${version}.${ext}"
     }
   },
