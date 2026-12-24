@@ -57,6 +57,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { CommandPalette } from './components/CommandPalette';
 import { getModuleMeta, ModuleEntry } from './utils/modules';
 import { SHORTCUT_LIST } from './utils/shortcuts';
+import { showToast } from './utils/toast';
 import {
   AppFontSize,
   AppThemeId,
@@ -184,6 +185,42 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('app:save'));
+        window.api.getDataFolder()
+          .then(async (info) => {
+            if (!info.isCustom && navigator.userAgent.toLowerCase().includes('electron')) {
+              const res = await window.api.chooseDataFolder();
+              if (!res.canceled && res.dataRoot) {
+                showToast(`Data & Daily Backups folder set to ${res.dataRoot}`, 'success');
+              }
+            } else {
+              const snap = await window.api.backupNow();
+              if (snap?.ok) showToast(`Saved to Major DB & Daily Backup (${snap.dailyPath || 'school.db'})`, 'success');
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        window.api.backupToWhatsApp()
+          .then((res) => {
+            if (res?.filePath) setWhatsappPdfHint(res.filePath);
+            setWhatsappUrl(res?.waWebUrl || 'https://web.whatsapp.com');
+            setActiveTab('whatsapp');
+            showToast('Daily backup ready! Drop the highlighted .db file into WhatsApp.', 'success');
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        window.api.backupToGmail()
+          .then(() => {
+            showToast('Major school.db highlighted & Gmail Compose opened!', 'success');
+          })
+          .catch(() => {});
         return;
       }
 

@@ -364,6 +364,34 @@ function handleChannel(channel, arg) {
     }
     case 'system:installUpdate':
       return { ok: false };
+    case 'system:getDataFolder':
+      return {
+        dataRoot: appRoot,
+        dbPath: db.getDbPath(),
+        dailyDir: db.getDailyDir(),
+        isCustom: false,
+      };
+    case 'system:chooseDataFolder':
+      return { canceled: true };
+    case 'system:backupNow': {
+      const snap = db.backupNow();
+      return { ok: true, ...snap };
+    }
+    case 'system:backupToWhatsApp': {
+      const snap = db.backupNow();
+      return { ok: true, filePath: snap.dailyPath, waWebUrl: 'https://web.whatsapp.com' };
+    }
+    case 'system:backupToGmail': {
+      const snap = db.backupNow();
+      return { ok: true, filePath: snap.dbPath };
+    }
+    case 'system:restoreBackup':
+      return { canceled: true };
+    case 'system:restoreBackupBuffer': {
+      const b64 = String(arg?.base64 || '').replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(b64, 'base64');
+      return db.restoreFromBuffer(buf);
+    }
     case 'sscReg:get':
       return feeBillQueries.getSscRegistration(db, arg);
     case 'sscReg:save':

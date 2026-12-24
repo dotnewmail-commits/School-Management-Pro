@@ -77,17 +77,39 @@ function copyMissingDirFiles(srcDir, destDir) {
 app.whenReady().then(async () => {
   dbBaseDir = path.join(__dirname, '..');
   if (app.isPackaged) {
+  const dataLocFile = path.join(app.getPath('userData'), 'data-location.json');
+  let customDataRoot = '';
+  try {
+    if (fs.existsSync(dataLocFile)) {
+      const parsed = JSON.parse(fs.readFileSync(dataLocFile, 'utf8'));
+      if (parsed?.dataRoot && fs.existsSync(parsed.dataRoot)) {
+        customDataRoot = String(parsed.dataRoot);
+      }
+    }
+  } catch {}
+
+  if (customDataRoot) {
+    dbBaseDir = customDataRoot;
+    copyMissingDirFiles(app.isPackaged ? path.join(process.resourcesPath, 'data', 'assets') : path.join(__dirname, '..', 'data', 'assets'), path.join(dbBaseDir, 'data', 'assets'));
+  } else if (app.isPackaged) {
     dbBaseDir = app.getPath('userData');
     const userDb = path.join(dbBaseDir, 'data', 'school.db');
+    const legacyDb = path.join(app.getPath('appData'), 'Native Public High School', 'data', 'school.db');
     const seedDb = path.join(process.resourcesPath, 'data', 'school.db');
-    if (!fs.existsSync(userDb) && fs.existsSync(seedDb)) {
-      fs.mkdirSync(path.dirname(userDb), { recursive: true });
-      fs.copyFileSync(seedDb, userDb);
+    if (!fs.existsSync(userDb)) {
+      if (fs.existsSync(legacyDb)) {
+        fs.mkdirSync(path.dirname(userDb), { recursive: true });
+        fs.copyFileSync(legacyDb, userDb);
+      } else if (fs.existsSync(seedDb)) {
+        fs.mkdirSync(path.dirname(userDb), { recursive: true });
+        fs.copyFileSync(seedDb, userDb);
+      }
     }
     copyMissingDirFiles(path.join(process.resourcesPath, 'data', 'assets'), path.join(dbBaseDir, 'data', 'assets'));
     copyMissingDirFiles(path.join(process.resourcesPath, 'data', 'photos'), path.join(dbBaseDir, 'data', 'photos'));
   }
   await db.initDatabase(dbBaseDir);
+  db.backupNow();
 
   protocol.handle('smp-media', (request) => {
     try {
@@ -219,6 +241,100 @@ function setupAutoUpdater() {
 
 function registerIpcHandlers() {
   // --- DASHBOARD & SETTINGS ---
+  ipcMain.handle('system:getDataFolder', () => {
+    const dataLocFile = path.join(app.getPath('userData'), 'data-location.json');
+    let isCustom = false;
+    try {
+      isCustom = fs.existsSync(dataLocFile) && Boolean(JSON.parse(fs.readFileSync(dataLocFile, 'utf8'))?.dataRoot);
+    } catch {}
+    return {
+      dataRoot: dbBaseDir,
+      dbPath: db.getDbPath(),
+      dailyDir: db.getDailyDir(),
+      isCustom,
+    };
+  });
+
+  ipcMain.handle('system:chooseDataFolder', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Select School Data & Daily Backup Folder',
+      defaultPath: dbBaseDir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+    const chosenRoot = res.filePaths[0];
+    db.saveDatabase(true);
+    const oldDataDir = path.join(dbBaseDir, 'data');
+    const newDataDir = path.join(chosenRoot, 'data');
+    fs.mkdirSync(newDataDir, { recursive: true });
+    const targetDb = path.join(newDataDir, 'school.db');
+    const currentDb = db.getDbPath();
+    if (!fs.existsSync(targetDb) && currentDb && fs.existsSync(currentDb)) {
+      fs.copyFileSync(currentDb, targetDb);
+    }
+    copyMissingDirFiles(path.join(oldDataDir, 'assets'), path.join(newDataDir, 'assets'));
+    copyMissingDirFiles(path.join(oldDataDir, 'photos'), path.join(newDataDir, 'photos'));
+    copyMissingDirFiles(path.join(oldDataDir, 'Daily_Backups'), path.join(newDataDir, 'Daily_Backups'));
+
+    const dataLocFile = path.join(app.getPath('userData'), 'data-location.json');
+    fs.mkdirSync(path.dirname(dataLocFile), { recursive: true });
+    fs.writeFileSync(dataLocFile, JSON.stringify({ dataRoot: chosenRoot }, null, 2));
+    dbBaseDir = chosenRoot;
+    await db.initDatabase(dbBaseDir);
+    const snap = db.backupNow();
+    return { canceled: false, dataRoot: chosenRoot, isCustom: true, ...snap };
+  });
+
+  ipcMain.handle('system:backupNow', () => {
+    const snap = db.backupNow();
+    return { ok: true, ...snap };
+  });
+
+  ipcMain.handle('system:backupToWhatsApp', async () => {
+    const snap = db.backupNow();
+    if (snap.dailyPath && fs.existsSync(snap.dailyPath)) {
+      shell.showItemInFolder(snap.dailyPath);
+    }
+    return {
+      ok: true,
+      filePath: snap.dailyPath,
+      waWebUrl: 'https://web.whatsapp.com',
+    };
+  });
+
+  ipcMain.handle('system:backupToGmail', async () => {
+    const snap = db.backupNow();
+    if (snap.dbPath && fs.existsSync(snap.dbPath)) {
+      shell.showItemInFolder(snap.dbPath);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const su = encodeURIComponent(`School Management Pro — Database Backup (${today})`);
+    const body = encodeURIComponent(`Assalam-o-Alaikum,\n\nAttached is the School Management Pro major database backup (school.db) saved on ${today}.\n\nFile location: ${snap.dbPath}`);
+    await shell.openExternal(`https://mail.google.com/mail/?view=cm&fs=1&su=${su}&body=${body}`);
+    return { ok: true, filePath: snap.dbPath };
+  });
+
+  ipcMain.handle('system:restoreBackup', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Select Database Backup File (.db) to Restore',
+      defaultPath: db.getDailyDir() || dbBaseDir,
+      filters: [{ name: 'SQLite Database Backup', extensions: ['db'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+    const buf = fs.readFileSync(res.filePaths[0]);
+    const out = await db.restoreFromBuffer(buf);
+    return { canceled: false, restoredFrom: res.filePaths[0], ...out };
+  });
+
+  ipcMain.handle('system:restoreBackupBuffer', async (_event, payload = {}) => {
+    const b64 = String(payload.base64 || '').replace(/^data:[^;]+;base64,/, '');
+    const buf = Buffer.from(b64, 'base64');
+    return db.restoreFromBuffer(buf);
+  });
+
   ipcMain.handle('system:getAppVersion', () => ({
     version: app.getVersion(),
     isPackaged: app.isPackaged,

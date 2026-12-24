@@ -376,6 +376,13 @@ declare global {
       getAppVersion: () => Promise<{ version: string; isPackaged: boolean; updateState?: any }>;
       checkForUpdates: () => Promise<{ status: string; version: string; latestVersion?: string; progress?: number; message?: string }>;
       installUpdate: () => Promise<{ ok: boolean }>;
+      getDataFolder: () => Promise<{ dataRoot: string; dbPath: string; dailyDir: string; isCustom: boolean }>;
+      chooseDataFolder: () => Promise<{ canceled?: boolean; dataRoot?: string; dbPath?: string; dailyDir?: string; dailyPath?: string; isCustom?: boolean }>;
+      backupNow: () => Promise<{ ok: boolean; dbPath?: string; dailyDir?: string; dailyPath?: string }>;
+      backupToWhatsApp: () => Promise<{ ok: boolean; filePath?: string; waWebUrl?: string }>;
+      backupToGmail: () => Promise<{ ok: boolean; filePath?: string }>;
+      restoreBackup: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
+      restoreBackupBuffer: (payload: { base64: string; fileName?: string }) => Promise<{ ok: boolean }>;
       getExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string }) => Promise<any[]>;
       saveExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string; rows: any[] }) => Promise<{ saved: number }>;
       getExamRemarks: () => Promise<any[]>;

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Database, Download, FileText, Image as ImageIcon, Keyboard, Lock, Palette, RefreshCw, Save, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import { Check, Database, Download, FileText, FolderOpen, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, Save, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
 import { FeeBillSettings, SchoolSettings, VoucherTemplateId } from '../types';
 import { useEscapeHandler } from '../utils/shortcuts';
 import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
@@ -19,6 +19,7 @@ export const Settings: React.FC = () => {
   const [appVersion, setAppVersion] = useState('1.0.0');
   const [updateInfo, setUpdateInfo] = useState<{ status: string; latestVersion?: string; progress?: number; message?: string }>({ status: 'idle' });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [dataFolder, setDataFolder] = useState<{ dataRoot: string; dbPath: string; dailyDir: string; isCustom: boolean } | null>(null);
 
   const changeTheme = (t: AppThemeId) => {
     setActiveTheme(t);
@@ -41,15 +42,17 @@ export const Settings: React.FC = () => {
   }, [wipeModalOpen]);
 
   const loadData = async () => {
-    const [st, bs, ver] = await Promise.all([
+    const [st, bs, ver, dfInfo] = await Promise.all([
       window.api.getSettings(),
       window.api.getFeeBillSettings(),
       window.api.getAppVersion().catch(() => ({ version: '1.0.0', updateState: { status: 'idle' } })),
+      window.api.getDataFolder().catch(() => null),
     ]);
     setSettings(st);
     setBillSettings(bs);
     if (ver?.version) setAppVersion(ver.version);
     if (ver?.updateState) setUpdateInfo(ver.updateState);
+    if (dfInfo) setDataFolder(dfInfo);
   };
 
   const handleCheckForUpdates = async () => {
@@ -224,6 +227,101 @@ export const Settings: React.FC = () => {
             {checkingUpdate ? 'Checking...' : 'Check for Updates'}
           </button>
         </div>
+      </div>
+
+      {/* Data Folder & Auto-Backups Card (Ctrl+S, Ctrl+W, Ctrl+E) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shrink-0">
+              <HardDrive className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-slate-800 text-sm">Data Storage &amp; Crash-Safe Auto-Backups</h2>
+              <p className="text-xs text-slate-500">
+                Every save writes atomically to your <strong>Major Database</strong> and updates today's <strong>Daily Backup</strong> automatically.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await window.api.chooseDataFolder();
+                if (!res.canceled && res.dataRoot) {
+                  const info = await window.api.getDataFolder();
+                  setDataFolder(info);
+                  showToast(`Data folder changed to ${res.dataRoot}`, 'success');
+                }
+              }}
+              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-amber-400" /> Choose Folder (Ctrl+S)
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const snap = await window.api.backupNow();
+                if (snap?.ok) showToast('Major DB & Daily Backup updated!', 'success');
+              }}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+            >
+              <Save className="w-3.5 h-3.5" /> Backup Now
+            </button>
+            <button
+              type="button"
+              onClick={() => window.api.backupToWhatsApp().then((res) => {
+                window.dispatchEvent(new CustomEvent('app:open-whatsapp', { detail: { url: res?.waWebUrl, filePath: res?.filePath } }));
+                showToast('Daily backup ready! Drop the highlighted .db file into WhatsApp.', 'success');
+              })}
+              className="px-3.5 py-2 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+            >
+              <MessageCircle className="w-3.5 h-3.5" /> WhatsApp (Ctrl+W)
+            </button>
+            <button
+              type="button"
+              onClick={() => window.api.backupToGmail().then(() => showToast('Major school.db highlighted & Gmail Compose opened!', 'success'))}
+              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+            >
+              <Mail className="w-3.5 h-3.5" /> Gmail (Ctrl+E)
+            </button>
+            <label className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" /> Upload / Restore Backup (.db)
+              <input
+                type="file"
+                accept=".db"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  if (!confirm(`Restore database from "${file.name}"? A safety copy of your current database will be saved in Daily_Backups first.`)) return;
+                  try {
+                    const reader = new FileReader();
+                    reader.onload = async () => {
+                      try {
+                        await window.api.restoreBackupBuffer({ base64: String(reader.result || ''), fileName: file.name });
+                        showToast(`Database restored from ${file.name}! Reloading...`, 'success');
+                        setTimeout(() => window.location.reload(), 900);
+                      } catch (err: any) {
+                        showToast(err?.message || 'Failed to restore backup file.', 'error');
+                      }
+                    };
+                    reader.readAsDataURL(file);
+                  } catch (err: any) {
+                    showToast(err?.message || 'Failed to read backup file.', 'error');
+                  }
+                }}
+              />
+            </label>
+          </div>
+        </div>
+        {dataFolder && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded-xl p-3 font-mono">
+            <div className="truncate"><strong className="font-sans text-slate-700">Major DB:</strong> {dataFolder.dbPath}</div>
+            <div className="truncate"><strong className="font-sans text-slate-700">Daily Backups:</strong> {dataFolder.dailyDir}</div>
+          </div>
+        )}
       </div>
 
       {/* Theme & Responsive Font Size Card */}
