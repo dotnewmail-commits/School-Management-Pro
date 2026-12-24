@@ -76,7 +76,6 @@ function copyMissingDirFiles(srcDir, destDir) {
 
 app.whenReady().then(async () => {
   dbBaseDir = path.join(__dirname, '..');
-  if (app.isPackaged) {
   const dataLocFile = path.join(app.getPath('userData'), 'data-location.json');
   let customDataRoot = '';
   try {
@@ -193,32 +192,127 @@ let updateState = {
   version: '1.0.0',
   latestVersion: '',
   progress: 0,
+  transferredBytes: 0,
+  totalBytes: 0,
+  remainingBytes: 0,
+  bytesPerSecond: 0,
+  autoUpdateEnabled: true,
   message: '',
 };
 
+function getUpdaterConfigPath() {
+  return path.join(app.getPath('userData'), 'updater-config.json');
+}
+
+function loadAutoUpdateEnabled() {
+  try {
+    const p = getUpdaterConfigPath();
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (typeof parsed?.autoUpdateEnabled === 'boolean') return parsed.autoUpdateEnabled;
+    }
+  } catch {}
+  return true;
+}
+
+function saveAutoUpdateEnabled(enabled) {
+  try {
+    fs.writeFileSync(getUpdaterConfigPath(), JSON.stringify({ autoUpdateEnabled: !!enabled }, null, 2));
+  } catch {}
+}
+
+function formatBytesMB(bytes) {
+  const mb = (Number(bytes) || 0) / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
+}
+
+function broadcastUpdateState() {
+  try {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('system:updateState', updateState);
+      }
+    }
+  } catch {}
+}
+
+function triggerAutoUpdateCheck(force = false) {
+  if (!app.isPackaged || !autoUpdater || process.argv.includes('--screenshot')) return;
+  if (!force && !updateState.autoUpdateEnabled) return;
+  if (updateState.status === 'checking' || updateState.status === 'downloading' || updateState.status === 'downloaded') return;
+  autoUpdater.autoDownload = !!updateState.autoUpdateEnabled || force;
+  autoUpdater.checkForUpdates().catch(() => {});
+}
+
 function setupAutoUpdater() {
   updateState.version = app.getVersion();
+  updateState.autoUpdateEnabled = loadAutoUpdateEnabled();
   if (!app.isPackaged || !autoUpdater || process.argv.includes('--screenshot')) return;
-  autoUpdater.autoDownload = true;
+  autoUpdater.autoDownload = updateState.autoUpdateEnabled;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('checking-for-update', () => {
     updateState = { ...updateState, status: 'checking', message: 'Checking GitHub Releases...' };
+    broadcastUpdateState();
   });
   autoUpdater.on('update-available', (info) => {
-    updateState = { ...updateState, status: 'available', latestVersion: info?.version || '', message: `Update v${info?.version || ''} found. Downloading...` };
+    updateState = {
+      ...updateState,
+      status: 'available',
+      latestVersion: info?.version || '',
+      progress: 0,
+      transferredBytes: 0,
+      totalBytes: 0,
+      remainingBytes: 0,
+      message: `Update v${info?.version || ''} found. Starting download...`,
+    };
+    broadcastUpdateState();
   });
   autoUpdater.on('update-not-available', (info) => {
-    updateState = { ...updateState, status: 'not-available', latestVersion: info?.version || app.getVersion(), message: `You are on the latest version (v${app.getVersion()}).` };
+    updateState = {
+      ...updateState,
+      status: 'not-available',
+      latestVersion: info?.version || app.getVersion(),
+      message: `You are on the latest version (v${app.getVersion()}).`,
+    };
+    broadcastUpdateState();
   });
   autoUpdater.on('download-progress', (p) => {
-    updateState = { ...updateState, status: 'downloading', progress: Math.round(p?.percent || 0), message: `Downloading update (${Math.round(p?.percent || 0)}%)...` };
+    const pct = Math.min(100, Math.max(0, Math.round(p?.percent || 0)));
+    const transferred = Number(p?.transferred) || 0;
+    const total = Number(p?.total) || 0;
+    const remaining = Math.max(0, total - transferred);
+    const speed = Number(p?.bytesPerSecond) || 0;
+    updateState = {
+      ...updateState,
+      status: 'downloading',
+      progress: pct,
+      transferredBytes: transferred,
+      totalBytes: total,
+      remainingBytes: remaining,
+      bytesPerSecond: speed,
+      message: `Downloading v${updateState.latestVersion || 'update'}: ${pct}% (${formatBytesMB(transferred)} done, ${formatBytesMB(remaining)} left)`,
+    };
+    broadcastUpdateState();
   });
   autoUpdater.on('error', (err) => {
     console.warn('[AutoUpdater] Check skipped/failed:', err?.message || err);
-    updateState = { ...updateState, status: 'error', message: err?.message || 'Could not reach GitHub Releases.' };
+    updateState = {
+      ...updateState,
+      status: 'error',
+      message: err?.message || 'Waiting for internet connection to check GitHub Releases.',
+    };
+    broadcastUpdateState();
   });
   autoUpdater.on('update-downloaded', (info) => {
-    updateState = { ...updateState, status: 'downloaded', latestVersion: info?.version || '', progress: 100, message: `Update v${info?.version || ''} ready to install.` };
+    updateState = {
+      ...updateState,
+      status: 'downloaded',
+      latestVersion: info?.version || '',
+      progress: 100,
+      remainingBytes: 0,
+      message: `Update v${info?.version || ''} downloaded & ready to install.`,
+    };
+    broadcastUpdateState();
     const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     dialog.showMessageBox(win, {
       type: 'info',
@@ -235,8 +329,13 @@ function setupAutoUpdater() {
     }).catch(() => {});
   });
   setTimeout(() => {
-    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-  }, 4000);
+    triggerAutoUpdateCheck(false);
+  }, 3000);
+  setInterval(() => {
+    if (updateState.autoUpdateEnabled && (updateState.status === 'idle' || updateState.status === 'error')) {
+      triggerAutoUpdateCheck(false);
+    }
+  }, 5 * 60 * 1000);
 }
 
 function registerIpcHandlers() {
@@ -381,6 +480,19 @@ function registerIpcHandlers() {
       return { ok: true };
     }
     return { ok: false };
+  });
+  ipcMain.handle('system:setAutoUpdate', (_e, enabled) => {
+    const val = !!enabled;
+    saveAutoUpdateEnabled(val);
+    updateState = { ...updateState, autoUpdateEnabled: val };
+    if (autoUpdater) autoUpdater.autoDownload = val;
+    broadcastUpdateState();
+    if (val) triggerAutoUpdateCheck(false);
+    return updateState;
+  });
+  ipcMain.handle('system:notifyOnline', () => {
+    triggerAutoUpdateCheck(false);
+    return updateState;
   });
 
   ipcMain.handle('dashboard:stats', () => feeBillQueries.getDashboardStats(db));

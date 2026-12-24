@@ -374,8 +374,11 @@ declare global {
       saveSscRegistration: (data: any) => Promise<any>;
       wipeAllData: (payload: { pin: string }) => Promise<{ wiped: boolean }>;
       getAppVersion: () => Promise<{ version: string; isPackaged: boolean; updateState?: any }>;
-      checkForUpdates: () => Promise<{ status: string; version: string; latestVersion?: string; progress?: number; message?: string }>;
+      checkForUpdates: () => Promise<{ status: string; version: string; latestVersion?: string; progress?: number; transferredBytes?: number; totalBytes?: number; remainingBytes?: number; bytesPerSecond?: number; autoUpdateEnabled?: boolean; message?: string }>;
       installUpdate: () => Promise<{ ok: boolean }>;
+      setAutoUpdate: (enabled: boolean) => Promise<any>;
+      notifyOnline: () => Promise<any>;
+      onUpdateState: (cb: (state: any) => void) => () => void;
       getDataFolder: () => Promise<{ dataRoot: string; dbPath: string; dailyDir: string; isCustom: boolean }>;
       chooseDataFolder: () => Promise<{ canceled?: boolean; dataRoot?: string; dbPath?: string; dailyDir?: string; dailyPath?: string; isCustom?: boolean }>;
       backupNow: () => Promise<{ ok: boolean; dbPath?: string; dailyDir?: string; dailyPath?: string }>;

@@ -17,6 +17,7 @@ import {
   Palette,
   RefreshCw,
   Search,
+  Bot,
   ChevronRight,
   ArrowLeft,
   X,
@@ -55,6 +56,7 @@ import { SchoolSplashScreen } from './components/SchoolSplashScreen';
 import { ToastContainer } from './components/ToastContainer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CommandPalette } from './components/CommandPalette';
+import { StudentLookupBot } from './components/StudentLookupBot';
 import { getModuleMeta, ModuleEntry } from './utils/modules';
 import { SHORTCUT_LIST } from './utils/shortcuts';
 import { showToast } from './utils/toast';
@@ -115,6 +117,9 @@ export default function App() {
   });
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showLookupBot, setShowLookupBot] = useState(false);
+  const [liveUpdateState, setLiveUpdateState] = useState<any>(null);
+  const [hideUpdateBanner, setHideUpdateBanner] = useState(false);
   const [whatsappUrl, setWhatsappUrl] = useState('https://web.whatsapp.com');
   const [whatsappPdfHint, setWhatsappPdfHint] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -124,8 +129,52 @@ export default function App() {
   const branding = useSchoolBranding();
 
   useEffect(() => {
+    window.api.getAppVersion?.().then((v) => {
+      if (v?.updateState) setLiveUpdateState(v.updateState);
+    }).catch(() => {});
+    const unsub = window.api.onUpdateState?.((st) => {
+      if (st) {
+        setLiveUpdateState(st);
+        if (st.status === 'downloading' || st.status === 'downloaded') {
+          setHideUpdateBanner(false);
+        }
+      }
+    });
+    const onOnline = () => {
+      window.api.notifyOnline?.().catch(() => {});
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
+
+  useEffect(() => {
     applyThemeToDom(themeId, fontSize);
   }, [themeId, fontSize]);
+
+  useEffect(() => {
+    window.api.getAppVersion?.().then((v) => {
+      if (v?.updateState) setLiveUpdateState(v.updateState);
+    }).catch(() => {});
+    const unsub = window.api.onUpdateState?.((st) => {
+      if (st) {
+        setLiveUpdateState(st);
+        if (st.status === 'downloading' || st.status === 'downloaded') {
+          setHideUpdateBanner(false);
+        }
+      }
+    });
+    const onOnline = () => {
+      window.api.notifyOnline?.().catch(() => {});
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
 
   useEffect(() => {
     const onThemeChange = (e: any) => {
@@ -137,11 +186,38 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    window.api.getAppVersion?.().then((v) => {
+      if (v?.updateState) setLiveUpdateState(v.updateState);
+    }).catch(() => {});
+    const unsub = window.api.onUpdateState?.((st) => {
+      if (st) {
+        setLiveUpdateState(st);
+        if (st.status === 'downloading' || st.status === 'downloaded') {
+          setHideUpdateBanner(false);
+        }
+      }
+    });
+    const onOnline = () => {
+      window.api.notifyOnline?.().catch(() => {});
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
+
+  useEffect(() => {
     const onOpenShortcuts = () => setShowShortcutsModal(true);
     window.addEventListener('app:open-shortcuts', onOpenShortcuts);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (showLookupBot) {
+          e.preventDefault();
+          setShowLookupBot(false);
+          return;
+        }
         if (showCommandPalette) {
           e.preventDefault();
           setShowCommandPalette(false);
@@ -173,6 +249,12 @@ export default function App() {
       if (e.key === 'F1') {
         e.preventDefault();
         setShowShortcutsModal((v) => !v);
+        return;
+      }
+
+      if (e.key === 'F2' || ((e.ctrlKey || e.metaKey) && (e.code === 'Space' || e.key === ' '))) {
+        e.preventDefault();
+        setShowLookupBot((v) => !v);
         return;
       }
 
@@ -302,7 +384,7 @@ export default function App() {
       window.removeEventListener('app:navigate-tab', onNavTab);
       window.removeEventListener('app:open-whatsapp', onOpenWhatsapp);
     };
-  }, [activeTab, showShortcutsModal, showCommandPalette, isBookPosWindow, isFeeBillWindow, isFeeCollectionWindow, isFeeDefaultersWindow, isFeeRegisterWindow]);
+  }, [activeTab, showShortcutsModal, showCommandPalette, showLookupBot, isBookPosWindow, isFeeBillWindow, isFeeCollectionWindow, isFeeDefaultersWindow, isFeeRegisterWindow]);
 
   const handleCommandSelect = (entry: ModuleEntry) => {
     if (entry.windowAction === 'bookpos') {
@@ -406,6 +488,19 @@ export default function App() {
           </span>
         </div>
         <div className="text-xs text-slate-200 flex items-center gap-2 shrink-0">
+          {/* Smart Student & Family Lookup Bot */}
+          <button
+            type="button"
+            onClick={() => setShowLookupBot(true)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-300/30 text-cyan-100 text-xs font-semibold transition"
+            title="Smart Student & Family Lookup Bot (F2 or Ctrl+Space)"
+          >
+            <Bot className="w-3.5 h-3.5 text-cyan-300" />
+            <span className="hidden sm:inline">Lookup Bot</span>
+            <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-black/25 rounded text-cyan-100">
+              F2
+            </kbd>
+          </button>
           {/* Quick Search / Command Palette */}
           <button
             type="button"
@@ -714,6 +809,59 @@ export default function App() {
         onClose={() => setShowCommandPalette(false)}
         onSelect={handleCommandSelect}
       />
+      <StudentLookupBot
+        open={showLookupBot}
+        onClose={() => setShowLookupBot(false)}
+        session={branding?.session || '2026-2027'}
+        currency={branding?.currency || 'Rs.'}
+      />
+      {!hideUpdateBanner && (liveUpdateState?.status === 'downloading' || liveUpdateState?.status === 'downloaded') && (
+        <div className="fixed bottom-4 right-4 z-[75] w-80 bg-white rounded-2xl border border-indigo-200 shadow-2xl p-3.5 space-y-2 no-print">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <RefreshCw className={`w-4 h-4 text-indigo-600 ${liveUpdateState.status === 'downloading' ? 'animate-spin' : ''}`} />
+              <div className="text-xs font-bold text-slate-900">
+                {liveUpdateState.status === 'downloaded'
+                  ? `Update v${liveUpdateState.latestVersion || ''} Ready`
+                  : `Downloading Update v${liveUpdateState.latestVersion || ''}`}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setHideUpdateBanner(true)}
+              className="p-0.5 rounded text-slate-400 hover:text-slate-600"
+              title="Hide"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {liveUpdateState.status === 'downloading' ? (
+            <>
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-indigo-600 transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.max(0, Number(liveUpdateState.progress) || 0))}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-600 font-medium">
+                <span>{liveUpdateState.progress || 0}%</span>
+                <span>
+                  {((Number(liveUpdateState.transferredBytes) || 0) / (1024 * 1024)).toFixed(1)} MB done &bull;{' '}
+                  {((Number(liveUpdateState.remainingBytes) || 0) / (1024 * 1024)).toFixed(1)} MB left
+                </span>
+              </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => window.api.installUpdate()}
+              className="w-full py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition"
+            >
+              Restart &amp; Install Now
+            </button>
+          )}
+        </div>
+      )}
       <ToastContainer />
     </div>
   );

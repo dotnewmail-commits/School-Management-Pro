@@ -103,6 +103,13 @@ contextBridge.exposeInMainWorld('api', {
   getAppVersion: () => ipcRenderer.invoke('system:getAppVersion'),
   checkForUpdates: () => ipcRenderer.invoke('system:checkForUpdates'),
   installUpdate: () => ipcRenderer.invoke('system:installUpdate'),
+  setAutoUpdate: (enabled) => ipcRenderer.invoke('system:setAutoUpdate', enabled),
+  notifyOnline: () => ipcRenderer.invoke('system:notifyOnline'),
+  onUpdateState: (cb) => {
+    const handler = (_e, state) => cb(state);
+    ipcRenderer.on('system:updateState', handler);
+    return () => ipcRenderer.removeListener('system:updateState', handler);
+  },
   getDataFolder: () => ipcRenderer.invoke('system:getDataFolder'),
   chooseDataFolder: () => ipcRenderer.invoke('system:chooseDataFolder'),
   backupNow: () => ipcRenderer.invoke('system:backupNow'),
