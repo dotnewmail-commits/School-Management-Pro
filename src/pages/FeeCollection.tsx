@@ -283,7 +283,17 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
       if (df?.config?.bank_account_no) setBankAccountNo(df.config.bank_account_no);
       if (fbs) setBillSettings(fbs);
 
-      const targetAdm = keepAdmNo !== undefined ? keepAdmNo : selectedAdm;
+      let targetAdm = keepAdmNo !== undefined ? keepAdmNo : selectedAdm;
+      if (keepAdmNo === null) {
+        try {
+          const raw = localStorage.getItem('smp_collect_fee_target');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.admission_no) targetAdm = Number(parsed.admission_no);
+            localStorage.removeItem('smp_collect_fee_target');
+          }
+        } catch {}
+      }
       if (targetAdm !== null) {
         const matched = bills.find((b) => b.admission_no === targetAdm);
         if (matched) {

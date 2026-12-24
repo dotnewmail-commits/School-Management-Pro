@@ -141,6 +141,7 @@ export interface FeeBillDetailedRow {
   father_nic?: string;
   family_no: string;
   student_status: string;
+  adm_date?: string;
   session: string;
   month_name: string;
   tuition_fee: number;
@@ -333,6 +334,7 @@ declare global {
       reimportDbf: () => Promise<any>;
       printPage: () => Promise<any>;
       savePdf: (payload?: { title?: string; paperSize?: string }) => Promise<{ canceled: boolean; filePath?: string; browserPrint?: boolean }>;
+      exportPdfForWhatsApp: (payload?: { title?: string; paperSize?: string; phone?: string; text?: string; openExternal?: boolean }) => Promise<{ ok: boolean; filePath?: string; waWebUrl?: string; waExternalUrl?: string; browserFallback?: boolean }>;
       getFormFields: () => Promise<{ config: any; rows: any[] }>;
       saveFormFields: (payload: { config: any; rows: any[] }) => Promise<any>;
       getMedicalHistory: (admNo: number) => Promise<any>;

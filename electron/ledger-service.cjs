@@ -624,6 +624,28 @@ function issuePdfDocument(db, { doc_type, admission_no = 0, month_name = '', ses
       [docId, 'VIEW', actor_id || 'Admin', ts]
     );
 
+    let isRevised = false;
+    let revisionNote = '';
+    if (adm > 0) {
+      try {
+        const editAudit = db.queryOne(
+          "SELECT action, reason, before_snapshot, after_snapshot, timestamp FROM ledger_audit_logs WHERE action IN ('EDIT_RECEIPT', 'REVERSE_RECEIPT', 'EDIT_PAID_BILL') AND (after_snapshot LIKE ? OR before_snapshot LIKE ?) ORDER BY id DESC LIMIT 1",
+          [`%"admission_no":${adm}%`, `%"admission_no":${adm}%`]
+        );
+        if (editAudit) {
+          isRevised = true;
+          const dStr = String(editAudit.timestamp || '').slice(0, 10);
+          revisionNote = editAudit.reason ? `${editAudit.reason}${dStr ? ` (${dStr})` : ''}` : `Modified ${dStr}`;
+        }
+      } catch {
+        // Ignore if audit query fails
+      }
+    }
+    if (!isRevised && prevLatest && prevLatest.payload_snapshot && prevLatest.payload_snapshot !== snap) {
+      isRevised = true;
+      revisionNote = `Updated on ${ts.slice(0, 10)}`;
+    }
+
     return {
       doc_id: docId,
       doc_type,
@@ -632,6 +654,9 @@ function issuePdfDocument(db, { doc_type, admission_no = 0, month_name = '', ses
       verification_hash: hash,
       generated_at: ts,
       superseded_previous_id: prevLatest ? prevLatest.doc_id : null,
+      is_reprint: nextVersion > 1,
+      is_revised: isRevised,
+      revision_note: revisionNote,
     };
   });
 }

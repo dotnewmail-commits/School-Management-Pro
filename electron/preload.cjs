@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld('api', {
   reimportDbf: () => ipcRenderer.invoke('system:reimportDbf'),
   printPage: () => ipcRenderer.invoke('system:print'),
   savePdf: (payload) => ipcRenderer.invoke('system:savePdf', payload),
+  exportPdfForWhatsApp: (payload) => ipcRenderer.invoke('system:exportPdfForWhatsApp', payload),
 
   getFormFields: () => ipcRenderer.invoke('formFields:get'),
   saveFormFields: (payload) => ipcRenderer.invoke('formFields:save', payload),

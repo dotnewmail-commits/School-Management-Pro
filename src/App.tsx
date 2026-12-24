@@ -13,7 +13,9 @@ import {
   ShoppingCart,
   Keyboard,
   Menu,
+  MessageCircle,
   Palette,
+  RefreshCw,
   Search,
   ChevronRight,
   ArrowLeft,
@@ -37,7 +39,6 @@ import { StudentMedicalHistory } from './pages/StudentMedicalHistory';
 import { StudentsInfoPhoneDir } from './pages/StudentsInfoPhoneDir';
 import { StudentIdCards } from './pages/StudentIdCards';
 import { BirthdayList, AcademicCalendarView, MakeBooksList, AnnualStatistics, StudentProfileView } from './pages/StudentExtras';
-import { Students } from './pages/Students';
 import { SscHsscRegistration } from './pages/SscHsscRegistration';
 import { RegistrationProforma } from './pages/RegistrationProforma';
 import { FeeCollection } from './pages/FeeCollection';
@@ -89,6 +90,7 @@ const NAV_ITEMS = [
   { id: 'timetable', label: 'Timetable', icon: Clock },
   { id: 'certificates', label: 'Certificates & Letters', icon: FileCheck2 },
   { id: 'book-pos', label: 'Book Selling POS & Khata', icon: ShoppingCart },
+  { id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle },
   { id: 'visitors', label: 'Administration / Visitors', icon: LogIn },
   { id: 'settings', label: 'Tools & Settings', icon: SettingsIcon },
 ];
@@ -102,9 +104,18 @@ export default function App() {
   const isFeeRegisterWindow = search.includes('mode=feeregister');
   const isStandaloneSubWindow = isBookPosWindow || isFeeBillWindow || isFeeCollectionWindow || isFeeDefaultersWindow || isFeeRegisterWindow;
   const [showSplash, setShowSplash] = useState(() => !isStandaloneSubWindow);
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      const t = new URLSearchParams(search).get('tab');
+      return t || 'dashboard';
+    } catch {
+      return 'dashboard';
+    }
+  });
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [whatsappUrl, setWhatsappUrl] = useState('https://web.whatsapp.com');
+  const [whatsappPdfHint, setWhatsappPdfHint] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [themeId, setThemeId] = useState<AppThemeId>(() => getSavedTheme());
@@ -225,11 +236,34 @@ export default function App() {
         }
       }
     };
+    const onNavCollectFee = (ev: any) => {
+      const admNo = ev?.detail?.admission_no;
+      if (admNo) {
+        try {
+          localStorage.setItem('smp_collect_fee_target', JSON.stringify(ev.detail));
+        } catch {}
+      }
+      setActiveTab('feecollection');
+    };
+    window.addEventListener('app:navigate-collect-fee', onNavCollectFee);
+    const onNavTab = (ev: any) => {
+      if (ev?.detail?.tab) setActiveTab(ev.detail.tab);
+    };
+    window.addEventListener('app:navigate-tab', onNavTab);
+    const onOpenWhatsapp = (ev: any) => {
+      if (ev?.detail?.url) setWhatsappUrl(ev.detail.url);
+      if (ev?.detail?.filePath) setWhatsappPdfHint(ev.detail.filePath);
+      setActiveTab('whatsapp');
+    };
+    window.addEventListener('app:open-whatsapp', onOpenWhatsapp);
 
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('app:open-shortcuts', onOpenShortcuts);
+      window.removeEventListener('app:navigate-collect-fee', onNavCollectFee);
+      window.removeEventListener('app:navigate-tab', onNavTab);
+      window.removeEventListener('app:open-whatsapp', onOpenWhatsapp);
     };
   }, [activeTab, showShortcutsModal, showCommandPalette, isBookPosWindow, isFeeBillWindow, isFeeCollectionWindow, isFeeDefaultersWindow, isFeeRegisterWindow]);
 
@@ -516,7 +550,6 @@ export default function App() {
           {activeTab === 'student-profile' && <StudentProfileView onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'ssc-registration' && <SscHsscRegistration onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'ssc-proforma' && <RegistrationProforma onBack={() => setActiveTab('students-record')} />}
-          {activeTab === 'students' && <Students />}
           {activeTab === 'attendance' && <Attendance />}
           {activeTab === 'exams' && <Exams />}
           {activeTab === 'timetable' && <StaffTimetable mode="timetable" />}
@@ -525,6 +558,62 @@ export default function App() {
           {activeTab === 'library' && <LibraryVisitors mode="library" />}
           {activeTab === 'visitors' && <LibraryVisitors mode="visitors" />}
           {activeTab === 'settings' && <Settings />}
+
+          {/* Embedded WhatsApp Web Panel (persists session in Electron desktop app) */}
+          <div className={activeTab === 'whatsapp' ? 'h-full flex flex-col gap-2' : 'hidden'}>
+            <div className="bg-white rounded-xl border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm shrink-0">
+              <div className="flex items-center gap-2">
+                <MessageCircle className="w-4 h-4 text-green-600" />
+                <span className="font-bold text-slate-800">WhatsApp Web (Built-in)</span>
+                {whatsappPdfHint && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-[10px]">
+                    Ready PDF: {whatsappPdfHint}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setWhatsappUrl(`https://web.whatsapp.com/?t=${Date.now()}`)}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3 h-3" /> Reload
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.open(whatsappUrl, '_blank')}
+                  className="px-2.5 py-1 rounded-lg bg-green-600 hover:bg-green-700 text-white font-bold"
+                >
+                  Open External
+                </button>
+              </div>
+            </div>
+            {typeof window !== 'undefined' && navigator.userAgent.toLowerCase().includes('electron') ? (
+              <div className="flex-1 min-h-0 rounded-xl overflow-hidden border border-slate-300 bg-white">
+                {React.createElement('webview', {
+                  src: whatsappUrl,
+                  partition: 'persist:whatsapp',
+                  useragent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                  style: { width: '100%', height: '100%' },
+                })}
+              </div>
+            ) : (
+              <div className="flex-1 rounded-2xl border border-slate-200 bg-white p-8 flex flex-col items-center justify-center text-center gap-3">
+                <MessageCircle className="w-12 h-12 text-green-600" />
+                <h2 className="text-base font-bold text-slate-900">Built-in WhatsApp Runs Inside the Desktop App (.exe)</h2>
+                <p className="text-xs text-slate-600 max-w-md">
+                  Regular browsers block embedding WhatsApp Web inside another page. When you run the installed <strong>School Management Pro</strong> desktop app, WhatsApp Web opens directly inside this tab.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => window.open(whatsappUrl, '_blank')}
+                  className="px-4 py-2 rounded-xl bg-green-600 hover:bg-green-700 text-white text-xs font-bold"
+                >
+                  Open WhatsApp Web in New Tab
+                </button>
+              </div>
+            )}
+          </div>
           </ErrorBoundary>
         </main>
       </div>

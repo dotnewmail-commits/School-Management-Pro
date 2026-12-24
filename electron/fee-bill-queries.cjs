@@ -354,6 +354,7 @@ function listFeeBillsDetailed(db, payload = {}) {
       father_nic: s.father_nic || '',
       family_no: (b && b.family_no) || s.family_no || String(s.admission_no),
       student_status: s.status || 'Active',
+      adm_date: s.adm_date || '',
       session,
       month_name: monthName,
       tuition_fee,
@@ -422,6 +423,22 @@ function saveFeeBillsBatch(db, { month_name, session, rows }) {
 
       const paymentStatus = balance === 0 && payableBefore > 0 ? 'Paid' : paid_amount > 0 ? 'Partial' : 'Unpaid';
       const feeStatus = r.fee_status || 'Full';
+
+      const prevBill = db.queryOne(
+        'SELECT id, total_amount, paid_amount, balance FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
+        [admNo, month_name, sess]
+      );
+      if (prevBill && Number(prevBill.paid_amount) > 0 && Number(prevBill.total_amount) !== payableBefore) {
+        ledger.logAudit(db, {
+          entity_type: 'fee_bill',
+          entity_id: String(prevBill.id),
+          action: 'EDIT_PAID_BILL',
+          actor_id: 'Admin',
+          reason: `Prev Total Rs.${Number(prevBill.total_amount).toLocaleString()} → New Rs.${payableBefore.toLocaleString()}`,
+          before_snapshot: { admission_no: admNo, month_name, total_amount: prevBill.total_amount, paid_amount: prevBill.paid_amount, balance: prevBill.balance },
+          after_snapshot: { admission_no: admNo, month_name, total_amount: payableBefore, paid_amount, balance },
+        });
+      }
 
       db.getDb().run(
         `INSERT INTO fee_bills (

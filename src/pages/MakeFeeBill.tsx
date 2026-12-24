@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   Globe,
   HelpCircle,
+  History,
   MessageCircle,
   MessageSquare,
   Printer,
@@ -17,11 +18,14 @@ import {
   Upload,
   UserPlus,
   Users,
+  Wallet,
   Link2,
   X,
 } from 'lucide-react';
 import { ClassSection, FeeBillDetailedRow, FeeBillSettings } from '../types';
 import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView';
+import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
+import { FamilyFeeReportPrintView } from '../components/FamilyFeeReportPrintView';
 import { useEscapeHandler } from '../utils/shortcuts';
 
 interface Props {
@@ -253,16 +257,30 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const [smsText, setSmsText] = useState('');
   const [calcLateFine, setCalcLateFine] = useState('200');
   const [calcPrevMonth, setCalcPrevMonth] = useState('November');
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; row: FeeBillDetailedRow } | null>(null);
+  const [historyPrintRow, setHistoryPrintRow] = useState<FeeBillDetailedRow | null>(null);
+  const [familyPdfRow, setFamilyPdfRow] = useState<FeeBillDetailedRow | null>(null);
+  const [hoverStudentTip, setHoverStudentTip] = useState<{ x: number; y: number; row: FeeBillDetailedRow } | null>(null);
 
   const portalFileRef = useRef<HTMLInputElement>(null);
   const autoSaveTimer = useRef<any>(null);
 
   useEscapeHandler(() => {
+    if (contextMenu) { setContextMenu(null); return true; }
+    if (historyPrintRow) { setHistoryPrintRow(null); return true; }
+    if (familyPdfRow) { setFamilyPdfRow(null); return true; }
     if (printType) { setPrintType(null); return true; }
     if (activeModal) { setActiveModal(null); return true; }
     if (isEditing) { setIsEditing(false); showToast('Exited Edit Mode (press Esc again to close)'); return true; }
     return false;
-  }, [printType, activeModal, isEditing]);
+  }, [contextMenu, historyPrintRow, familyPdfRow, printType, activeModal, isEditing]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const closeMenu = () => setContextMenu(null);
+    window.addEventListener('click', closeMenu);
+    return () => window.removeEventListener('click', closeMenu);
+  }, [contextMenu]);
 
   useEffect(() => {
     const onSave = () => { handleSaveAll(); };
@@ -798,6 +816,29 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     return map;
   }, [rows]);
 
+  if (historyPrintRow) {
+    return (
+      <StudentPaymentHistoryPrintView
+        admissionNo={historyPrintRow.admission_no}
+        studentInfo={historyPrintRow}
+        session={session}
+        onBack={() => setHistoryPrintRow(null)}
+      />
+    );
+  }
+
+  if (familyPdfRow) {
+    return (
+      <FamilyFeeReportPrintView
+        familyNo={familyPdfRow.family_no}
+        fatherNic={familyPdfRow.father_nic}
+        admissionNo={familyPdfRow.admission_no}
+        session={session}
+        onBack={() => setFamilyPdfRow(null)}
+      />
+    );
+  }
+
   if (printType) {
     let rowsToPrint = filtered;
     if (printType === 'master_left' && allRowsWithLeft) {
@@ -1231,13 +1272,48 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   key={r.admission_no}
                   onClick={() => setSelectedAdm(r.admission_no)}
                   onDoubleClick={() => openEditBillModal(r)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setSelectedAdm(r.admission_no);
+                    const maxX = Math.max(8, window.innerWidth - 235);
+                    const maxY = Math.max(8, window.innerHeight - 200);
+                    setContextMenu({
+                      x: Math.min(e.clientX, maxX),
+                      y: Math.min(e.clientY, maxY),
+                      row: r,
+                    });
+                  }}
                   className={`border-b border-slate-200 cursor-pointer ${isSel ? 'bg-[#0000e6] text-white' : 'hover:bg-slate-50'}`}
                 >
                   <td className="border-r border-slate-300 bg-[#f0f0f0] text-center text-[9px] text-slate-700 font-bold">
                     {isSel ? '▶' : ''}
                   </td>
                   <td onClick={() => setActiveCellCol('admission_no')} className={cellCls('admission_no', 'text-right font-mono font-bold')}>{r.admission_no}</td>
-                  <td onClick={() => setActiveCellCol('name')} className={cellCls('name', 'font-semibold')}>{r.name}</td>
+                  <td
+                    onClick={() => setActiveCellCol('name')}
+                    onMouseEnter={(e) =>
+                      setHoverStudentTip({
+                        x: Math.min(e.clientX + 14, Math.max(8, window.innerWidth - 290)),
+                        y: Math.min(e.clientY + 14, Math.max(8, window.innerHeight - 210)),
+                        row: r,
+                      })
+                    }
+                    onMouseMove={(e) =>
+                      setHoverStudentTip((prev) =>
+                        prev && prev.row.admission_no === r.admission_no
+                          ? {
+                              ...prev,
+                              x: Math.min(e.clientX + 14, Math.max(8, window.innerWidth - 290)),
+                              y: Math.min(e.clientY + 14, Math.max(8, window.innerHeight - 210)),
+                            }
+                          : prev
+                      )
+                    }
+                    onMouseLeave={() => setHoverStudentTip(null)}
+                    className={cellCls('name', 'font-semibold')}
+                  >
+                    {r.name}
+                  </td>
                   <td onClick={() => setActiveCellCol('class_name')} className={cellCls('class_name')}>{r.class_name}</td>
                   <td onClick={() => setActiveCellCol('tuition_fee')} className={cellCls('tuition_fee', 'text-right px-1.5 py-0.5')}>{numInput(r, 'tuition_fee', r.tuition_fee)}</td>
                   <td onClick={() => setActiveCellCol('discount')} className={cellCls('discount', 'text-right px-1.5 py-0.5')}>{numInput(r, 'discount', r.discount, isSel && activeCellCol !== 'discount' ? 'text-amber-200' : 'text-red-700')}</td>
@@ -2088,6 +2164,135 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           </div>
         </div>
       )}
+
+      {/* Student Name Hover Tooltip (Total Balance + Linked Siblings) */}
+      {hoverStudentTip && !contextMenu && (() => {
+        const hr = hoverStudentTip.row;
+        const sibs = rows.filter((x) => isSiblingMatch(x, hr));
+        const famBal = sibs.reduce((s, x) => s + (Number(x.balance) || 0), 0);
+        return (
+          <div
+            style={{ left: hoverStudentTip.x, top: hoverStudentTip.y }}
+            className="pointer-events-none fixed z-50 w-72 bg-slate-900 text-white border border-slate-700 rounded-xl shadow-2xl p-3 text-[11px] space-y-2"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-slate-700 pb-1.5">
+              <div>
+                <div className="font-bold text-xs text-white">#{hr.admission_no} {hr.name}</div>
+                <div className="text-[10px] text-slate-300">{hr.class_name} {hr.section} &bull; Father: {hr.father_name || '--'}</div>
+                {hr.adm_date && (
+                  <div className="text-[10px] text-emerald-300 font-medium">Admission Date: {hr.adm_date}</div>
+                )}
+              </div>
+              {hasExplicitFamily(hr) && (
+                <span className="px-1.5 py-0.5 rounded bg-indigo-500/30 border border-indigo-400/50 text-indigo-200 font-mono text-[10px] font-bold shrink-0">
+                  {hr.family_no}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-center bg-slate-800/80 rounded-lg p-1.5">
+              <div>
+                <div className="text-[9px] text-slate-400 uppercase">Total Due</div>
+                <div className="font-mono font-bold text-slate-100">Rs. {Number(hr.payable_before || 0).toLocaleString()}</div>
+              </div>
+              <div>
+                <div className="text-[9px] text-slate-400 uppercase">Paid</div>
+                <div className="font-mono font-bold text-emerald-400">Rs. {Number(hr.paid_amount || 0).toLocaleString()}</div>
+              </div>
+              <div>
+                <div className="text-[9px] text-slate-400 uppercase">Balance</div>
+                <div className="font-mono font-bold text-amber-300">Rs. {Number(hr.balance || 0).toLocaleString()}</div>
+              </div>
+            </div>
+            {sibs.length > 1 ? (
+              <div className="space-y-1 pt-0.5">
+                <div className="flex items-center justify-between text-[10px] font-bold text-indigo-300">
+                  <span>Linked Siblings ({sibs.length})</span>
+                  <span className="font-mono text-amber-300">Family Bal: Rs. {famBal.toLocaleString()}</span>
+                </div>
+                <div className="space-y-0.5">
+                  {sibs.map((s) => (
+                    <div key={s.admission_no} className="flex items-center justify-between text-[10px] text-slate-200">
+                      <span className="truncate">#{s.admission_no} {s.name} ({s.class_name})</span>
+                      <span className="font-mono font-semibold text-amber-200 shrink-0 ml-2">Rs. {Number(s.balance || 0).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="text-[10px] text-slate-400 italic">No linked siblings</div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Right-Click Cell Context Menu */}
+      {contextMenu && (() => {
+        const targetRow = contextMenu.row;
+        const sibCount = rows.filter((x) => isSiblingMatch(x, targetRow)).length;
+        const hasSiblings = sibCount > 1;
+        return (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            className="fixed z-50 w-56 bg-white border border-slate-300 rounded-xl shadow-2xl py-1.5 text-xs text-slate-800"
+          >
+            <div className="px-3 py-1.5 border-b border-slate-200 bg-slate-50">
+              <div className="font-bold text-slate-900 truncate">#{targetRow.admission_no} {targetRow.name}</div>
+              <div className="text-[10px] text-slate-500">{targetRow.class_name} {targetRow.section} &bull; Bal: Rs. {targetRow.balance.toLocaleString()}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                try {
+                  localStorage.setItem('smp_collect_fee_target', JSON.stringify({ admission_no: targetRow.admission_no, month }));
+                } catch {}
+                window.dispatchEvent(new CustomEvent('app:navigate-collect-fee', { detail: { admission_no: targetRow.admission_no, month } }));
+                if (window.location.search.includes('mode=feebill')) {
+                  window.api.openModuleWindow({ mode: 'feecollection', title: 'Fee Collection' });
+                }
+              }}
+              className="w-full px-3 py-2 text-left hover:bg-emerald-50 text-emerald-800 font-bold flex items-center gap-2"
+            >
+              <Wallet className="w-3.5 h-3.5 text-emerald-600" /> Pay Fee (Collect Fee)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                setHistoryPrintRow(targetRow);
+              }}
+              className="w-full px-3 py-2 text-left hover:bg-blue-50 text-blue-800 font-semibold flex items-center gap-2"
+            >
+              <History className="w-3.5 h-3.5 text-blue-600" /> Single History PDF
+            </button>
+            {hasSiblings && (
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  setFamilyPdfRow(targetRow);
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-indigo-50 text-indigo-800 font-semibold flex items-center gap-2"
+              >
+                <Users className="w-3.5 h-3.5 text-indigo-600" /> Family Siblings PDF ({sibCount})
+              </button>
+            )}
+            <div className="my-1 border-t border-slate-100" />
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                setSelectedAdm(targetRow.admission_no);
+                openPrint('single');
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-slate-100 text-slate-700 font-medium flex items-center gap-2"
+            >
+              <Printer className="w-3.5 h-3.5 text-slate-500" /> Print Single Voucher
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 };

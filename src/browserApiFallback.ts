@@ -58,6 +58,14 @@ if (!(window as any).api) {
     reimportDbf: async () => ({ canceled: true }),
     printPage: async () => window.print(),
     savePdf: async () => { window.print(); return { canceled: false, browserPrint: true }; },
+    exportPdfForWhatsApp: async (payload?: { title?: string; phone?: string; text?: string }) => {
+      window.print();
+      const digits = String(payload?.phone || '').replace(/\D/g, '');
+      const intl = digits.startsWith('0') ? `92${digits.slice(1)}` : digits;
+      const text = encodeURIComponent(payload?.text || `Assalam-o-Alaikum, please find attached ${payload?.title || 'Voucher'}.pdf`);
+      window.open(intl ? `https://wa.me/${intl}?text=${text}` : `https://wa.me/?text=${text}`, '_blank');
+      return { ok: true, browserFallback: true };
+    },
     getFormFields: () => callApi('formFields:get'),
     saveFormFields: (payload: any) => callApi('formFields:save', payload),
     getMedicalHistory: (admNo: number) => callApi('medical:get', admNo),

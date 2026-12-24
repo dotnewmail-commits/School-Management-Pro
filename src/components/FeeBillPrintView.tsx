@@ -113,6 +113,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
   const [paperSize, setPaperSize] = useState<PrintPaperSize>(defaultPaper);
   const [voucherPageMode, setVoucherPageMode] = useState<'separate' | 'same_page'>('separate');
   const [activeTemplate, setActiveTemplate] = useState<VoucherTemplateId>((settings.voucher_template as VoucherTemplateId) || 'classic');
+  const [issuedMeta, setIssuedMeta] = useState<{ version?: number; is_reprint?: boolean; is_revised?: boolean; revision_note?: string } | null>(null);
 
   useEffect(() => {
     if (settings.voucher_template) {
@@ -219,7 +220,16 @@ export const FeeBillPrintView: React.FC<Props> = ({
             ) : (
               <span />
             )}
-            <span className="flex items-center gap-2">
+            <span className="flex items-center gap-1.5">
+              {issuedMeta?.is_revised ? (
+                <span className="px-1.5 py-[1px] rounded bg-amber-100 border border-amber-600 text-amber-900 font-extrabold text-[8px] uppercase">
+                  REVISED (v{issuedMeta.version || 2})
+                </span>
+              ) : issuedMeta?.is_reprint ? (
+                <span className="px-1.5 py-[1px] rounded bg-slate-100 border border-slate-600 text-slate-800 font-extrabold text-[8px] uppercase">
+                  REPRINT (v{issuedMeta.version || 2})
+                </span>
+              ) : null}
               {reminderTag && (
                 <span className="font-bold underline text-[9px]">{reminderTag}</span>
               )}
@@ -488,6 +498,11 @@ export const FeeBillPrintView: React.FC<Props> = ({
                   </span>
                 </div>
               )}
+              {issuedMeta?.is_revised && issuedMeta.revision_note && !isEmpty && (
+                <div className="px-1.5 py-0.5 bg-amber-50 border-t border-black text-[7.5px] font-bold text-amber-950">
+                  Changes Made: {issuedMeta.revision_note}
+                </div>
+              )}
             </div>
             </div>
 
@@ -684,10 +699,31 @@ export const FeeBillPrintView: React.FC<Props> = ({
           admission_no: isChallan && challanList.length === 1 ? challanList[0].admission_no : 0,
           month_name: month,
           session,
-          payload: { count: challanList.length || rows.length, printType },
+          payload: {
+            count: challanList.length || rows.length,
+            printType,
+            totals: challanList.length === 1
+              ? {
+                  total: calcBefore(challanList[0]),
+                  paid: Number(challanList[0].paid_amount) || 0,
+                  bal: Math.max(0, calcBefore(challanList[0]) - (Number(challanList[0].paid_amount) || 0)),
+                }
+              : undefined,
+          },
         }}
         defaultSize={defaultPaper}
         onSizeChange={setPaperSize}
+        onDocIssued={setIssuedMeta}
+        whatsappPhone={
+          challanList.length >= 1
+            ? (challanList[0].whatsapp_no || challanList[0].mobile)
+            : (rows.length === 1 ? (rows[0].whatsapp_no || rows[0].mobile) : undefined)
+        }
+        whatsappText={
+          challanList.length === 1
+            ? `Assalam-o-Alaikum, Fee Voucher PDF for ${challanList[0].name} (Adm #${challanList[0].admission_no}, ${month} ${session}) — Payable: Rs. ${calcBefore(challanList[0])}, Balance: Rs. ${Math.max(0, calcBefore(challanList[0]) - (Number(challanList[0].paid_amount) || 0))}. Please find the attached PDF.`
+            : undefined
+        }
         onClose={onClose}
       />
 

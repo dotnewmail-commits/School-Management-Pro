@@ -226,7 +226,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-2.5">
               <h2 className="font-semibold text-slate-800 text-sm">Class Strength</h2>
-              <button onClick={() => onNavigate('students')} className="text-xs text-blue-600 hover:underline flex items-center gap-1">
+              <button onClick={() => onNavigate('strength-statement')} className="text-xs text-blue-600 hover:underline flex items-center gap-1">
                 View all <ArrowRight className="w-3 h-3" />
               </button>
             </div>

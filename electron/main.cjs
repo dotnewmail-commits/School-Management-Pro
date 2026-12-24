@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, protocol, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -36,6 +36,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: true,
     },
   });
 
@@ -148,6 +149,11 @@ app.whenReady().then(async () => {
   });
 
   registerIpcHandlers();
+  try {
+    session.fromPartition('persist:whatsapp').setUserAgent(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    );
+  } catch {}
   createWindow();
   setupAutoUpdater();
 
@@ -605,6 +611,38 @@ function registerIpcHandlers() {
     });
     fs.writeFileSync(res.filePath, pdfBuffer);
     return { canceled: false, filePath: res.filePath };
+  });
+
+  ipcMain.handle('system:exportPdfForWhatsApp', async (event, payload = {}) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (!win) return { ok: false };
+    const safeName = String(payload.title || 'School-Voucher')
+      .replace(/[\\/:*?"<>|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'School-Voucher';
+    const outDir = path.join(app.getPath('documents'), 'School-Vouchers');
+    fs.mkdirSync(outDir, { recursive: true });
+    const filePath = path.join(outDir, `${safeName}.pdf`);
+    const paper = String(payload.paperSize || 'A4 portrait').toLowerCase();
+    const landscape = paper.includes('landscape');
+    const pageSize = paper.includes('legal') ? 'Legal' : 'A4';
+    const pdfBuffer = await win.webContents.printToPDF({
+      printBackground: true,
+      landscape,
+      pageSize,
+      margins: { top: 0.2, bottom: 0.2, left: 0.2, right: 0.2 },
+    });
+    fs.writeFileSync(filePath, pdfBuffer);
+    shell.showItemInFolder(filePath);
+    const digits = String(payload.phone || '').replace(/\D/g, '');
+    const intl = digits.startsWith('0') ? `92${digits.slice(1)}` : digits;
+    const text = encodeURIComponent(payload.text || `Assalam-o-Alaikum, please find attached ${safeName}.pdf`);
+    const waWebUrl = intl ? `https://web.whatsapp.com/send?phone=${intl}&text=${text}` : 'https://web.whatsapp.com';
+    const waExternalUrl = intl ? `https://wa.me/${intl}?text=${text}` : `https://wa.me/?text=${text}`;
+    if (payload.openExternal) {
+      await shell.openExternal(waExternalUrl);
+    }
+    return { ok: true, filePath, waWebUrl, waExternalUrl };
   });
 
   // --- DEFINE FORM FIELDS ---

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Printer, Users } from 'lucide-react';
+import { ArrowLeft, MessageCircle, Printer, Users } from 'lucide-react';
 import { OfficialSignature, useSchoolBranding } from './OfficialSignature';
 import { printWithTitle } from '../utils/printTitle';
 
@@ -89,14 +89,31 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
             Family Siblings Fee &amp; Payment History Report
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => printWithTitle(docTitle)}
-          disabled={loading || !report}
-          className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-        >
-          <Printer className="w-3.5 h-3.5" /> Print / Save PDF
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={loading || !report}
+            onClick={() =>
+              window.api.exportPdfForWhatsApp({
+                title: docTitle,
+                paperSize: 'A4 portrait',
+                phone: report?.mobile || '',
+                text: `Assalam-o-Alaikum, please find attached Family Fee Statement (${report?.family_no || ''}, Total Paid: Rs. ${Number(report?.totals?.total_paid || 0).toLocaleString()}, Balance Due: Rs. ${Number(report?.totals?.current_due || 0).toLocaleString()}).`,
+              })
+            }
+            className="px-3.5 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+          >
+            <MessageCircle className="w-3.5 h-3.5" /> WhatsApp PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => printWithTitle(docTitle)}
+            disabled={loading || !report}
+            className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+          >
+            <Printer className="w-3.5 h-3.5" /> Print / Save PDF
+          </button>
+        </div>
       </div>
 
       {/* A4 Sheet */}

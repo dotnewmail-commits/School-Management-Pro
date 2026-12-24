@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FileDown, Printer, X } from 'lucide-react';
+import { FileDown, MessageCircle, Printer, X } from 'lucide-react';
 import { printWithTitle, useDocumentPrintTitle } from '../utils/printTitle';
 import { showToast } from '../utils/toast';
 
@@ -20,6 +20,9 @@ interface PageSetupBarProps {
   defaultSize?: PrintPaperSize;
   onClose?: () => void;
   onSizeChange?: (size: PrintPaperSize) => void;
+  onDocIssued?: (doc: { doc_id: string; version: number; status: string; verification_hash: string; is_reprint?: boolean; is_revised?: boolean; revision_note?: string }) => void;
+  whatsappPhone?: string;
+  whatsappText?: string;
 }
 
 export const PageSetupBar: React.FC<PageSetupBarProps> = ({
@@ -29,17 +32,25 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   defaultSize = 'A4 portrait',
   onClose,
   onSizeChange,
+  onDocIssued,
+  whatsappPhone,
+  whatsappText,
 }) => {
   const [paperSize, setPaperSize] = useState<PrintPaperSize>(defaultSize);
   const [savingPdf, setSavingPdf] = useState(false);
-  const [issuedDoc, setIssuedDoc] = useState<{ doc_id: string; version: number; status: string; verification_hash: string } | null>(null);
+  const [issuedDoc, setIssuedDoc] = useState<{ doc_id: string; version: number; status: string; verification_hash: string; is_reprint?: boolean; is_revised?: boolean; revision_note?: string } | null>(null);
   useDocumentPrintTitle(documentTitle);
 
   useEffect(() => {
     if (!pdfMeta) return;
     let active = true;
     window.api.issuePdfDocument(pdfMeta)
-      .then((res) => { if (active) setIssuedDoc(res); })
+      .then((res) => {
+        if (active) {
+          setIssuedDoc(res);
+          onDocIssued?.(res);
+        }
+      })
       .catch(() => {});
     return () => { active = false; };
   }, [pdfMeta?.doc_type, pdfMeta?.admission_no, pdfMeta?.month_name, pdfMeta?.session]);
@@ -102,6 +113,42 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             className="px-3.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5"
           >
             <FileDown className="w-3.5 h-3.5" /> {savingPdf ? 'Saving...' : 'Save PDF'}
+          </button>
+          <button
+            type="button"
+            disabled={savingPdf}
+            onClick={async () => {
+              setSavingPdf(true);
+              try {
+                if (issuedDoc?.doc_id) {
+                  window.api.logPdfCirculation({ doc_id: issuedDoc.doc_id, event_type: 'WHATSAPP_PDF' }).catch(() => {});
+                }
+                const res = await window.api.exportPdfForWhatsApp({
+                  title: documentTitle || title,
+                  paperSize,
+                  phone: whatsappPhone,
+                  text: whatsappText || `Assalam-o-Alaikum, please find attached ${documentTitle || title}.pdf`,
+                });
+                if (res?.browserFallback) {
+                  showToast('Save the PDF from print dialog and attach it in the opened WhatsApp chat.', 'info');
+                } else if (res?.filePath) {
+                  if (res.waWebUrl && !window.location.search.includes('mode=')) {
+                    window.dispatchEvent(new CustomEvent('app:open-whatsapp', { detail: { url: res.waWebUrl, filePath: res.filePath } }));
+                    showToast(`PDF saved & WhatsApp opened inside app — drop the highlighted PDF to send!`, 'success');
+                  } else {
+                    showToast(`PDF saved (${res.filePath}) — attach it in WhatsApp!`, 'success');
+                  }
+                }
+              } catch (err: any) {
+                showToast(err?.message || 'Failed to export PDF for WhatsApp.', 'error');
+              } finally {
+                setSavingPdf(false);
+              }
+            }}
+            className="px-3.5 py-1 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5"
+            title="Save PDF & open WhatsApp to send"
+          >
+            <MessageCircle className="w-3.5 h-3.5" /> WhatsApp PDF
           </button>
           <button
             onClick={() => {
