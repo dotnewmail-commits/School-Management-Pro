@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Eye, EyeOff, GraduationCap, Lock, LogIn, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Eye, EyeOff, Shield, User } from 'lucide-react';
 import { SchoolSettings } from '../types';
 
 interface LoginScreenProps {
@@ -10,10 +10,25 @@ interface LoginScreenProps {
 export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) => {
   const defaultUser = branding?.admin_name?.trim() || 'Admin';
   const expectedPin = String(branding?.security_pin || '').trim() || '1234';
-  const [username, setUsername] = useState(defaultUser);
+
+  const [username, setUsername] = useState(() => {
+    try {
+      return localStorage.getItem('smp_remembered_user') || defaultUser;
+    } catch {
+      return defaultUser;
+    }
+  });
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState('');
+  const [appVer, setAppVer] = useState('1.0.5');
+
+  useEffect(() => {
+    window.api?.getAppVersion?.().then((v) => {
+      if (v?.version) setAppVer(v.version);
+    }).catch(() => {});
+  }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,96 +41,230 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
       setError('Incorrect Password / PIN. Please try again.');
       return;
     }
+    try {
+      if (rememberMe) localStorage.setItem('smp_remembered_user', username.trim());
+      else localStorage.removeItem('smp_remembered_user');
+    } catch {}
     onUnlock(username.trim());
   };
 
   return (
-    <div className="fixed inset-0 z-[95] bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
-        {/* Header */}
-        <div className="bg-gradient-to-r from-indigo-700 via-blue-700 to-cyan-700 px-6 py-6 text-white text-center space-y-2">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center overflow-hidden shadow-lg">
+    <div className="fixed inset-0 z-[95] flex flex-col md:flex-row bg-white overflow-y-auto">
+      {/* Left Brand & Illustration Panel */}
+      <div
+        className="w-full md:w-[44%] min-h-[260px] md:min-h-screen text-white p-7 sm:p-10 flex flex-col justify-between relative overflow-hidden shrink-0"
+        style={{
+          background: 'linear-gradient(155deg, #09172a 0%, #0d3b4c 52%, #0f7b6c 100%)',
+        }}
+      >
+        {/* Subtle geometric glow */}
+        <div
+          className="absolute -bottom-24 -right-24 w-80 h-80 rounded-full opacity-20 pointer-events-none"
+          style={{ background: 'radial-gradient(circle, #34d399 0%, transparent 70%)' }}
+        />
+
+        {/* Top-left Logo */}
+        <div className="relative z-10 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center shadow-md overflow-hidden">
             {branding?.logo_data ? (
-              <img
-                src={branding.logo_data}
-                alt="School Logo"
-                className="w-full h-full object-contain p-1 bg-white"
-              />
+              <img src={branding.logo_data} alt="Logo" className="w-full h-full object-contain p-1 bg-white" />
             ) : (
-              <GraduationCap className="w-9 h-9 text-white" />
+              <Shield className="w-5 h-5 text-cyan-300" />
             )}
           </div>
-          <h1 className="text-lg font-extrabold tracking-tight">
-            {branding?.school_name || 'School Management Pro'}
-          </h1>
-          <p className="text-xs text-blue-100">
-            Session {branding?.session || '2026-2027'} &bull; Authorized Access Only
+          <span className="text-lg font-bold tracking-tight text-white">School Management Pro</span>
+        </div>
+
+        {/* Center Illustration */}
+        <div className="relative z-10 my-auto py-6 flex flex-col items-center text-center">
+          <svg
+            viewBox="0 0 360 220"
+            className="w-full max-w-[330px] drop-shadow-xl"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            {/* Soft backdrop blob */}
+            <ellipse cx="180" cy="128" rx="125" ry="72" fill="#ffffff" fillOpacity="0.08" />
+            {/* Graduation cap */}
+            <g transform="translate(225 32) rotate(8)">
+              <polygon points="34,0 68,14 34,28 0,14" fill="#334155" stroke="#0f172a" strokeWidth="2" />
+              <path d="M14 20 V34 C14 39 54 39 54 34 V20" fill="#1e293b" stroke="#0f172a" strokeWidth="2" />
+              <line x1="60" y1="16" x2="60" y2="38" stroke="#94a3b8" strokeWidth="2" />
+              <circle cx="60" cy="40" r="3" fill="#cbd5e1" />
+            </g>
+            {/* Paper sheet behind */}
+            <g transform="translate(70 38) rotate(-10)">
+              <rect x="0" y="0" width="44" height="58" rx="4" fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+              <line x1="8" y1="14" x2="36" y2="14" stroke="#94a3b8" strokeWidth="2" />
+              <line x1="8" y1="24" x2="32" y2="24" stroke="#94a3b8" strokeWidth="2" />
+              <line x1="8" y1="34" x2="28" y2="34" stroke="#94a3b8" strokeWidth="2" />
+            </g>
+            {/* Pencil */}
+            <g transform="translate(46 92) rotate(-28)">
+              <rect x="0" y="0" width="12" height="54" rx="2" fill="#cbd5e1" stroke="#1e293b" strokeWidth="2" />
+              <polygon points="0,0 12,0 6,-12" fill="#f1f5f9" stroke="#1e293b" strokeWidth="2" />
+            </g>
+            {/* Ruler */}
+            <g transform="translate(262 84) rotate(24)">
+              <rect x="0" y="0" width="18" height="72" rx="3" fill="#e2e8f0" stroke="#1e293b" strokeWidth="2" />
+              <line x1="0" y1="14" x2="7" y2="14" stroke="#475569" strokeWidth="1.5" />
+              <line x1="0" y1="26" x2="7" y2="26" stroke="#475569" strokeWidth="1.5" />
+              <line x1="0" y1="38" x2="7" y2="38" stroke="#475569" strokeWidth="1.5" />
+              <line x1="0" y1="50" x2="7" y2="50" stroke="#475569" strokeWidth="1.5" />
+            </g>
+            {/* Flag */}
+            <line x1="180" y1="32" x2="180" y2="56" stroke="#1e293b" strokeWidth="2.5" />
+            <path d="M180 34 L204 40 L180 46 Z" fill="#10b981" stroke="#065f46" strokeWidth="1.5" />
+            {/* Left & Right Wings */}
+            <rect x="76" y="106" width="64" height="66" fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+            <rect x="72" y="98" width="68" height="10" rx="2" fill="#0f766e" stroke="#0f172a" strokeWidth="2" />
+            <rect x="220" y="106" width="64" height="66" fill="#f8fafc" stroke="#1e293b" strokeWidth="2" />
+            <rect x="220" y="98" width="68" height="10" rx="2" fill="#0f766e" stroke="#0f172a" strokeWidth="2" />
+            {/* Wing Windows */}
+            <rect x="88" y="118" width="14" height="18" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="110" y="118" width="14" height="18" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="88" y="144" width="14" height="18" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="110" y="144" width="14" height="18" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="236" y="118" width="14" height="18" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="258" y="118" width="14" height="18" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="236" y="144" width="14" height="18" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="258" y="144" width="14" height="18" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            {/* Center Building */}
+            <rect x="136" y="84" width="88" height="88" fill="#ffffff" stroke="#1e293b" strokeWidth="2" />
+            <polygon points="130,86 180,54 230,86" fill="#e2e8f0" stroke="#1e293b" strokeWidth="2" />
+            {/* Clock */}
+            <circle cx="180" cy="74" r="10" fill="#ffffff" stroke="#1e293b" strokeWidth="2" />
+            <polyline points="180,68 180,74 184,76" stroke="#1e293b" strokeWidth="1.8" strokeLinecap="round" />
+            {/* Center Windows & Door */}
+            <rect x="150" y="96" width="14" height="20" rx="2" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="173" y="96" width="14" height="20" rx="2" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="196" y="96" width="14" height="20" rx="2" fill="#cbd5e1" stroke="#334155" strokeWidth="1.5" />
+            <rect x="164" y="134" width="32" height="38" rx="2" fill="#38bdf8" stroke="#1e293b" strokeWidth="2" />
+            <line x1="180" y1="134" x2="180" y2="172" stroke="#1e293b" strokeWidth="1.8" />
+            {/* Base steps */}
+            <rect x="64" y="172" width="232" height="7" rx="2" fill="#e2e8f0" stroke="#1e293b" strokeWidth="2" />
+            {/* Books Left */}
+            <rect x="42" y="160" width="66" height="14" rx="4" fill="#10b981" stroke="#0f172a" strokeWidth="2" />
+            <rect x="48" y="146" width="60" height="14" rx="4" fill="#38bdf8" stroke="#0f172a" strokeWidth="2" />
+            <rect x="54" y="133" width="54" height="13" rx="4" fill="#f1f5f9" stroke="#0f172a" strokeWidth="2" />
+            {/* Books Right */}
+            <rect x="242" y="160" width="70" height="14" rx="4" fill="#0d9488" stroke="#0f172a" strokeWidth="2" />
+            <rect x="248" y="146" width="62" height="14" rx="4" fill="#e2e8f0" stroke="#0f172a" strokeWidth="2" />
+          </svg>
+
+          <h2 className="mt-4 text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+            School Management Pro
+          </h2>
+          <p className="mt-2 text-sm text-cyan-100/90 max-w-xs leading-relaxed">
+            Manage students, attendance, grades, and fees securely offline.
           </p>
         </div>
 
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <div className="relative z-10 text-xs text-cyan-100/70 hidden md:block">
+          {branding?.school_name || 'Local School Workspace'} &bull; Session {branding?.session || '2026-2027'}
+        </div>
+      </div>
+
+      {/* Right Sign-In Form Panel */}
+      <div className="flex-1 bg-white flex flex-col justify-between p-6 sm:p-12">
+        <div className="w-full max-w-md mx-auto my-auto space-y-6">
+          <div className="text-center space-y-1.5">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+              Welcome Back
+            </h1>
+            <p className="text-sm text-slate-500">
+              Sign in to access your local school workspace.
+            </p>
+          </div>
+
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold text-center">
               {error}
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Operator / Admin Username
-            </label>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900"
-              placeholder="Admin"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Password / Security PIN
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type={showPass ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoFocus
-                className="w-full pl-10 pr-10 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900"
-                placeholder="Enter Password / PIN"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPass((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                tabIndex={-1}
-              >
-                {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Username
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] focus:border-[#1d63ed] text-slate-900"
+                  placeholder="Enter your username"
+                />
+              </div>
             </div>
-            {!branding?.security_pin && (
-              <p className="mt-1.5 text-[11px] text-slate-500 flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                Default PIN is <strong className="font-mono">1234</strong>. Change it anytime in Settings.
-              </p>
-            )}
-          </div>
 
-          <button
-            type="submit"
-            className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-md flex items-center justify-center gap-2 transition"
-          >
-            <LogIn className="w-4 h-4" /> Login to Software
-          </button>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  type={showPass ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoFocus
+                  className="w-full pl-3.5 pr-10 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] focus:border-[#1d63ed] text-slate-900"
+                  placeholder="Enter your password or PIN"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  tabIndex={-1}
+                >
+                  {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {!branding?.security_pin && (
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Default PIN: <span className="font-mono font-bold text-slate-600">1234</span> (changeable in Settings)
+                </p>
+              )}
+            </div>
 
-          <div className="pt-2 border-t border-slate-100 text-center text-[11px] text-slate-400">
-            School Management Pro &bull; Drop Solution
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="w-4 h-4 accent-[#1d63ed] rounded"
+              />
+              Remember me
+            </label>
+
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] text-white text-sm font-bold shadow-sm transition"
+            >
+              Sign In
+            </button>
+          </form>
+
+          <div className="text-center text-xs text-slate-500">
+            Need help?{' '}
+            <a
+              href="https://wa.me/923244201147"
+              target="_blank"
+              rel="noreferrer"
+              className="text-[#1d63ed] font-semibold hover:underline"
+            >
+              Contact System Admin
+            </a>{' '}
+            &bull; Version {appVer} Local
           </div>
-        </form>
+        </div>
+
+        {/* Footer */}
+        <div className="pt-6 text-center text-xs text-slate-400">
+          Developed by Danish Ishaque &nbsp;|&nbsp; Drop Solutions &nbsp;|&nbsp; +92 324 4201147
+        </div>
       </div>
     </div>
   );

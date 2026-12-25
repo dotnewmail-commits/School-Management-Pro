@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Database, Download, FileText, FolderOpen, Globe, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, Save, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import { Check, Database, Download, Eye, EyeOff, FileText, FolderOpen, Globe, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, Save, ShieldAlert, Trash2, Upload, User, X } from 'lucide-react';
 import { FeeBillSettings, SchoolSettings, VoucherTemplateId } from '../types';
 import { useEscapeHandler } from '../utils/shortcuts';
 import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
@@ -48,6 +48,11 @@ export const Settings: React.FC = () => {
   });
   const [syncingPortal, setSyncingPortal] = useState(false);
   const [pullingAtt, setPullingAtt] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'school' | 'security' | 'appearance' | 'backup' | 'portal'>('school');
+  const [newUsername, setNewUsername] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCredPass, setShowCredPass] = useState(false);
 
   const changeTheme = (t: AppThemeId) => {
     setActiveTheme(t);
@@ -78,6 +83,9 @@ export const Settings: React.FC = () => {
       window.api.getInfinityConfig?.().catch(() => null),
     ]);
     setSettings(st);
+    setNewUsername(st?.admin_name || 'Admin');
+    setNewPassword(st?.security_pin || '1234');
+    setConfirmPassword(st?.security_pin || '1234');
     setBillSettings(bs);
     if (ver?.version) setAppVersion(ver.version);
     if (ver?.updateState) setUpdateInfo(ver.updateState);
@@ -236,7 +244,36 @@ export const Settings: React.FC = () => {
         </div>
       )}
 
+      {/* Settings Category Tabs */}
+      <div className="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm">
+        {[
+          { id: 'school', label: 'School & Session', icon: FileText },
+          { id: 'security', label: 'Account & Password', icon: Lock },
+          { id: 'appearance', label: 'Vouchers & Theme', icon: Palette },
+          { id: 'backup', label: 'Backup & Restore', icon: HardDrive },
+          { id: 'portal', label: 'Updates & Web Portal', icon: Globe },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = settingsTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSettingsTab(tab.id as any)}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+                active
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Icon className="w-4 h-4" /> {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Global Academic Session Switcher */}
+      {settingsTab === 'school' && (
       <div className="bg-white rounded-2xl border border-indigo-200 shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-bold text-slate-800 text-sm">Academic Session (Whole Software)</h2>
@@ -275,8 +312,10 @@ export const Settings: React.FC = () => {
           </button>
         </div>
       </div>
+      )}
 
       {/* Software Updates Card */}
+      {settingsTab === 'portal' && (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -347,8 +386,10 @@ export const Settings: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
       {/* Data Folder & Auto-Backups Card (Ctrl+S, Ctrl+W, Ctrl+E) */}
+      {settingsTab === 'backup' && (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -442,38 +483,149 @@ export const Settings: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
-      {/* Login Screen Security & InfinityFree Web Portal Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
-              <Lock className="w-5 h-5" />
+      {/* Account & Password / Login Screen Security Card */}
+      {settingsTab === 'security' && (
+      <div className="space-y-5">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-600 shrink-0">
+                <User className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-bold text-slate-800 text-sm">Change Login Username &amp; Password / PIN</h2>
+                <p className="text-xs text-slate-500">
+                  Used on the Login Screen and to confirm sensitive actions like wiping data.
+                </p>
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl cursor-pointer">
+              <input
+                type="checkbox"
+                checked={loginRequired}
+                onChange={(e) => {
+                  const v = e.target.checked;
+                  setLoginRequired(v);
+                  try {
+                    localStorage.setItem('smp_login_required', v ? '1' : '0');
+                  } catch {}
+                  showToast(v ? 'Login screen enabled on startup.' : 'Login screen disabled on startup.', 'success');
+                }}
+                className="w-4 h-4 accent-indigo-600 rounded"
+              />
+              Require Login Screen on Startup
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Username</label>
+              <input
+                type="text"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                placeholder="Admin"
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+              />
             </div>
             <div>
-              <h2 className="font-bold text-slate-800 text-sm">Login Screen Security</h2>
-              <p className="text-xs text-slate-500">
-                Requires Username &amp; Security PIN (default <code className="font-mono">1234</code>, editable below) when opening the app.
-              </p>
+              <label className="block font-bold text-slate-700 mb-1">New Password / PIN</label>
+              <div className="relative">
+                <input
+                  type={showCredPass ? 'text' : 'password'}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Enter new password or PIN"
+                  className="w-full pl-3 pr-9 py-2 border border-slate-300 rounded-xl font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCredPass((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  {showCredPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Confirm Password / PIN</label>
+              <input
+                type={showCredPass ? 'text' : 'password'}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter password or PIN"
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono"
+              />
             </div>
           </div>
-          <label className="flex items-center gap-2 text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl cursor-pointer">
-            <input
-              type="checkbox"
-              checked={loginRequired}
-              onChange={(e) => {
-                const v = e.target.checked;
-                setLoginRequired(v);
+
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <span className="text-[11px] text-slate-500">
+              Current Username: <strong>{settings.admin_name || 'Admin'}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                const u = newUsername.trim();
+                const p = newPassword.trim();
+                if (!u) {
+                  showToast('Username cannot be empty.', 'error');
+                  return;
+                }
+                if (!p) {
+                  showToast('Password / PIN cannot be empty.', 'error');
+                  return;
+                }
+                if (p !== confirmPassword.trim()) {
+                  showToast('New Password and Confirm Password do not match.', 'error');
+                  return;
+                }
+                const next = { ...settings, admin_name: u, security_pin: p };
+                setSettings(next);
+                await window.api.updateSettings(next);
                 try {
-                  localStorage.setItem('smp_login_required', v ? '1' : '0');
+                  localStorage.setItem('smp_remembered_user', u);
                 } catch {}
-                showToast(v ? 'Login screen enabled on startup.' : 'Login screen disabled on startup.', 'success');
+                window.dispatchEvent(new CustomEvent('app:branding-updated', { detail: next }));
+                showToast('Login Username & Password updated!', 'success');
               }}
-              className="w-4 h-4 accent-indigo-600 rounded"
-            />
-            Require Login Screen on Startup
-          </label>
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm"
+            >
+              <Save className="w-3.5 h-3.5" /> Save Username &amp; Password
+            </button>
+          </div>
         </div>
+
+        <div className="bg-white rounded-2xl border border-red-200 shadow-sm p-5 space-y-3">
+          <h2 className="font-bold text-slate-800 text-sm">Database Migration &amp; Danger Zone</h2>
+          <p className="text-xs text-slate-500">
+            Re-import legacy FoxPro .DBF files or permanently wipe operational records (requires your Security PIN).
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleReimport}
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-2"
+            >
+              <Database className="w-4 h-4" /> Re-import from .DBF Folder
+            </button>
+            <button
+              type="button"
+              onClick={() => { setWipePin(''); setWipeError(''); setWipeModalOpen(true); }}
+              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-2"
+            >
+              <Trash2 className="w-4 h-4" /> Remove All Data (PIN Required)
+            </button>
+          </div>
+        </div>
+      </div>
+      )}
+
+      {/* InfinityFree Web Portal Card */}
+      {settingsTab === 'portal' && (
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex items-center gap-3">
@@ -540,8 +692,10 @@ export const Settings: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* Theme & Responsive Font Size Card */}
+      {settingsTab === 'appearance' && (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
@@ -594,8 +748,10 @@ export const Settings: React.FC = () => {
           })}
         </div>
       </div>
+      )}
 
       {/* Fee Voucher / Challan Template Card */}
+      {settingsTab === 'appearance' && (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
@@ -650,7 +806,9 @@ export const Settings: React.FC = () => {
           })}
         </div>
       </div>
+      )}
 
+      {settingsTab === 'school' && (
       <form onSubmit={handleSaveSettings} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Left: Institution Profile & Administrator */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
@@ -836,6 +994,7 @@ export const Settings: React.FC = () => {
           </div>
         </div>
       </form>
+      )}
 
       {wipeModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center z-50 p-4">
