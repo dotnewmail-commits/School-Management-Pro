@@ -4,7 +4,19 @@ import { SchoolSettings } from '../types';
 export function useSchoolBranding() {
   const [branding, setBranding] = useState<SchoolSettings | null>(null);
   useEffect(() => {
-    window.api.getSettings().then(setBranding).catch(() => {});
+    const refresh = () => {
+      window.api.getSettings().then(setBranding).catch(() => {});
+    };
+    refresh();
+    const onUpdated = (ev: any) => {
+      if (ev?.detail && typeof ev.detail === 'object') {
+        setBranding(ev.detail);
+      } else {
+        refresh();
+      }
+    };
+    window.addEventListener('app:branding-updated', onUpdated);
+    return () => window.removeEventListener('app:branding-updated', onUpdated);
   }, []);
   return branding;
 }

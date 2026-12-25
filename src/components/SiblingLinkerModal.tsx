@@ -10,6 +10,14 @@ export interface SiblingCandidate {
   father_nic?: string;
   b_form_nic?: string;
   mobile?: string;
+  whatsapp_no?: string;
+  home_tel?: string;
+  mother_name?: string;
+  mother_mobile?: string;
+  occupation?: string;
+  address?: string;
+  religion?: string;
+  caste?: string;
   family_no?: string;
 }
 

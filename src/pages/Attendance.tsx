@@ -87,7 +87,25 @@ export const Attendance: React.FC = () => {
   };
 
   useEffect(() => {
-    if (view === 'student-monthly') loadStudentMonthly();
+    if (view === 'student-monthly') {
+      loadStudentMonthly();
+      const syncAndReload = async () => {
+        try {
+          const res = await window.api.pullInfinityAttendance?.();
+          if (res?.imported && res.imported > 0) {
+            await loadStudentMonthly();
+          }
+        } catch {}
+      };
+      syncAndReload();
+      const onFocus = () => syncAndReload();
+      window.addEventListener('focus', onFocus);
+      const timer = setInterval(syncAndReload, 20000);
+      return () => {
+        window.removeEventListener('focus', onFocus);
+        clearInterval(timer);
+      };
+    }
     if (view === 'staff-monthly') loadStaffMonthly();
   }, [view, session, month, className, section, designationFilter]);
 

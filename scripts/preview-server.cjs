@@ -8,6 +8,7 @@ const feeBillQueries = require('../electron/fee-bill-queries.cjs');
 const ledgerService = require('../electron/ledger-service.cjs');
 const examQueries = require('../electron/exam-queries.cjs');
 const attendanceQueries = require('../electron/attendance-queries.cjs');
+const infinityFree = require('../electron/infinityfree-portal.cjs');
 
 const PORT = 5174;
 const appRoot = path.join(__dirname, '..');
@@ -58,6 +59,8 @@ function handleChannel(channel, arg) {
       return studentQueries.saveStudentPhoto(db, appRoot, arg);
     case 'students:delete':
       return db.runSql("DELETE FROM students WHERE id = ?", [arg]);
+    case 'students:promote':
+      return studentQueries.promoteStudents(db, arg);
     case 'fees:transactions': {
       feeBillQueries.reconcileUnlinkedTransactions(db);
       return feeBillQueries.listFeeTransactions(db, arg || {});
@@ -398,13 +401,39 @@ function handleChannel(channel, arg) {
       return feeBillQueries.saveSscRegistration(db, arg);
     case 'system:wipeAllData':
       return feeBillQueries.wipeAllOperationalData(db, arg?.pin, appRoot);
+    case 'infinity:getConfig':
+      return infinityFree.loadConfig(appRoot);
+    case 'infinity:saveConfig':
+      return infinityFree.saveConfig(appRoot, arg);
+    case 'infinity:deploySync':
+      return infinityFree.deployAndSyncPortal(db, appRoot, arg);
+    case 'infinity:pullAttendance':
+      return infinityFree.pullTeacherAttendance(db, appRoot, arg);
     default:
       throw new Error(`Unknown channel: ${channel}`);
   }
 }
 
+const PORTAL_SYNC_CHANNELS = new Set([
+  'fees:collect',
+  'fees:deleteTransaction',
+  'fees:generateMonthlyBills',
+  'feeBills:saveBatch',
+  'feeBills:makeNewMonth',
+  'ledger:reverseReceipt',
+  'ledger:editReceipt',
+  'students:create',
+  'students:update',
+  'students:delete',
+  'students:promote',
+  'attendance:save',
+  'attMonthly:saveStudents',
+  'examMarks:saveGrid',
+]);
+
 async function start() {
   await db.initDatabase(appRoot);
+  infinityFree.startAutoAttendancePull(db, appRoot);
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && req.url.startsWith('/api/photo/')) {
       const admNo = req.url.slice('/api/photo/'.length).split('?')[0];
@@ -448,6 +477,9 @@ async function start() {
         try {
           const parsed = body ? JSON.parse(body) : {};
           const result = await handleChannel(channel, parsed.arg);
+          if (PORTAL_SYNC_CHANNELS.has(channel)) {
+            infinityFree.schedulePortalSync(db, appRoot);
+          }
           res.end(JSON.stringify({ ok: true, data: result }));
         } catch (err) {
           res.statusCode = 500;

@@ -250,9 +250,12 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const [tmpRightCampus, setTmpRightCampus] = useState('');
   const [tmpHeading, setTmpHeading] = useState('Fee Bill');
   const [tmpSecondaryBank, setTmpSecondaryBank] = useState('');
-  const [newMonthName, setNewMonthName] = useState('');
+  const [newMonthName, setNewMonthName] = useState('January');
+  const [newMonthIssueDate, setNewMonthIssueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [newMonthDueDate, setNewMonthDueDate] = useState(() => new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10));
+  const [newMonthExpiryDate, setNewMonthExpiryDate] = useState('');
   const [newMonthCarryArrears, setNewMonthCarryArrears] = useState(true);
-  const [newMonthUseDefineFee, setNewMonthUseDefineFee] = useState(true);
+  const [newMonthUseDefineFee, setNewMonthUseDefineFee] = useState(false);
   const [newMonthCopyFrom, setNewMonthCopyFrom] = useState('December');
   const [smsText, setSmsText] = useState('');
   const [calcLateFine, setCalcLateFine] = useState('200');
@@ -791,7 +794,9 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     const res = await window.api.makeNewMonthTerm({
       month_name: target,
       session,
-      expiry_date: billSettings.expiry_date,
+      issue_date: newMonthIssueDate,
+      due_date: newMonthDueDate,
+      expiry_date: newMonthExpiryDate || billSettings.expiry_date,
       copy_from_month: newMonthCopyFrom,
       carry_arrears: newMonthCarryArrears,
       use_define_fee: newMonthUseDefineFee,
@@ -799,9 +804,8 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     const updatedCfg = await window.api.getFeeBillSettings();
     setBillSettings(updatedCfg);
     setMonth(res.month_name);
-    setNewMonthName('');
     setActiveModal(null);
-    showToast(`Created ${res.created} fee bill(s) for ${res.month_name}.`);
+    showToast(`Created ${res.created} fee bill(s) for ${res.month_name} (arrears carried from ${newMonthCopyFrom}).`);
   };
 
   const familyHeadMap = useMemo(() => {
@@ -1681,19 +1685,128 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
             {activeModal === 'new_month' && (
               <form onSubmit={handleMakeNewMonth} className="space-y-3">
-                <div>
-                  <label className="font-semibold block mb-1">New Month / Term Name *</label>
-                  <input required value={newMonthName} onChange={(e) => setNewMonthName(e.target.value)} placeholder="e.g. Summer Term or April-2027" className="w-full px-3 py-2 border rounded-xl" />
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold block mb-1">Previous Month</label>
+                    <select
+                      value={newMonthCopyFrom}
+                      onChange={(e) => setNewMonthCopyFrom(e.target.value)}
+                      className="w-full px-3 py-2 border rounded-xl bg-white"
+                    >
+                      {allMonths.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">New Month / Term *</label>
+                    <select
+                      value={allMonths.includes(newMonthName) ? newMonthName : '__custom__'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val !== '__custom__') {
+                          setNewMonthName(val);
+                          const idx = allMonths.indexOf(val);
+                          if (idx > 0) setNewMonthCopyFrom(allMonths[idx - 1]);
+                        } else {
+                          setNewMonthName('');
+                        }
+                      }}
+                      className="w-full px-3 py-2 border rounded-xl bg-white"
+                    >
+                      {allMonths.map((m) => <option key={m} value={m}>{m}</option>)}
+                      <option value="__custom__">+ Custom Term Name...</option>
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="font-semibold block mb-1">Copy Discounts & Tuition From</label>
-                  <select value={newMonthCopyFrom} onChange={(e) => setNewMonthCopyFrom(e.target.value)} className="w-full px-3 py-2 border rounded-xl bg-white">
-                    {allMonths.map((m) => <option key={m} value={m}>{m}</option>)}
-                  </select>
+                {!allMonths.includes(newMonthName) && (
+                  <div>
+                    <label className="font-semibold block mb-1">Custom Month / Term Name *</label>
+                    <input
+                      required
+                      value={newMonthName}
+                      onChange={(e) => setNewMonthName(e.target.value)}
+                      placeholder="e.g. Summer Term or April-2027"
+                      className="w-full px-3 py-2 border rounded-xl"
+                    />
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="font-semibold block mb-1">Issued Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={newMonthIssueDate}
+                      onChange={(e) => setNewMonthIssueDate(e.target.value)}
+                      className="w-full px-2.5 py-2 border rounded-xl bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">Due Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={newMonthDueDate}
+                      onChange={(e) => setNewMonthDueDate(e.target.value)}
+                      className="w-full px-2.5 py-2 border rounded-xl bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">Expiry Date</label>
+                    <input
+                      type="date"
+                      value={newMonthExpiryDate}
+                      onChange={(e) => setNewMonthExpiryDate(e.target.value)}
+                      className="w-full px-2.5 py-2 border rounded-xl bg-white"
+                    />
+                  </div>
                 </div>
                 <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={newMonthUseDefineFee} onChange={(e) => setNewMonthUseDefineFee(e.target.checked)} /> Use Define Fee rates for tuition</label>
-                <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={newMonthCarryArrears} onChange={(e) => setNewMonthCarryArrears(e.target.checked)} /> Carry forward unpaid arrears from previous month</label>
-                <button type="submit" className="w-full py-2 bg-emerald-600 text-white rounded-xl font-bold">Generate New Month / Term</button>
+                <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={newMonthCarryArrears} onChange={(e) => setNewMonthCarryArrears(e.target.checked)} /> Carry forward unpaid arrears &amp; balance from Previous Month</label>
+
+                <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2">
+                  <label className="flex items-center gap-2 font-bold text-indigo-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={!!billSettings.auto_generate_enabled}
+                      onChange={(e) => updateSettings({ auto_generate_enabled: e.target.checked })}
+                      className="accent-indigo-600"
+                    />
+                    Auto-Generate New Month Vouchers Automatically Every Month
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div>
+                      <label className="font-semibold text-indigo-800 block mb-0.5">Generate on Day (1–28)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={28}
+                        value={billSettings.auto_generate_day || 1}
+                        onChange={(e) => updateSettings({ auto_generate_day: Math.min(28, Math.max(1, Number(e.target.value) || 1)) })}
+                        className="w-full px-2.5 py-1.5 border border-indigo-200 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-indigo-800 block mb-0.5">Default Due Day (1–28)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={28}
+                        value={billSettings.auto_due_day || 10}
+                        onChange={(e) => updateSettings({ auto_due_day: Math.min(28, Math.max(1, Number(e.target.value) || 10)) })}
+                        className="w-full px-2.5 py-1.5 border border-indigo-200 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex gap-2 pt-1">
+                  <button type="submit" className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold">
+                    Save &amp; Generate Vouchers
+                  </button>
+                  <button type="button" onClick={() => setActiveModal(null)} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold">
+                    Back
+                  </button>
+                </div>
               </form>
             )}
 

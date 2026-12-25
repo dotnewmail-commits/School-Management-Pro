@@ -297,6 +297,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
       if (targetAdm !== null) {
         const matched = bills.find((b) => b.admission_no === targetAdm);
         if (matched) {
+          if (calcBalance(matched) <= 0) setShowPaid(true);
           applySelectionToForm(matched);
           return;
         }
@@ -314,6 +315,22 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   useEffect(() => {
     loadAll(null);
   }, [month]);
+
+  useEffect(() => {
+    const onTarget = (ev: any) => {
+      const adm = Number(ev?.detail?.admission_no || 0);
+      if (!adm) return;
+      const matched = dueRows.find((b) => b.admission_no === adm);
+      if (matched) {
+        if (calcBalance(matched) <= 0) setShowPaid(true);
+        applySelectionToForm(matched);
+      } else {
+        loadAll(adm);
+      }
+    };
+    window.addEventListener('app:navigate-collect-fee', onTarget);
+    return () => window.removeEventListener('app:navigate-collect-fee', onTarget);
+  }, [dueRows]);
 
   const handleAdmChange = (val: string) => {
     setAdmInput(val);

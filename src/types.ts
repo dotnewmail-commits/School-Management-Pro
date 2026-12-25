@@ -125,6 +125,9 @@ export interface FeeBillSettings {
   right_note_bank?: string;
   right_note_campus?: string;
   voucher_template?: VoucherTemplateId;
+  auto_generate_enabled?: boolean;
+  auto_generate_day?: number;
+  auto_due_day?: number;
 }
 
 export interface FeeBillDetailedRow {
@@ -302,6 +305,17 @@ declare global {
       updateStudent: (data: Partial<Student>) => Promise<any>;
       saveStudentPhoto: (payload: { admission_no: number; dataUrl: string }) => Promise<{ photo_path: string }>;
       deleteStudent: (id: number) => Promise<any>;
+      promoteStudents: (payload: {
+        admission_nos: number[];
+        target_class: string;
+        target_section: string;
+        target_session?: string;
+        from_session?: string;
+        first_month?: string;
+        update_fee_from_define?: boolean;
+        carry_arrears?: boolean;
+        mark_passed_out?: boolean;
+      }) => Promise<{ updated: number; carriedCount: number }>;
       listTransactions: (filters?: any) => Promise<FeeTransaction[]>;
       listBills: (filters?: any) => Promise<FeeBill[]>;
       collectFee: (tx: any) => Promise<any>;
@@ -379,6 +393,10 @@ declare global {
       setAutoUpdate: (enabled: boolean) => Promise<any>;
       notifyOnline: () => Promise<any>;
       onUpdateState: (cb: (state: any) => void) => () => void;
+      getInfinityConfig: () => Promise<any>;
+      saveInfinityConfig: (cfg: any) => Promise<any>;
+      deployInfinitySync: (cfg?: any) => Promise<{ ok: boolean; studentCount: number; lastSyncedAt: string; config: any }>;
+      pullInfinityAttendance: (cfg?: any) => Promise<{ ok: boolean; imported: number; message: string }>;
       getDataFolder: () => Promise<{ dataRoot: string; dbPath: string; dailyDir: string; isCustom: boolean }>;
       chooseDataFolder: () => Promise<{ canceled?: boolean; dataRoot?: string; dbPath?: string; dailyDir?: string; dailyPath?: string; isCustom?: boolean }>;
       backupNow: () => Promise<{ ok: boolean; dbPath?: string; dailyDir?: string; dailyPath?: string }>;

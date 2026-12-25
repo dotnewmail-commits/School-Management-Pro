@@ -99,10 +99,107 @@ function saveStudentPhoto(db, baseDir, { admission_no, dataUrl }) {
   return { photo_path: filePath };
 }
 
+function promoteStudents(db, payload = {}) {
+  const admNos = Array.isArray(payload.admission_nos) ? payload.admission_nos.map(Number).filter((n) => n > 0) : [];
+  if (admNos.length === 0) return { updated: 0, carriedCount: 0 };
+
+  const targetClass = String(payload.target_class || '').trim();
+  const targetSection = String(payload.target_section || 'A').trim() || 'A';
+  const targetSession = String(payload.target_session || '').trim();
+  const fromSession = String(payload.from_session || '').trim();
+  const firstMonth = String(payload.first_month || 'April').trim() || 'April';
+  const markPassedOut = !!payload.mark_passed_out;
+  const updateFeeFromDefine = payload.update_fee_from_define !== false;
+  const carryArrears = !!payload.carry_arrears;
+
+  let defTuition = 0;
+  if (!markPassedOut && targetClass) {
+    db.runSql('INSERT OR IGNORE INTO classes (class_name, section) VALUES (?, ?)', [targetClass, targetSection]);
+    if (updateFeeFromDefine) {
+      const dfRows = db.queryAll('SELECT * FROM define_fee');
+      const norm = targetClass.toLowerCase().trim();
+      const matchedDf = dfRows.find((r) => String(r.class_name || '').toLowerCase().trim() === norm);
+      if (matchedDf && Number(matchedDf.tuition_fee) > 0) {
+        defTuition = Number(matchedDf.tuition_fee) || 0;
+      }
+    }
+  }
+
+  let updated = 0;
+  let carriedCount = 0;
+
+  db.runBatch(() => {
+    for (const admNo of admNos) {
+      const stu = db.queryOne('SELECT * FROM students WHERE admission_no = ?', [admNo]);
+      if (!stu) continue;
+
+      if (markPassedOut) {
+        db.getDb().run("UPDATE students SET status = 'Passed Out' WHERE admission_no = ?", [admNo]);
+        updated++;
+        continue;
+      }
+
+      const nextClass = targetClass || stu.class_name;
+      const nextTuition = defTuition > 0 ? defTuition : (Number(stu.monthly_fee) || 0);
+      const disc = Math.abs(Number(stu.discount_subsidy) || 0);
+      const nextNet = Math.max(0, nextTuition - disc);
+      const nextSess = targetSession || stu.session || '2026-2027';
+
+      db.getDb().run(
+        'UPDATE students SET class_name = ?, section = ?, session = ?, monthly_fee = ?, net_tuition_fee = ? WHERE admission_no = ?',
+        [nextClass, targetSection, nextSess, nextTuition, nextNet, admNo]
+      );
+
+      if (carryArrears && fromSession && nextSess && fromSession !== nextSess) {
+        const unpaidRow = db.queryOne(
+          "SELECT COALESCE(SUM(balance), 0) as bal FROM fee_bills WHERE admission_no = ? AND session = ? AND COALESCE(settlement_state, '') != 'CARRIED_FORWARD_OUT' AND balance > 0",
+          [admNo, fromSession]
+        );
+        const unpaid = Math.max(0, Math.round(Number(unpaidRow?.bal || 0)));
+        if (unpaid > 0) {
+          const existingNewBill = db.queryOne(
+            'SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
+            [admNo, firstMonth, nextSess]
+          );
+          if (existingNewBill) {
+            const nextArrears = Number(existingNewBill.arrears || 0) + unpaid;
+            const nextTotal = Number(existingNewBill.total_amount || 0) + unpaid;
+            const nextBal = Math.max(0, nextTotal - Number(existingNewBill.paid_amount || 0));
+            db.getDb().run(
+              'UPDATE fee_bills SET arrears = ?, total_amount = ?, balance = ?, class_name = ?, section = ? WHERE id = ?',
+              [nextArrears, nextTotal, nextBal, nextClass, targetSection, existingNewBill.id]
+            );
+          } else {
+            const totalAmt = Math.max(0, nextNet + unpaid);
+            const todayIso = new Date().toISOString().slice(0, 10);
+            db.getDb().run(
+              `INSERT INTO fee_bills (
+                admission_no, student_name, father_name, class_name, section, month_name, session,
+                tuition_fee, other_charges, arrears, discount, total_amount, paid_amount, balance,
+                issue_date, due_date, status, family_no, fee_status
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, 'Unpaid', ?, 'Full')`,
+              [
+                admNo, stu.name || '', stu.father_name || '', nextClass, targetSection,
+                firstMonth, nextSess, nextTuition, unpaid, -disc, totalAmt, totalAmt,
+                todayIso, todayIso, stu.family_no || String(admNo),
+              ]
+            );
+          }
+          carriedCount++;
+        }
+      }
+      updated++;
+    }
+  });
+
+  return { updated, carriedCount, target_class: targetClass, target_section: targetSection, target_session: targetSession };
+}
+
 module.exports = {
   getStudentMeta,
   findStudentByField,
   createStudent,
   updateStudent,
   saveStudentPhoto,
+  promoteStudents,
 };

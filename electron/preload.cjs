@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('api', {
   updateStudent: (data) => ipcRenderer.invoke('students:update', data),
   saveStudentPhoto: (payload) => ipcRenderer.invoke('students:savePhoto', payload),
   deleteStudent: (id) => ipcRenderer.invoke('students:delete', id),
+  promoteStudents: (payload) => ipcRenderer.invoke('students:promote', payload),
 
   listTransactions: (filters) => ipcRenderer.invoke('fees:transactions', filters),
   listBills: (filters) => ipcRenderer.invoke('fees:bills', filters),
@@ -110,6 +111,10 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('system:updateState', handler);
     return () => ipcRenderer.removeListener('system:updateState', handler);
   },
+  getInfinityConfig: () => ipcRenderer.invoke('infinity:getConfig'),
+  saveInfinityConfig: (cfg) => ipcRenderer.invoke('infinity:saveConfig', cfg),
+  deployInfinitySync: (cfg) => ipcRenderer.invoke('infinity:deploySync', cfg),
+  pullInfinityAttendance: (cfg) => ipcRenderer.invoke('infinity:pullAttendance', cfg),
   getDataFolder: () => ipcRenderer.invoke('system:getDataFolder'),
   chooseDataFolder: () => ipcRenderer.invoke('system:chooseDataFolder'),
   backupNow: () => ipcRenderer.invoke('system:backupNow'),

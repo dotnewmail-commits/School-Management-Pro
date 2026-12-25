@@ -76,6 +76,16 @@ function ensureFeeBillTables(db) {
   if (!stuCols.has('father_nic')) {
     db.getDb().run("ALTER TABLE students ADD COLUMN father_nic TEXT DEFAULT ''");
   }
+  const fbsCols = new Set(db.queryAll('PRAGMA table_info(fee_bill_settings)').map((r) => r.name));
+  if (!fbsCols.has('auto_generate_enabled')) {
+    db.getDb().run('ALTER TABLE fee_bill_settings ADD COLUMN auto_generate_enabled INTEGER DEFAULT 0');
+  }
+  if (!fbsCols.has('auto_generate_day')) {
+    db.getDb().run('ALTER TABLE fee_bill_settings ADD COLUMN auto_generate_day INTEGER DEFAULT 1');
+  }
+  if (!fbsCols.has('auto_due_day')) {
+    db.getDb().run('ALTER TABLE fee_bill_settings ADD COLUMN auto_due_day INTEGER DEFAULT 10');
+  }
   ledger.ensureLedgerTables(db);
 }
 
@@ -206,6 +216,9 @@ function getFeeBillSettings(db) {
     right_note_bank: row.right_note_bank || '',
     right_note_campus: row.right_note_campus || '',
     voucher_template: row.voucher_template || 'classic',
+    auto_generate_enabled: !!row.auto_generate_enabled,
+    auto_generate_day: Number(row.auto_generate_day) || 1,
+    auto_due_day: Number(row.auto_due_day) || 10,
   };
 }
 
@@ -218,7 +231,8 @@ function saveFeeBillSettings(db, cfg = {}) {
       print_new_voucher=?, print_picture=?, print_family_no=?,
       auto_save=?, upload_copies=?, expiry_date=?, custom_months_json=?,
       right_note_heading=?, right_note_online=?, right_note_branch=?,
-      right_note_bank=?, right_note_campus=?, voucher_template=?
+      right_note_bank=?, right_note_campus=?, voucher_template=?,
+      auto_generate_enabled=?, auto_generate_day=?, auto_due_day=?
      WHERE id=1`,
     [
       cfg.bill_heading || 'Fee Bill',
@@ -237,12 +251,33 @@ function saveFeeBillSettings(db, cfg = {}) {
       cfg.right_note_bank || '',
       cfg.right_note_campus || '',
       cfg.voucher_template || 'classic',
+      cfg.auto_generate_enabled ? 1 : 0,
+      Math.min(28, Math.max(1, Number(cfg.auto_generate_day) || 1)),
+      Math.min(28, Math.max(1, Number(cfg.auto_due_day) || 10)),
     ]
   );
 }
 
+function isFutureCalendarMonth(monthName, session) {
+  const mMap = {
+    january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+    july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+  };
+  const targetM = mMap[String(monthName || '').trim().toLowerCase()];
+  if (!targetM) return false;
+  const parts = String(session || '2026-2027').match(/(\d{4})\D+(\d{4})/);
+  const startYr = parts ? Number(parts[1]) : 2026;
+  const endYr = parts ? Number(parts[2]) : startYr + 1;
+  const targetYr = targetM <= 2 ? endYr : startYr;
+  const now = new Date();
+  const curYM = now.getFullYear() * 12 + (now.getMonth() + 1);
+  const targetYM = targetYr * 12 + targetM;
+  return targetYM > curYM;
+}
+
 function listFeeBillsDetailed(db, payload = {}) {
   ensureFeeBillTables(db);
+  runAutoMonthlyGenerationIfDue(db);
   const monthName = payload.month_name || 'December';
   const session = payload.session || '2026-2027';
   const includeLeft = !!payload.include_left;
@@ -252,6 +287,9 @@ function listFeeBillsDetailed(db, payload = {}) {
     : "SELECT * FROM students WHERE LOWER(COALESCE(status, 'Active')) = 'active' ORDER BY admission_no DESC";
   const students = db.queryAll(studentSql);
   const bills = db.queryAll('SELECT * FROM fee_bills WHERE month_name = ? AND session = ?', [monthName, session]);
+  if (bills.length === 0 && isFutureCalendarMonth(monthName, session)) {
+    return [];
+  }
   const defineFeeRows = db.queryAll('SELECT * FROM define_fee ORDER BY sr_no ASC');
   const defFeeMap = new Map();
   for (const df of defineFeeRows) {
@@ -522,6 +560,49 @@ function getStudentPaymentHistory(db, admissionNo, session) {
   }));
 }
 
+function normalizeDisplayDate(val, fallback) {
+  const s = String(val || '').trim();
+  if (!s) return fallback;
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+  return s;
+}
+
+function runAutoMonthlyGenerationIfDue(db) {
+  try {
+    const cfg = getFeeBillSettings(db);
+    if (!cfg.auto_generate_enabled) return { ran: false };
+    const now = new Date();
+    const genDay = Math.min(28, Math.max(1, Number(cfg.auto_generate_day) || 1));
+    if (now.getDate() < genDay) return { ran: false };
+    const dueDay = Math.min(28, Math.max(1, Number(cfg.auto_due_day) || 10));
+    const CAL_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const mIdx = now.getMonth();
+    const curMonth = CAL_MONTHS[mIdx];
+    const prevMonth = CAL_MONTHS[(mIdx + 11) % 12];
+    const settingsRow = db.queryOne('SELECT session FROM school_settings LIMIT 1') || {};
+    const sess = settingsRow.session || '2026-2027';
+    const existing = db.queryOne('SELECT COUNT(*) as c FROM fee_bills WHERE month_name = ? AND session = ?', [curMonth, sess]);
+    if (existing && Number(existing.c) > 0) return { ran: false };
+    const pad = (n) => String(n).padStart(2, '0');
+    const yr = now.getFullYear();
+    const mm = pad(mIdx + 1);
+    const res = makeNewMonthTerm(db, {
+      month_name: curMonth,
+      session: sess,
+      issue_date: `${pad(genDay)}/${mm}/${yr}`,
+      due_date: `${pad(dueDay)}/${mm}/${yr}`,
+      expiry_date: `24-${mm}-${yr}`,
+      copy_from_month: prevMonth,
+      carry_arrears: true,
+      use_define_fee: false,
+    });
+    return { ran: true, ...res };
+  } catch {
+    return { ran: false };
+  }
+}
+
 function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expiry_date, copy_from_month, carry_arrears, use_define_fee }) {
   ensureFeeBillTables(db);
   const mName = String(month_name || '').trim();
@@ -563,7 +644,16 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
         ? Number(df.tuition_fee) || 0
         : (prev ? Number(prev.tuition_fee) || 0 : (Number(s.monthly_fee) || (df ? Number(df.tuition_fee) || 0 : 0)));
       const discount = prev ? Number(prev.discount) || 0 : (Number(s.discount_subsidy) ? -Math.abs(Number(s.discount_subsidy)) : 0);
-      const arrears = carry_arrears && prev ? Math.max(0, Number(prev.balance) || 0) : 0;
+      let arrears = carry_arrears && prev ? Math.max(0, Number(prev.balance) || 0) : 0;
+      if (carry_arrears && !prev && copy_from_month && !isBeforeAdmissionMonth(s.adm_date, copy_from_month, sess)) {
+        const anyPrior = db.queryOne('SELECT id FROM fee_bills WHERE admission_no = ? AND session = ? LIMIT 1', [admNo, sess]);
+        if (!anyPrior) {
+          const prevTuition = Number(s.monthly_fee) > 0 ? Number(s.monthly_fee) : (df ? Number(df.tuition_fee) || 0 : 0);
+          const prevDisc = Math.abs(Number(s.discount_subsidy) || 0);
+          const prevAdm = Number(s.admission_fee) > 0 ? Number(s.admission_fee) : (df ? Number(df.admission_fee) || 0 : 0);
+          arrears = Math.max(0, prevTuition - prevDisc + prevAdm);
+        }
+      }
       const late_fee_fine = df ? Number(df.late_fee_fine) || 0 : 0;
       const { payableBefore, payableAfter } = computeTotals({
         tuition_fee, discount, other_charges: 0, admission_fee: 0,
@@ -587,9 +677,12 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
         [
           admNo, s.name || '', s.father_name || '', s.class_name || '', s.section || 'A',
           mName, sess, tuition_fee, arrears, discount, payableBefore, creditApplied, initialBal,
-          issue_date || dates.issue_date, due_date || dates.due_date, initialStatus,
+          issue_date ? normalizeDisplayDate(issue_date, dates.issue_date) : dates.issue_date,
+          due_date ? normalizeDisplayDate(due_date, dates.due_date) : dates.due_date,
+          initialStatus,
           late_fee_fine, payableAfter, String(nextBillNo),
-          s.family_no || String(admNo), expiry_date || dates.expiry_date,
+          s.family_no || String(admNo),
+          expiry_date ? normalizeDisplayDate(expiry_date, dates.expiry_date) : dates.expiry_date,
           initialStatus === 'Paid' ? 'Paid' : 'Full',
         ]
       );

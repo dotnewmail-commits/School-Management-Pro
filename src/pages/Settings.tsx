@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Database, Download, FileText, FolderOpen, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, Save, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import { Check, Database, Download, FileText, FolderOpen, Globe, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, Save, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
 import { FeeBillSettings, SchoolSettings, VoucherTemplateId } from '../types';
 import { useEscapeHandler } from '../utils/shortcuts';
 import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
@@ -30,6 +30,24 @@ export const Settings: React.FC = () => {
   }>({ status: 'idle', autoUpdateEnabled: true });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [dataFolder, setDataFolder] = useState<{ dataRoot: string; dbPath: string; dailyDir: string; isCustom: boolean } | null>(null);
+  const [loginRequired, setLoginRequired] = useState(() => {
+    try {
+      return localStorage.getItem('smp_login_required') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [infinityCfg, setInfinityCfg] = useState<any>({
+    ftpHost: 'ftpupload.net',
+    ftpUser: '',
+    ftpPassword: '',
+    remoteDir: '/htdocs',
+    portalUrl: '',
+    teacherPin: '4321',
+    lastSyncedAt: '',
+  });
+  const [syncingPortal, setSyncingPortal] = useState(false);
+  const [pullingAtt, setPullingAtt] = useState(false);
 
   const changeTheme = (t: AppThemeId) => {
     setActiveTheme(t);
@@ -52,17 +70,19 @@ export const Settings: React.FC = () => {
   }, [wipeModalOpen]);
 
   const loadData = async () => {
-    const [st, bs, ver, dfInfo] = await Promise.all([
+    const [st, bs, ver, dfInfo, infCfg] = await Promise.all([
       window.api.getSettings(),
       window.api.getFeeBillSettings(),
       window.api.getAppVersion().catch(() => ({ version: '1.0.0', updateState: { status: 'idle' } })),
       window.api.getDataFolder().catch(() => null),
+      window.api.getInfinityConfig?.().catch(() => null),
     ]);
     setSettings(st);
     setBillSettings(bs);
     if (ver?.version) setAppVersion(ver.version);
     if (ver?.updateState) setUpdateInfo(ver.updateState);
     if (dfInfo) setDataFolder(dfInfo);
+    if (infCfg) setInfinityCfg(infCfg);
   };
 
   const handleCheckForUpdates = async () => {
@@ -101,8 +121,19 @@ export const Settings: React.FC = () => {
     e.preventDefault();
     if (!settings) return;
     await window.api.updateSettings(settings);
-    setMsg('School profile, administrator, logo, stamp & signatures saved across all documents.');
+    window.dispatchEvent(new CustomEvent('app:branding-updated', { detail: settings }));
+    setMsg('School profile, session, administrator, logo, stamp & signatures saved across all documents.');
     setTimeout(() => setMsg(''), 4000);
+  };
+
+  const applyGlobalSession = async (newSession: string) => {
+    const clean = newSession.trim();
+    if (!settings || !clean) return;
+    const next = { ...settings, session: clean };
+    setSettings(next);
+    await window.api.updateSettings(next);
+    window.dispatchEvent(new CustomEvent('app:branding-updated', { detail: next }));
+    showToast(`Academic Session switched to ${clean} across the entire software!`, 'success');
   };
 
   const handleImageUpload = (
@@ -204,6 +235,46 @@ export const Settings: React.FC = () => {
           <Check className="w-4 h-4" /> {msg}
         </div>
       )}
+
+      {/* Global Academic Session Switcher */}
+      <div className="bg-white rounded-2xl border border-indigo-200 shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="font-bold text-slate-800 text-sm">Academic Session (Whole Software)</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Changing the session here updates the header, Fee Bills, Fee Collection, Attendance, Exams, and Portal everywhere.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {['2025-2026', '2026-2027', '2027-2028', '2028-2029'].map((yr) => (
+            <button
+              key={yr}
+              type="button"
+              onClick={() => applyGlobalSession(yr)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                settings.session === yr
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-400'
+              }`}
+            >
+              {yr}
+            </button>
+          ))}
+          <input
+            type="text"
+            value={settings.session || ''}
+            onChange={(e) => setSettings({ ...settings, session: e.target.value })}
+            placeholder="YYYY-YYYY"
+            className="w-28 px-2.5 py-1.5 text-xs font-mono font-bold border border-slate-300 rounded-xl"
+          />
+          <button
+            type="button"
+            onClick={() => applyGlobalSession(settings.session || '2026-2027')}
+            className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm"
+          >
+            Apply Session
+          </button>
+        </div>
+      </div>
 
       {/* Software Updates Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
@@ -370,6 +441,104 @@ export const Settings: React.FC = () => {
             <div className="truncate"><strong className="font-sans text-slate-700">Daily Backups:</strong> {dataFolder.dailyDir}</div>
           </div>
         )}
+      </div>
+
+      {/* Login Screen Security & InfinityFree Web Portal Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-slate-800 text-sm">Login Screen Security</h2>
+              <p className="text-xs text-slate-500">
+                Requires Username &amp; Security PIN (default <code className="font-mono">1234</code>, editable below) when opening the app.
+              </p>
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl cursor-pointer">
+            <input
+              type="checkbox"
+              checked={loginRequired}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setLoginRequired(v);
+                try {
+                  localStorage.setItem('smp_login_required', v ? '1' : '0');
+                } catch {}
+                showToast(v ? 'Login screen enabled on startup.' : 'Login screen disabled on startup.', 'success');
+              }}
+              className="w-4 h-4 accent-indigo-600 rounded"
+            />
+            Require Login Screen on Startup
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-cyan-50 border border-cyan-200 flex items-center justify-center text-cyan-600 shrink-0">
+              <Globe className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-slate-800 text-sm">Teacher &amp; Parent Web Portal</h2>
+              <p className="text-xs text-slate-500">
+                Sync student fees, results &amp; pull teacher daily attendance from your online portal.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {infinityCfg.lastSyncedAt && (
+              <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                Last Synced: {new Date(infinityCfg.lastSyncedAt).toLocaleString()}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => window.open('https://schoolmanagementpro.rf.gd', '_blank')}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+            >
+              <Globe className="w-3.5 h-3.5 text-cyan-300" /> Open Portal
+            </button>
+            <button
+              type="button"
+              disabled={syncingPortal}
+              onClick={async () => {
+                setSyncingPortal(true);
+                try {
+                  const res = await window.api.deployInfinitySync();
+                  if (res?.config) setInfinityCfg(res.config);
+                  showToast(`Portal synced (${res?.studentCount || 0} students)!`, 'success');
+                } catch (err: any) {
+                  showToast(err?.message || 'Portal sync failed.', 'error');
+                } finally {
+                  setSyncingPortal(false);
+                }
+              }}
+              className="px-3.5 py-2 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5" /> {syncingPortal ? 'Syncing...' : 'Sync Portal Now'}
+            </button>
+            <button
+              type="button"
+              disabled={pullingAtt}
+              onClick={async () => {
+                setPullingAtt(true);
+                try {
+                  const res = await window.api.pullInfinityAttendance();
+                  showToast(res?.message || `Imported ${res?.imported || 0} attendance records.`, 'success');
+                } catch (err: any) {
+                  showToast(err?.message || 'Could not pull teacher attendance.', 'error');
+                } finally {
+                  setPullingAtt(false);
+                }
+              }}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" /> {pullingAtt ? 'Pulling...' : 'Pull Teacher Attendance'}
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Theme & Responsive Font Size Card */}

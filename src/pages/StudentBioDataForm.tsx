@@ -351,9 +351,13 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
       father_nic: prev.father_nic || first.father_nic || '',
       mobile: prev.mobile || first.mobile || '',
       whatsapp_no: prev.whatsapp_no || first.whatsapp_no || first.mobile || '',
+      home_tel: prev.home_tel || first.home_tel || '',
+      mother_name: prev.mother_name || first.mother_name || '',
+      mother_mobile: prev.mother_mobile || first.mother_mobile || '',
       occupation: prev.occupation || first.occupation || '',
       address: prev.address || first.address || '',
-      mother_name: prev.mother_name || first.mother_name || '',
+      religion: prev.religion || first.religion || '',
+      caste: prev.caste || first.caste || '',
     }));
     setPendingSiblingMembers(matches);
     setSiblings((prev) => {
@@ -938,11 +942,30 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
           family_no: form.family_no,
         }}
         onLinked={({ family_no, members }) => {
-          setForm((prev: any) => ({ ...prev, family_no }));
           const others = members.filter((m) => Number(m.admission_no) !== Number(form.admission_no));
+          const first = others[0];
+          setForm((prev: any) => ({
+            ...prev,
+            family_no,
+            ...(first && mode === 'add'
+              ? {
+                  father_name: prev.father_name || first.father_name || '',
+                  father_nic: prev.father_nic || first.father_nic || '',
+                  mother_name: prev.mother_name || first.mother_name || '',
+                  mobile: prev.mobile || first.mobile || '',
+                  whatsapp_no: prev.whatsapp_no || first.whatsapp_no || first.mobile || '',
+                  home_tel: prev.home_tel || first.home_tel || '',
+                  mother_mobile: prev.mother_mobile || first.mother_mobile || '',
+                  occupation: prev.occupation || first.occupation || '',
+                  address: prev.address || first.address || '',
+                  religion: prev.religion || first.religion || '',
+                  caste: prev.caste || first.caste || '',
+                }
+              : {}),
+          }));
           setPendingSiblingMembers(others);
           if (others.length > 0) {
-            setSiblings((prev) => {
+            setSiblings(() => {
               const filled = others.slice(0, 4).map((m) => ({
                 name: `${m.name} (Adm #${m.admission_no})`,
                 class_name: `${m.class_name || ''} ${m.section || ''}`.trim(),
@@ -952,7 +975,7 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
               return filled;
             });
           }
-          setMsg(`Linked ${members.length} sibling(s) under Family ${family_no}.`);
+          setMsg(`Linked ${members.length} sibling(s) under Family ${family_no} & auto-filled parent details only.`);
         }}
       />
 

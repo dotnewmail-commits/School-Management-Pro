@@ -9,6 +9,7 @@ const feeBillQueries = require('./fee-bill-queries.cjs');
 const ledgerService = require('./ledger-service.cjs');
 const examQueries = require('./exam-queries.cjs');
 const attendanceQueries = require('./attendance-queries.cjs');
+const infinityFree = require('./infinityfree-portal.cjs');
 let autoUpdater = null;
 try {
   ({ autoUpdater } = require('electron-updater'));
@@ -109,6 +110,7 @@ app.whenReady().then(async () => {
   }
   await db.initDatabase(dbBaseDir);
   db.backupNow();
+  infinityFree.startAutoAttendancePull(db, app.getPath('userData'));
 
   protocol.handle('smp-media', (request) => {
     try {
@@ -492,8 +494,14 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('system:notifyOnline', () => {
     triggerAutoUpdateCheck(false);
+    infinityFree.pullTeacherAttendanceSafe(db, app.getPath('userData'));
+    infinityFree.schedulePortalSync(db, app.getPath('userData'), 1500);
     return updateState;
   });
+  ipcMain.handle('infinity:getConfig', () => infinityFree.loadConfig(app.getPath('userData')));
+  ipcMain.handle('infinity:saveConfig', (_e, cfg) => infinityFree.saveConfig(app.getPath('userData'), cfg));
+  ipcMain.handle('infinity:deploySync', (_e, cfg) => infinityFree.deployAndSyncPortal(db, app.getPath('userData'), cfg));
+  ipcMain.handle('infinity:pullAttendance', (_e, cfg) => infinityFree.pullTeacherAttendance(db, app.getPath('userData'), cfg));
 
   ipcMain.handle('dashboard:stats', () => feeBillQueries.getDashboardStats(db));
 
@@ -554,6 +562,11 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('students:delete', (_e, id) => db.runSql("DELETE FROM students WHERE id = ?", [id]));
+  ipcMain.handle('students:promote', (_e, payload) => {
+    const res = studentQueries.promoteStudents(db, payload);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
 
   // --- FEES & TRANSACTIONS ---
   ipcMain.handle('fees:transactions', (_e, filters = {}) => {
@@ -581,9 +594,17 @@ function registerIpcHandlers() {
     return db.queryAll(sql, params);
   });
 
-  ipcMain.handle('fees:collect', (_e, tx) => feeBillQueries.collectFeePayment(db, tx));
+  ipcMain.handle('fees:collect', (_e, tx) => {
+    const res = feeBillQueries.collectFeePayment(db, tx);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
 
-  ipcMain.handle('fees:deleteTransaction', (_e, id) => feeBillQueries.deleteFeeTransaction(db, id));
+  ipcMain.handle('fees:deleteTransaction', (_e, id) => {
+    const res = feeBillQueries.deleteFeeTransaction(db, id);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
 
   ipcMain.handle('fees:generateMonthlyBills', (_e, { month_name, default_fee }) => {
     const activeStudents = db.queryAll("SELECT * FROM students WHERE status = 'Active'");
@@ -939,15 +960,31 @@ function registerIpcHandlers() {
   ipcMain.handle('feeBills:getSettings', () => feeBillQueries.getFeeBillSettings(db));
   ipcMain.handle('feeBills:saveSettings', (_e, cfg) => feeBillQueries.saveFeeBillSettings(db, cfg));
   ipcMain.handle('feeBills:listDetailed', (_e, payload) => feeBillQueries.listFeeBillsDetailed(db, payload));
-  ipcMain.handle('feeBills:saveBatch', (_e, payload) => feeBillQueries.saveFeeBillsBatch(db, payload));
+  ipcMain.handle('feeBills:saveBatch', (_e, payload) => {
+    const res = feeBillQueries.saveFeeBillsBatch(db, payload);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
   ipcMain.handle('feeBills:history', (_e, payload) => feeBillQueries.getStudentPaymentHistory(db, payload.admission_no, payload.session));
-  ipcMain.handle('feeBills:makeNewMonth', (_e, payload) => feeBillQueries.makeNewMonthTerm(db, payload));
+  ipcMain.handle('feeBills:makeNewMonth', (_e, payload) => {
+    const res = feeBillQueries.makeNewMonthTerm(db, payload);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
   ipcMain.handle('feeBills:prevMonthBalances', (_e, payload) => feeBillQueries.getPreviousMonthBillsMap(db, payload.prev_month, payload.session));
   ipcMain.handle('feeBills:linkFamily', (_e, payload) => feeBillQueries.linkFamilySiblings(db, payload || {}));
   ipcMain.handle('feeBills:autoLinkSiblings', () => feeBillQueries.autoLinkSiblingsByParent(db));
   ipcMain.handle('fees:familyReport', (_e, payload) => feeBillQueries.getFamilyFeeReport(db, payload || {}));
-  ipcMain.handle('ledger:reverseReceipt', (_e, payload) => ledgerService.reverseReceiptTransaction(db, payload.id, payload.reason, payload.actor_id));
-  ipcMain.handle('ledger:editReceipt', (_e, payload) => ledgerService.editReceiptTransaction(db, payload || {}));
+  ipcMain.handle('ledger:reverseReceipt', (_e, payload) => {
+    const res = ledgerService.reverseReceiptTransaction(db, payload.id, payload.reason, payload.actor_id);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('ledger:editReceipt', (_e, payload) => {
+    const res = ledgerService.editReceiptTransaction(db, payload || {});
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
   ipcMain.handle('ledger:reconciliationSummary', (_e, payload) => ledgerService.getReconciliationSummary(db, payload || {}));
   ipcMain.handle('ledger:studentKhata', (_e, payload) => ledgerService.getStudentKhata(db, payload || {}));
   ipcMain.handle('pdf:issueDocument', (_e, payload) => ledgerService.issuePdfDocument(db, payload || {}));

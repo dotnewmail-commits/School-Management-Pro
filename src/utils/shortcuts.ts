@@ -10,6 +10,7 @@ export const SHORTCUT_LIST: ShortcutDef[] = [
   { keys: 'Esc', action: 'Close Edit Mode / Open Modal / Print Preview first; press Esc again to close the current screen or window', scope: 'Every Screen' },
   { keys: 'F1', action: 'Open Shortcut Keys & Integration Guide', scope: 'Global' },
   { keys: 'F2 / Ctrl + Space', action: 'Open Smart Student & Family Lookup Bot (Family No., Father CNIC, Adm No., Name)', scope: 'Global' },
+  { keys: 'F3', action: 'Open Interactive New User Guide (Admission to Leaving School)', scope: 'Global' },
   { keys: 'Ctrl + K', action: 'Open Quick Jump Command Palette (search any module)', scope: 'Global' },
   { keys: 'Ctrl + S', action: 'Save current form / Fee Bill AND update Major DB + Daily Backup folder', scope: 'Global' },
   { keys: 'Ctrl + W', action: 'Save fresh daily database backup & open built-in WhatsApp to store/send it', scope: 'Global' },

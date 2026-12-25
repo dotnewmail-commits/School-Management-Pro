@@ -23,6 +23,7 @@ export const MODULE_REGISTRY: ModuleEntry[] = [
   // Student's Record sub-modules
   { id: 'add-student-biodata', label: "Add Student's Record", category: "Student's Record", parentTab: 'students-record', shortcut: 'Alt+A' },
   { id: 'edit-student-biodata', label: 'Edit Students Record', category: "Student's Record", parentTab: 'students-record', shortcut: 'Alt+E' },
+  { id: 'promote-students', label: 'Promote / Transfer Class (Bulk & Single)', category: "Student's Record", parentTab: 'students-record' },
   { id: 'student-pictures', label: 'Add / Edit Student Pictures', category: "Student's Record", parentTab: 'students-record', shortcut: 'Alt+P' },
   { id: 'list-current-students', label: 'List of Current Students', category: "Student's Record", parentTab: 'students-record', shortcut: 'Alt+L' },
   { id: 'strength-statement', label: 'Class Strength Statement', category: "Student's Record", parentTab: 'students-record' },

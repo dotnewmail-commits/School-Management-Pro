@@ -18,6 +18,8 @@ import {
   RefreshCw,
   Search,
   Bot,
+  Compass,
+  Lock,
   ChevronRight,
   ArrowLeft,
   X,
@@ -31,6 +33,7 @@ import { DefineFormFields } from './pages/DefineFormFields';
 import { DefineClasses } from './pages/DefineClasses';
 import { DefineSection } from './pages/DefineSection';
 import { StudentBioDataForm } from './pages/StudentBioDataForm';
+import { PromoteStudents } from './pages/PromoteStudents';
 import { StudentPictures } from './pages/StudentPictures';
 import { PrintableAdmissionForm } from './pages/PrintableAdmissionForm';
 import { ListCurrentStudents } from './pages/ListCurrentStudents';
@@ -53,10 +56,12 @@ import { LibraryVisitors } from './pages/LibraryVisitors';
 import { Settings } from './pages/Settings';
 import { useSchoolBranding } from './components/OfficialSignature';
 import { SchoolSplashScreen } from './components/SchoolSplashScreen';
+import { LoginScreen } from './components/LoginScreen';
 import { ToastContainer } from './components/ToastContainer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CommandPalette } from './components/CommandPalette';
 import { StudentLookupBot } from './components/StudentLookupBot';
+import { GuideTopic, SoftwareGuideModal, WalkthroughBar } from './components/SoftwareGuideModal';
 import { getModuleMeta, ModuleEntry } from './utils/modules';
 import { SHORTCUT_LIST } from './utils/shortcuts';
 import { showToast } from './utils/toast';
@@ -72,7 +77,7 @@ import {
 
 const STUDENT_RECORD_TABS = new Set([
   'define-form-fields', 'define-classes', 'define-section',
-  'add-student-biodata', 'edit-student-biodata', 'student-pictures',
+  'add-student-biodata', 'edit-student-biodata', 'promote-students', 'student-pictures',
   'print-empty-form', 'print-filled-form', 'list-current-students',
   'strength-statement', 'admission-register', 'withdrawal-register',
   'student-medical', 'phone-directory', 'student-id-cards',
@@ -118,6 +123,17 @@ export default function App() {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showLookupBot, setShowLookupBot] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
+  const [activeGuide, setActiveGuide] = useState<{ topic: GuideTopic; stepIndex: number } | null>(null);
+  const [isUnlocked, setIsUnlocked] = useState(() => {
+    try {
+      if (isStandaloneSubWindow) return true;
+      if (localStorage.getItem('smp_login_required') === '0') return true;
+      return sessionStorage.getItem('smp_unlocked') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [liveUpdateState, setLiveUpdateState] = useState<any>(null);
   const [hideUpdateBanner, setHideUpdateBanner] = useState(false);
   const [whatsappUrl, setWhatsappUrl] = useState('https://web.whatsapp.com');
@@ -213,6 +229,11 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (showGuideModal) {
+          e.preventDefault();
+          setShowGuideModal(false);
+          return;
+        }
         if (showLookupBot) {
           e.preventDefault();
           setShowLookupBot(false);
@@ -255,6 +276,12 @@ export default function App() {
       if (e.key === 'F2' || ((e.ctrlKey || e.metaKey) && (e.code === 'Space' || e.key === ' '))) {
         e.preventDefault();
         setShowLookupBot((v) => !v);
+        return;
+      }
+
+      if (e.key === 'F3') {
+        e.preventDefault();
+        setShowGuideModal((v) => !v);
         return;
       }
 
@@ -362,7 +389,7 @@ export default function App() {
           localStorage.setItem('smp_collect_fee_target', JSON.stringify(ev.detail));
         } catch {}
       }
-      setActiveTab('feecollection');
+      setActiveTab('fee-collection');
     };
     window.addEventListener('app:navigate-collect-fee', onNavCollectFee);
     const onNavTab = (ev: any) => {
@@ -384,7 +411,7 @@ export default function App() {
       window.removeEventListener('app:navigate-tab', onNavTab);
       window.removeEventListener('app:open-whatsapp', onOpenWhatsapp);
     };
-  }, [activeTab, showShortcutsModal, showCommandPalette, showLookupBot, isBookPosWindow, isFeeBillWindow, isFeeCollectionWindow, isFeeDefaultersWindow, isFeeRegisterWindow]);
+  }, [activeTab, showShortcutsModal, showCommandPalette, showLookupBot, showGuideModal, isBookPosWindow, isFeeBillWindow, isFeeCollectionWindow, isFeeDefaultersWindow, isFeeRegisterWindow]);
 
   const handleCommandSelect = (entry: ModuleEntry) => {
     if (entry.windowAction === 'bookpos') {
@@ -459,6 +486,17 @@ export default function App() {
       {showSplash && !isStandaloneSubWindow && (
         <SchoolSplashScreen branding={branding} onFinish={() => setShowSplash(false)} />
       )}
+      {!showSplash && !isStandaloneSubWindow && !isUnlocked && (
+        <LoginScreen
+          branding={branding}
+          onUnlock={() => {
+            try {
+              sessionStorage.setItem('smp_unlocked', '1');
+            } catch {}
+            setIsUnlocked(true);
+          }}
+        />
+      )}
       {/* Top Bar */}
       <header
         className="h-13 min-h-[52px] text-white px-3 sm:px-4 flex items-center justify-between gap-2 border-b border-white/10 shrink-0 no-print shadow-sm"
@@ -488,6 +526,19 @@ export default function App() {
           </span>
         </div>
         <div className="text-xs text-slate-200 flex items-center gap-2 shrink-0">
+          {/* New User Interactive Guide */}
+          <button
+            type="button"
+            onClick={() => setShowGuideModal(true)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-300/30 text-amber-100 text-xs font-semibold transition"
+            title="New User Interactive Guide (F3)"
+          >
+            <Compass className="w-3.5 h-3.5 text-amber-300" />
+            <span className="hidden sm:inline">User Guide</span>
+            <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-black/25 rounded text-amber-100">
+              F3
+            </kbd>
+          </button>
           {/* Smart Student & Family Lookup Bot */}
           <button
             type="button"
@@ -554,6 +605,19 @@ export default function App() {
             <Keyboard className="w-3.5 h-3.5 text-amber-300" /> <span className="hidden lg:inline">Shortcuts (F1)</span>
           </button>
           <span className="hidden xl:inline">User: <strong className="text-white">{branding?.admin_name || 'Admin'}</strong></span>
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                sessionStorage.removeItem('smp_unlocked');
+              } catch {}
+              setIsUnlocked(false);
+            }}
+            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-rose-500/80 border border-white/15 text-slate-100 flex items-center gap-1 text-xs font-semibold transition"
+            title="Lock Screen"
+          >
+            <Lock className="w-3.5 h-3.5" />
+          </button>
         </div>
       </header>
 
@@ -665,6 +729,7 @@ export default function App() {
           {activeTab === 'define-section' && <DefineSection onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'add-student-biodata' && <StudentBioDataForm mode="add" onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'edit-student-biodata' && <StudentBioDataForm mode="edit" onBack={() => setActiveTab('students-record')} />}
+          {activeTab === 'promote-students' && <PromoteStudents onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'student-pictures' && <StudentPictures onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'print-empty-form' && <PrintableAdmissionForm mode="empty" onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'print-filled-form' && <PrintableAdmissionForm mode="filled" onBack={() => setActiveTab('students-record')} />}
@@ -815,6 +880,29 @@ export default function App() {
         session={branding?.session || '2026-2027'}
         currency={branding?.currency || 'Rs.'}
       />
+      <SoftwareGuideModal
+        open={showGuideModal}
+        onClose={() => setShowGuideModal(false)}
+        onStartWalkthrough={(topic, stepIndex) => {
+          setShowGuideModal(false);
+          setActiveGuide({ topic, stepIndex });
+          const targetTab = topic.steps[stepIndex]?.targetTab;
+          if (targetTab) setActiveTab(targetTab);
+        }}
+      />
+      {activeGuide && (
+        <WalkthroughBar
+          topic={activeGuide.topic}
+          stepIndex={activeGuide.stepIndex}
+          onChangeStep={(nextIdx) => {
+            setActiveGuide({ topic: activeGuide.topic, stepIndex: nextIdx });
+            const targetTab = activeGuide.topic.steps[nextIdx]?.targetTab;
+            if (targetTab) setActiveTab(targetTab);
+          }}
+          onOpenMenu={() => setShowGuideModal(true)}
+          onClose={() => setActiveGuide(null)}
+        />
+      )}
       {!hideUpdateBanner && (liveUpdateState?.status === 'downloading' || liveUpdateState?.status === 'downloaded') && (
         <div className="fixed bottom-4 right-4 z-[75] w-80 bg-white rounded-2xl border border-indigo-200 shadow-2xl p-3.5 space-y-2 no-print">
           <div className="flex items-start justify-between gap-2">

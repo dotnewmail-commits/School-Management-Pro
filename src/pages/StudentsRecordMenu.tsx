@@ -46,6 +46,7 @@ export const StudentsRecordMenu: React.FC<StudentsRecordMenuProps> = ({ onNaviga
         { label: 'Define Section', icon: Layers, target: 'define-section' },
         { label: "Add Student's Record", icon: UserPlus, target: 'add-student-biodata' },
         { label: 'Edit Students Record', icon: Edit3, target: 'edit-student-biodata' },
+        { label: 'Promote / Transfer Class', icon: TrendingUp, target: 'promote-students' },
         { label: 'Add/Edit Pictures', icon: Camera, target: 'student-pictures' },
         { label: 'Print Empty Forms', icon: Printer, target: 'print-empty-form' },
         { label: 'Print Filled Forms', icon: FileText, target: 'print-filled-form' },
