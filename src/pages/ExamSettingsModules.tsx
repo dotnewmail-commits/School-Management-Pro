@@ -22,7 +22,11 @@ import { useEscapeHandler } from '../utils/shortcuts';
 // 1. ADD SUBJECTS / MAXIMUM MARKS
 // ============================================================================
 export const AddSubjectsMaxMarks: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [session, setSession] = useState('2026-2027');
+  useEffect(() => {
+    if (branding?.session) setSession(branding.session);
+  }, [branding?.session]);
   const [classes, setClasses] = useState<ClassSection[]>([]);
   const [className, setClassName] = useState('');
   const [section, setSection] = useState('A');

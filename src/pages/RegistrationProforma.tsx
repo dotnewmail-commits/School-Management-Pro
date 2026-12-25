@@ -17,6 +17,9 @@ export const RegistrationProforma: React.FC<Props> = ({ onBack }) => {
   const [classFilter, setClassFilter] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [sessionFilter, setSessionFilter] = useState('2026-2027');
+  useEffect(() => {
+    if (branding?.session) setSessionFilter(branding.session);
+  }, [branding?.session]);
 
   // Editable Header & Footer Fields (matching Image 2 & Image 3)
   const [boardName, setBoardName] = useState('Balochistan Board of Intermediate and Secondary Education, Quetta.');

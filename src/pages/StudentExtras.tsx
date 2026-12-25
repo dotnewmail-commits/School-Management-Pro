@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Calendar, Gift, Plus, Printer, Search, Trash2, User } from 'lucide-react';
 import { Student } from '../types';
 import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
+import { useSchoolBranding } from '../components/OfficialSignature';
 
 export const BirthdayList: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const [students, setStudents] = useState<Student[]>([]);
@@ -252,6 +253,7 @@ export const AnnualStatistics: React.FC<{ onBack: () => void }> = ({ onBack }) =
 };
 
 export const StudentProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [adm, setAdm] = useState('');
   const [student, setStudent] = useState<Student | null>(null);
   const [txs, setTxs] = useState<any[]>([]);
@@ -262,7 +264,7 @@ export const StudentProfileView: React.FC<{ onBack: () => void }> = ({ onBack })
       <StudentPaymentHistoryPrintView
         admissionNo={student.admission_no}
         studentInfo={student}
-        session={student.session || '2026-2027'}
+        session={student.session || branding?.session || '2026-2027'}
         onBack={() => setShowHistoryPdf(false)}
       />
     );

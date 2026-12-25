@@ -10,6 +10,7 @@ import { FeeBillDetailedRow, FeeBillSettings } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { showToast } from '../utils/toast';
 import { FeeBillPrintView } from '../components/FeeBillPrintView';
+import { useSchoolBranding } from '../components/OfficialSignature';
 
 const MONTHS = [
   'March', 'April', 'May', 'June', 'July', 'August',
@@ -61,8 +62,12 @@ interface Props {
 }
 
 export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [month, setMonth] = useState('December');
   const [session, setSession] = useState('2026-2027');
+  useEffect(() => {
+    if (branding?.session) setSession(branding.session);
+  }, [branding?.session]);
   const [schoolInfo, setSchoolInfo] = useState({
     school_name: 'Native School For Girls High School',
     address: '34-I A-2 Township Lahore.',

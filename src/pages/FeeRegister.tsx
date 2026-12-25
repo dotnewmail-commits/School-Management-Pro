@@ -11,7 +11,7 @@ import {
 import { FeeBillDetailedRow, FeeBillSettings, FeeTransaction } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView';
-import { OfficialSignature } from '../components/OfficialSignature';
+import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
 
 const MONTHS = [
   'March', 'April', 'May', 'June', 'July', 'August',
@@ -21,6 +21,16 @@ const MONTHS = [
 function todayLocalIso() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function toIsoDate(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const dmy = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  return s.slice(0, 10);
 }
 
 function fmtShortDate(iso?: string) {
@@ -77,15 +87,20 @@ type RegisterPrintKind =
   | { kind: 'income_report' }
   | { kind: 'monthly_fee_detail' }
   | { kind: 'classwise_summary'; allMonths?: boolean }
-  | { kind: 'monthly_fee_compact' };
+  | { kind: 'monthly_fee_compact' }
+  | { kind: 'fee_card' };
 
 interface Props {
   onBack: () => void;
 }
 
 export const FeeRegister: React.FC<Props> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [month, setMonth] = useState<string>('December');
   const [session, setSession] = useState('2026-2027');
+  useEffect(() => {
+    if (branding?.session) setSession(branding.session);
+  }, [branding?.session]);
   const [schoolInfo, setSchoolInfo] = useState({
     school_name: 'Native School For Girls High School',
     address: '34-I A-2 Township Lahore.',
@@ -113,6 +128,11 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
   // Date range & Copy option
   const [dateFrom, setDateFrom] = useState(todayLocalIso());
   const [dateTo, setDateTo] = useState(todayLocalIso());
+  const [rangeFromMonth, setRangeFromMonth] = useState<string>('December');
+  const [rangeToMonth, setRangeToMonth] = useState<string>('December');
+  const [feeCardAllData, setFeeCardAllData] = useState<Record<string, FeeBillDetailedRow[]> | null>(null);
+  const [feeCardLoading, setFeeCardLoading] = useState(false);
+  const [feeCardBulk, setFeeCardBulk] = useState(false);
   const [copyChoice, setCopyChoice] = useState<1 | 2 | 3 | 4>(1);
 
   const [printKind, setPrintKind] = useState<RegisterPrintKind>(null);
@@ -139,12 +159,53 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
   }, []);
 
   useEffect(() => {
+    const allM = [...MONTHS, ...(billSettings.custom_months || [])];
     const targetMonth = month === 'Summary' ? 'December' : month;
-    window.api.listFeeBillsDetailed({ month_name: targetMonth, session, include_left: true }).then((list) => {
-      setRows(list);
-      if (list.length > 0 && selectedAdm === null) setSelectedAdm(list[0].admission_no);
-    });
-  }, [month, session]);
+    const i1 = allM.indexOf(rangeFromMonth);
+    const i2 = allM.indexOf(rangeToMonth);
+    const spanMonths =
+      i1 !== -1 && i2 !== -1 && i1 <= i2 && rangeFromMonth !== rangeToMonth
+        ? allM.slice(i1, i2 + 1)
+        : [targetMonth];
+
+    if (spanMonths.length === 1) {
+      window.api.listFeeBillsDetailed({ month_name: spanMonths[0], session, include_left: true }).then((list) => {
+        setRows(list);
+        if (list.length > 0 && selectedAdm === null) setSelectedAdm(list[0].admission_no);
+      });
+    } else {
+      Promise.all(
+        spanMonths.map((mName) => window.api.listFeeBillsDetailed({ month_name: mName, session, include_left: true }))
+      ).then((lists) => {
+        const mergedMap = new Map<number, FeeBillDetailedRow>();
+        for (const list of lists) {
+          for (const r of list) {
+            const prev = mergedMap.get(r.admission_no);
+            if (!prev) {
+              mergedMap.set(r.admission_no, { ...r });
+            } else {
+              mergedMap.set(r.admission_no, {
+                ...prev,
+                tuition_fee: (Number(prev.tuition_fee) || 0) + (Number(r.tuition_fee) || 0),
+                discount: (Number(prev.discount) || 0) + (Number(r.discount) || 0),
+                other_charges: (Number(prev.other_charges) || 0) + (Number(r.other_charges) || 0),
+                admission_fee: (Number(prev.admission_fee) || 0) + (Number(r.admission_fee) || 0),
+                annual_exam_charges: (Number(prev.annual_exam_charges) || 0) + (Number(r.annual_exam_charges) || 0),
+                annual_science_charges: (Number(prev.annual_science_charges) || 0) + (Number(r.annual_science_charges) || 0),
+                arrears: Math.max(Number(prev.arrears) || 0, Number(r.arrears) || 0),
+                late_fee_fine: (Number(prev.late_fee_fine) || 0) + (Number(r.late_fee_fine) || 0),
+                paid_amount: (Number(prev.paid_amount) || 0) + (Number(r.paid_amount) || 0),
+                balance: Math.max(0, (Number(prev.balance) || 0) + (Number(r.balance) || 0)),
+              });
+            }
+          }
+        }
+        const merged = Array.from(mergedMap.values());
+        setRows(merged);
+        if (merged.length > 0 && selectedAdm === null) setSelectedAdm(merged[0].admission_no);
+      });
+    }
+  }, [month, rangeFromMonth, rangeToMonth, session, billSettings.custom_months]);
 
   const uniqueClasses = useMemo(
     () => Array.from(new Set(rows.map((r) => r.class_name).filter(Boolean))).sort(),
@@ -217,15 +278,32 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
     [filtered, selectedAdm]
   );
 
-  const dateFilteredTx = useMemo(
-    () =>
-      transactions.filter((t) => {
-        if (dateFrom && (t.pay_date || '') < dateFrom) return false;
-        if (dateTo && (t.pay_date || '') > dateTo) return false;
-        return true;
-      }),
-    [transactions, dateFrom, dateTo]
-  );
+  const dateFilteredTx = useMemo(() => {
+    const allM = [...MONTHS, ...(billSettings.custom_months || [])];
+    const i1 = allM.indexOf(rangeFromMonth);
+    const i2 = allM.indexOf(rangeToMonth);
+    const spanSet =
+      i1 !== -1 && i2 !== -1 && i1 <= i2 && rangeFromMonth !== rangeToMonth
+        ? new Set(allM.slice(i1, i2 + 1))
+        : null;
+    const adm = admFilter.trim();
+    const fath = fatherFilter.trim().toLowerCase();
+    const nm = nameMobileFilter.trim().toLowerCase();
+
+    return transactions.filter((t) => {
+      const iso = toIsoDate(t.pay_date);
+      if (dateFrom && iso && iso < dateFrom) return false;
+      if (dateTo && iso && iso > dateTo) return false;
+      if (spanSet && t.month_name && !spanSet.has(t.month_name)) return false;
+      if (classFilter !== 'All' && t.class_name !== classFilter) return false;
+      if (sectionFilter !== 'All' && (t.section || 'A') !== sectionFilter) return false;
+      if (receivedByFilter !== 'All' && (t.received_by || 'Admin') !== receivedByFilter) return false;
+      if (adm && adm !== '0' && String(t.admission_no) !== adm) return false;
+      if (fath && !String(t.father_name || '').toLowerCase().includes(fath)) return false;
+      if (nm && !`${t.student_name || ''} ${t.mobile || ''}`.toLowerCase().includes(nm)) return false;
+      return true;
+    });
+  }, [transactions, dateFrom, dateTo, rangeFromMonth, rangeToMonth, billSettings.custom_months, classFilter, sectionFilter, receivedByFilter, admFilter, fatherFilter, nameMobileFilter]);
 
   const exportExcel = () => {
     const headers = [
@@ -254,11 +332,27 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
     URL.revokeObjectURL(url);
   };
 
-  // Delegate Voucher / Head-wise / Family-wise directly to FeeBillPrintView
-  if (printKind && (printKind.kind === 'voucher' || printKind.kind === 'head_wise' || printKind.kind === 'family_wise')) {
-    const pType: BillPrintType =
-      printKind.kind === 'voucher' ? printKind.copyType :
-      printKind.kind === 'head_wise' ? 'class_detail' : 'family_detail';
+  const openFeeCard11x8 = async () => {
+    setFeeCardLoading(true);
+    setPaperSize('A4 landscape');
+    setPrintKind({ kind: 'fee_card' });
+    try {
+      const lists = await Promise.all(
+        MONTHS.map((mName) => window.api.listFeeBillsDetailed({ month_name: mName, session, include_left: true }))
+      );
+      const map: Record<string, FeeBillDetailedRow[]> = {};
+      MONTHS.forEach((mName, idx) => {
+        map[mName] = lists[idx] || [];
+      });
+      setFeeCardAllData(map);
+    } finally {
+      setFeeCardLoading(false);
+    }
+  };
+
+  // Delegate Voucher directly to FeeBillPrintView
+  if (printKind && printKind.kind === 'voucher') {
+    const pType: BillPrintType = printKind.copyType;
     return (
       <FeeBillPrintView
         printType={pType}
@@ -290,6 +384,474 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
           onSizeChange={setPaperSize}
           onClose={() => setPrintKind(null)}
         />
+
+        {/* Print Family No. (Grouped by Family with Father Name, Family No., Mobile & Family Total) */}
+        {printKind.kind === 'family_wise' && (() => {
+          const byFamily = new Map<string, FeeBillDetailedRow[]>();
+          for (const r of filtered) {
+            const fk = String(r.family_no || '').trim() || String(r.admission_no);
+            if (!byFamily.has(fk)) byFamily.set(fk, []);
+            byFamily.get(fk)!.push(r);
+          }
+          const famGroups = Array.from(byFamily.entries()).sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+          const issuedStr = new Date().toLocaleString('en-US', {
+            weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+            hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true,
+          });
+          const monthLabel = rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`;
+          let srCounter = 0;
+
+          return (
+            <div className="print-sheet bg-white mx-auto p-4 border border-slate-300 shadow-sm text-black text-[10px]" style={{ maxWidth: '1080px' }}>
+              <div className="flex items-start justify-between gap-3 mb-2">
+                <img src="/api/asset/mono.jpg" alt="" className="w-12 h-12 object-contain shrink-0" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                <div className="flex-1 text-center leading-tight">
+                  <div className="text-base font-bold">{schoolInfo.school_name}</div>
+                  <div className="text-[11px] font-semibold">{schoolInfo.address}</div>
+                  <div className="text-[10px] font-bold">{bankAccountNo}</div>
+                </div>
+                <div className="text-[10px] font-bold shrink-0">Page 1</div>
+              </div>
+
+              <div className="flex items-center justify-between mb-1">
+                <span className="inline-block bg-black text-white font-bold px-2 py-0.5 text-[10px]">
+                  Month/Term: {monthLabel}
+                </span>
+                <span className="text-[9px] font-semibold">
+                  Issued Date &amp; time: {issuedStr}
+                </span>
+              </div>
+
+              <table className="w-full border-collapse border border-black text-[8.5px]">
+                <thead>
+                  <tr className="bg-white font-bold">
+                    <th className="border border-black p-1">Sr.<br />No.</th>
+                    <th className="border border-black p-1">Admiss<br />ion No.</th>
+                    <th className="border border-black p-1 text-left">Student's Name</th>
+                    <th className="border border-black p-1">Class</th>
+                    <th className="border border-black p-1 text-right">Tuition<br />Fee</th>
+                    <th className="border border-black p-1 text-right">Discount/<br />Subs</th>
+                    <th className="border border-black p-1"></th>
+                    <th className="border border-black p-1 text-right">Admiss<br />ion Fee</th>
+                    <th className="border border-black p-1 text-right">Annual<br />Exam</th>
+                    <th className="border border-black p-1 text-right">Annual<br />Science</th>
+                    <th className="border border-black p-1 text-right">Arrears</th>
+                    <th className="border border-black p-1 text-right">Late Fee Fine</th>
+                    <th className="border border-black p-1 text-right">Total</th>
+                    <th className="border border-black p-1 text-right">Add.<br />15% VAT</th>
+                    <th className="border border-black p-1 text-right">Total<br />Payable</th>
+                    <th className="border border-black p-1 text-right">Total<br />Received</th>
+                    <th className="border border-black p-1 text-right">Balance</th>
+                    <th className="border border-black p-1">Slip No.</th>
+                    <th className="border border-black p-1 text-center">Paid<br />Date</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {famGroups.map(([famNo, list]) => {
+                    const head = list[0];
+                    let ft = 0, fd = 0, fo = 0, fa = 0, fe = 0, fs = 0, farr = 0, ff = 0, ftot = 0, frec = 0, fbal = 0;
+                    return (
+                      <React.Fragment key={famNo}>
+                        <tr>
+                          <td colSpan={19} className="border border-black p-0.5 bg-white">
+                            <span className="inline-block bg-black text-white font-bold px-2 py-0.5 text-[9.5px]">
+                              Father's Name: {head.father_name || 'N/A'} &nbsp; Family No. {famNo} &nbsp; Mobile No. {head.mobile || head.whatsapp_no || ''}
+                            </span>
+                          </td>
+                        </tr>
+                        {list.map((r) => {
+                          srCounter++;
+                          const t = Number(r.tuition_fee) || 0;
+                          const d = Number(r.discount) || 0;
+                          const o = Number(r.other_charges) || 0;
+                          const a = Number(r.admission_fee) || 0;
+                          const ex = Number(r.annual_exam_charges) || 0;
+                          const sc = Number(r.annual_science_charges) || 0;
+                          const arr = Number(r.arrears) || 0;
+                          const f = Number(r.late_fee_fine) || 0;
+                          const tot = calcBefore(r);
+                          const rec = Number(r.paid_amount) || 0;
+                          const bal = Math.max(0, tot - rec);
+                          ft += t; fd += d; fo += o; fa += a; fe += ex; fs += sc; farr += arr; ff += f; ftot += tot; frec += rec; fbal += bal;
+
+                          const stuTxs = transactions.filter((tx) => tx.admission_no === r.admission_no && tx.month_name === activeMonth);
+                          const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
+                          const slipNo = lastTx?.invoice_id || '';
+                          const pDate = lastTx?.pay_date ? (() => {
+                            const iso = toIsoDate(lastTx.pay_date);
+                            const pts = iso.split('-');
+                            if (pts.length === 3) {
+                              const dt = new Date(Number(pts[0]), Number(pts[1]) - 1, Number(pts[2]));
+                              return dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).replace(/ /g, '-');
+                            }
+                            return lastTx.pay_date;
+                          })() : '';
+
+                          return (
+                            <tr key={r.admission_no}>
+                              <td className="border border-black p-1 text-center font-bold">{srCounter}</td>
+                              <td className="border border-black p-1 text-right font-mono">{r.admission_no}</td>
+                              <td className="border border-black p-1 font-semibold">{r.name}</td>
+                              <td className="border border-black p-1">{r.class_name} {r.section}</td>
+                              <td className="border border-black p-1 text-right font-mono">{t || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{d || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{o || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{a || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{ex || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{sc || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{arr || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{f || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{tot}</td>
+                              <td className="border border-black p-1 text-right font-mono">0.00</td>
+                              <td className="border border-black p-1 text-right font-mono">{tot.toFixed(2)}</td>
+                              <td className="border border-black p-1 text-right font-mono">{rec.toFixed(2)}</td>
+                              <td className="border border-black p-1 text-right font-mono">{bal.toFixed(2)}</td>
+                              <td className="border border-black p-1 font-mono text-[8px]">{slipNo}</td>
+                              <td className="border border-black p-1 text-center font-mono text-[8px]">{pDate}</td>
+                            </tr>
+                          );
+                        })}
+                        <tr className="font-bold bg-slate-200">
+                          <td colSpan={4} className="border border-black p-1 text-center">Total</td>
+                          <td className="border border-black p-1 text-right font-mono">{ft || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono">{fd || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono">{fo || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono">{fa || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono">{fe || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono">{fs || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono">{farr || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono">{ff || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono">{ftot}</td>
+                          <td className="border border-black p-1 text-right font-mono">0.00</td>
+                          <td className="border border-black p-1 text-right font-mono">{ftot.toFixed(2)}</td>
+                          <td className="border border-black p-1 text-right font-mono">{frec.toFixed(2)}</td>
+                          <td className="border border-black p-1 text-right font-mono">{fbal.toFixed(2)}</td>
+                          <td colSpan={2} className="border border-black p-1"></td>
+                        </tr>
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
+
+        {/* Print Head Wise (Fee detail of Month, Session — grouped by Class) */}
+        {printKind.kind === 'head_wise' && (() => {
+          const byClass = new Map<string, FeeBillDetailedRow[]>();
+          for (const r of filtered) {
+            const k = `${r.class_name} ${r.section}`.trim() || 'Unassigned';
+            if (!byClass.has(k)) byClass.set(k, []);
+            byClass.get(k)!.push(r);
+          }
+          const classGroups = Array.from(byClass.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+          const issuedStr = new Date().toLocaleString('en-US', {
+            weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+            hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true,
+          });
+          const monthLabel = rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`;
+
+          return (
+            <div className="print-sheet bg-white mx-auto p-4 border border-slate-300 shadow-sm text-black text-[10px]" style={{ maxWidth: '1050px' }}>
+              <div className="flex items-start justify-between gap-3 mb-2">
+                <img src="/api/asset/mono.jpg" alt="" className="w-12 h-12 object-contain shrink-0" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                <div className="flex-1 text-center leading-tight">
+                  <div className="text-base font-bold">{schoolInfo.school_name}</div>
+                  <div className="text-[11px] font-semibold">{schoolInfo.address}</div>
+                  <div className="text-[11px] font-bold mt-0.5">Fee detail of {monthLabel}, {session}</div>
+                </div>
+                <div className="text-[10px] font-bold shrink-0">Page 1</div>
+              </div>
+
+              <div className="space-y-3">
+                {classGroups.map(([clsName, list]) => {
+                  let st = 0, sd = 0, so = 0, sa = 0, se = 0, ss = 0, sarr = 0, sf = 0, sb = 0, saft = 0, sp = 0;
+                  return (
+                    <div key={clsName}>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <span className="inline-block bg-black text-white font-bold px-2 py-0.5 text-[10px]">
+                          Class: {clsName}
+                        </span>
+                        <span className="text-[9px] font-semibold">
+                          Issued Date &amp; time: {issuedStr}
+                        </span>
+                      </div>
+                      <table className="w-full border-collapse border border-black text-[8.5px]">
+                        <thead>
+                          <tr className="bg-white font-bold">
+                            <th className="border border-black p-1">Sr.<br />No.</th>
+                            <th className="border border-black p-1">Admiss<br />ion No.</th>
+                            <th className="border border-black p-1 text-left">Student's Name</th>
+                            <th className="border border-black p-1 text-right">Tuition<br />Fee</th>
+                            <th className="border border-black p-1 text-right">Discount/<br />Subsidy</th>
+                            <th className="border border-black p-1 text-right"></th>
+                            <th className="border border-black p-1 text-right">Admission<br />Fee</th>
+                            <th className="border border-black p-1 text-right">Annual<br />Exam</th>
+                            <th className="border border-black p-1 text-right">Annual<br />Science</th>
+                            <th className="border border-black p-1 text-right">Arrears</th>
+                            <th className="border border-black p-1 text-right">Late Fee<br />Fine</th>
+                            <th className="border border-black p-1 text-right">Payable before<br />Due Date</th>
+                            <th className="border border-black p-1 text-right">Payable after<br />Due Date</th>
+                            <th className="border border-black p-1 text-right">Total Paid</th>
+                            <th className="border border-black p-1 text-center">Paid<br />Date</th>
+                            <th className="border border-black p-1">Category</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {list.map((r, idx) => {
+                            const t = Number(r.tuition_fee) || 0;
+                            const d = Number(r.discount) || 0;
+                            const o = Number(r.other_charges) || 0;
+                            const a = Number(r.admission_fee) || 0;
+                            const ex = Number(r.annual_exam_charges) || 0;
+                            const sc = Number(r.annual_science_charges) || 0;
+                            const arr = Number(r.arrears) || 0;
+                            const f = Number(r.late_fee_fine) || 0;
+                            const bef = calcBefore(r);
+                            const aft = calcAfter(r);
+                            const p = Number(r.paid_amount) || 0;
+                            st += t; sd += d; so += o; sa += a; se += ex; ss += sc; sarr += arr; sf += f; sb += bef; saft += aft; sp += p;
+
+                            const stuTxs = transactions.filter((tx) => tx.admission_no === r.admission_no && tx.month_name === activeMonth);
+                            const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
+                            const pDate = lastTx?.pay_date ? (() => {
+                              const iso = toIsoDate(lastTx.pay_date);
+                              const pts = iso.split('-');
+                              return pts.length === 3 ? `${pts[2]}/${pts[1]}/${pts[0].slice(2)}` : lastTx.pay_date;
+                            })() : '/  /';
+
+                            return (
+                              <tr key={r.admission_no}>
+                                <td className="border border-black p-1 text-center">{idx + 1}</td>
+                                <td className="border border-black p-1 text-right font-mono">{r.admission_no}</td>
+                                <td className="border border-black p-1 font-semibold uppercase">
+                                  {r.name} {r.father_name ? `S/D/O ${r.father_name}` : ''}
+                                </td>
+                                <td className="border border-black p-1 text-right font-mono">{t || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{d || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{o || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{a || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{ex || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{sc || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{arr || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{f || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{bef || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono">{aft || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono font-bold">{p || ''}</td>
+                                <td className="border border-black p-1 text-center font-mono">{pDate}</td>
+                                <td className="border border-black p-1">{r.fee_status || 'Full'}</td>
+                              </tr>
+                            );
+                          })}
+                          <tr className="font-bold bg-slate-200">
+                            <td colSpan={3} className="border border-black p-1 text-center">Total</td>
+                            <td className="border border-black p-1 text-right font-mono">{st || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sd || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{so || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sa || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{se || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{ss || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sarr || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sf || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sb || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{saft || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sp || ''}</td>
+                            <td colSpan={2} className="border border-black p-1"></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Print Fee Card (11x8 inches — 12-Month Student Ledger Card) */}
+        {printKind.kind === 'fee_card' && (() => {
+          const targets = feeCardBulk ? filtered : (selectedRow ? [selectedRow] : filtered.slice(0, 1));
+          const nowStr = new Date().toLocaleString('en-US', {
+            weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+            hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true,
+          });
+          return (
+            <div className="space-y-4">
+              <div className="max-w-[1050px] mx-auto bg-white border border-slate-300 rounded-xl px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs no-print">
+                <span className="font-bold text-slate-700">
+                  {feeCardLoading ? 'Loading 12-month fee card data...' : `Showing ${targets.length} Fee Card(s) (11 × 8 inches Landscape)`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFeeCardBulk(false)}
+                    className={`px-3 py-1 rounded-lg font-bold border ${!feeCardBulk ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300'}`}
+                  >
+                    Selected Student Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFeeCardBulk(true)}
+                    className={`px-3 py-1 rounded-lg font-bold border ${feeCardBulk ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300'}`}
+                  >
+                    All Filtered ({filtered.length})
+                  </button>
+                </div>
+              </div>
+
+              {targets.map((stu, sIdx) => {
+                let sumTuition = 0, sumDisc = 0, sumOther = 0, sumAdm = 0, sumExam = 0, sumSci = 0, sumPaid = 0;
+                const monthRows = MONTHS.map((mName) => {
+                  const row = feeCardAllData?.[mName]?.find((r) => r.admission_no === stu.admission_no);
+                  const t = row ? Number(row.tuition_fee) || 0 : 0;
+                  const d = row ? Number(row.discount) || 0 : 0;
+                  const o = row ? Number(row.other_charges) || 0 : 0;
+                  const a = row ? Number(row.admission_fee) || 0 : 0;
+                  const ex = row ? Number(row.annual_exam_charges) || 0 : 0;
+                  const sc = row ? Number(row.annual_science_charges) || 0 : 0;
+                  const arr = row ? Number(row.arrears) || 0 : 0;
+                  const fine = row ? Number(row.late_fee_fine) || 0 : 0;
+                  const due = row ? Math.max(0, t + d + o + a + ex + sc + arr) : 0;
+                  const paid = row ? Number(row.paid_amount) || 0 : 0;
+                  const bal = row ? Math.max(0, due - paid) : 0;
+                  const stuTxs = transactions.filter((tx) => tx.admission_no === stu.admission_no && tx.month_name === mName);
+                  const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
+                  const recDate = lastTx?.pay_date ? (() => {
+                    const iso = toIsoDate(lastTx.pay_date);
+                    const p = iso.split('-');
+                    return p.length === 3 ? `${p[2]}/${p[1]}/${p[0].slice(2)}` : lastTx.pay_date;
+                  })() : '/  /';
+
+                  sumTuition += t;
+                  sumDisc += d;
+                  sumOther += o;
+                  sumAdm += a;
+                  sumExam += ex;
+                  sumSci += sc;
+                  sumPaid += paid;
+
+                  return { mName, hasRow: !!row, t, d, o, a, ex, sc, arr, fine, due, paid, bal, recDate };
+                });
+
+                return (
+                  <div
+                    key={stu.admission_no}
+                    className="print-sheet bg-white mx-auto p-5 border border-slate-300 shadow-sm text-black text-[10px] relative overflow-hidden"
+                    style={{
+                      maxWidth: '1050px',
+                      pageBreakAfter: sIdx < targets.length - 1 ? 'always' : 'auto',
+                    }}
+                  >
+                    {/* Header */}
+                    <div className="flex items-start justify-between gap-3 mb-2">
+                      <img src="/api/asset/mono.jpg" alt="" className="w-12 h-12 object-contain shrink-0" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                      <div className="flex-1 text-center leading-tight">
+                        <div className="text-base font-bold">{schoolInfo.school_name}</div>
+                        <div className="text-[11px] font-semibold">{schoolInfo.address}</div>
+                        <div className="text-[10px] font-bold">{bankAccountNo}</div>
+                        <div className="text-xs font-extrabold italic underline mt-0.5">Fee Card {session}</div>
+                      </div>
+                      <div className="w-12 shrink-0" />
+                    </div>
+
+                    {/* Student Info Strip */}
+                    <div className="grid grid-cols-12 border border-black text-[10px] font-bold bg-white mb-0">
+                      <div className="col-span-4 border-r border-black px-2 py-1">
+                        Students Name: <span className="font-extrabold">{stu.name}</span>
+                      </div>
+                      <div className="col-span-3 border-r border-black px-2 py-1">
+                        Father Name: <span className="font-extrabold">{stu.father_name}</span>
+                      </div>
+                      <div className="col-span-2 border-r border-black px-2 py-1">
+                        Admission No. <span className="font-mono font-extrabold">{stu.admission_no}</span>
+                      </div>
+                      <div className="col-span-1 border-r border-black px-2 py-1 text-center">
+                        Family No.<br /><span className="font-mono">{stu.family_no || stu.admission_no}</span>
+                      </div>
+                      <div className="col-span-2 px-2 py-1">
+                        Class: <span className="font-extrabold">{stu.class_name} {stu.section}</span>
+                      </div>
+                    </div>
+
+                    {/* 12-Month Table with subtle center watermark */}
+                    <div className="relative">
+                      <img
+                        src="/api/asset/mono.jpg"
+                        alt=""
+                        className="pointer-events-none select-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 object-contain opacity-10"
+                        onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                      />
+                      <table className="w-full border-collapse border border-black text-[9.5px] relative z-10">
+                        <thead>
+                          <tr className="bg-white font-bold">
+                            <th className="border border-black p-1 text-left">Months/<br />Installment</th>
+                            <th className="border border-black p-1 text-right">Tuition<br />Fee</th>
+                            <th className="border border-black p-1 text-right">Discount/<br />Subsidy</th>
+                            <th className="border border-black p-1 text-right">Other</th>
+                            <th className="border border-black p-1 text-right">Admission<br />Fee</th>
+                            <th className="border border-black p-1 text-right">Annual<br />Exam</th>
+                            <th className="border border-black p-1 text-right">Annual<br />Science</th>
+                            <th className="border border-black p-1 text-right">Arrears</th>
+                            <th className="border border-black p-1 text-right">Late Fee<br />Fine</th>
+                            <th className="border border-black p-1 text-right">Total Due</th>
+                            <th className="border border-black p-1 text-right">Paid before<br />due date</th>
+                            <th className="border border-black p-1 text-right">Paid after<br />due date</th>
+                            <th className="border border-black p-1 text-right">Total Paid</th>
+                            <th className="border border-black p-1 text-right">Balance</th>
+                            <th className="border border-black p-1 text-center">Received<br />Date</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {monthRows.map((mr) => (
+                            <tr key={mr.mName}>
+                              <td className="border border-black p-1 font-bold">{mr.mName}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.t || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.d || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.o || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.a || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.ex || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.sc || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.arr || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.fine || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono font-bold">{mr.due || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono">{mr.paid || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono"></td>
+                              <td className="border border-black p-1 text-right font-mono font-bold">{mr.paid || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono font-bold">{mr.bal || ''}</td>
+                              <td className="border border-black p-1 text-center font-mono text-[8.5px]">{mr.recDate}</td>
+                            </tr>
+                          ))}
+                          <tr className="font-extrabold bg-slate-100">
+                            <td className="border border-black p-1 text-center">Net Total</td>
+                            <td className="border border-black p-1 text-right font-mono">{sumTuition || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sumDisc || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sumOther || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sumAdm || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sumExam || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sumSci || ''}</td>
+                            <td className="border border-black p-1" colSpan={5}></td>
+                            <td className="border border-black p-1 text-right font-mono">{sumPaid || ''}</td>
+                            <td className="border border-black p-1" colSpan={2}></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Footer */}
+                    <div className="flex items-end justify-between mt-3 text-[9.5px]">
+                      <div>
+                        <span className="font-bold">Issue Date &amp; time:</span>{' '}
+                        <span className="font-mono">{nowStr}</span>
+                      </div>
+                      <OfficialSignature role="accountant" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         {/* Print daywise (frame_296: Fee Recovery of Month Session) */}
         {printKind.kind === 'daywise' && (() => {
@@ -511,9 +1073,10 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         {/* Income Report / Monthly Fee Detail (frames 354 & 438: DATE rows) */}
         {(printKind.kind === 'income_report' || printKind.kind === 'monthly_fee_detail') && (() => {
           const byDate = new Map<string, FeeTransaction[]>();
-          for (const t of transactions) {
-            if (!byDate.has(t.pay_date)) byDate.set(t.pay_date, []);
-            byDate.get(t.pay_date)!.push(t);
+          for (const t of dateFilteredTx) {
+            const dKey = toIsoDate(t.pay_date) || t.pay_date;
+            if (!byDate.has(dKey)) byDate.set(dKey, []);
+            byDate.get(dKey)!.push(t);
           }
           const billMap = new Map(rows.map((r) => [r.admission_no, r]));
           let nt = 0, nd = 0, na = 0, ne = 0, ns = 0, narr = 0, nf = 0, nr = 0, nb = 0;
@@ -527,8 +1090,8 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                   <div className="text-[11px] font-semibold">{schoolInfo.address}</div>
                   <div className="text-[11px] font-bold mt-0.5">
                     {printKind.kind === 'income_report'
-                      ? `Income Report of ${activeMonth} ${session}`
-                      : `Monthly Fee Detail of ${activeMonth}, ${session.slice(0, 4)}`}
+                      ? `Income Report (${dateFrom || 'Start'} to ${dateTo || 'End'}) — ${rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`} ${session}`
+                      : `Monthly Fee Detail (${rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`}) — ${dateFrom || 'Start'} to ${dateTo || 'End'}`}
                   </div>
                 </div>
                 <div className="text-[10px] font-bold shrink-0">Page 1</div>
@@ -628,8 +1191,9 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                 <div className="flex-1 text-center leading-tight">
                   <div className="text-base font-bold">{schoolInfo.school_name}</div>
                   <div className="text-[11px] font-semibold">{schoolInfo.address}</div>
+                  <div className="text-[10px]">Phone: {schoolInfo.phone || ''}</div>
                   <div className="text-[11px] font-bold mt-0.5">
-                    Class wise fee Summary of {printKind.allMonths ? `Session ${session}` : `${activeMonth} ${session}`}
+                    Class wise fee Summary of {printKind.allMonths ? `Session ${session}` : `${rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`} ${session}`}
                   </div>
                 </div>
                 <div className="text-[10px] font-bold shrink-0">Page 1</div>
@@ -637,10 +1201,11 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
 
               <table className="w-full border-collapse border border-black text-[9.5px]">
                 <thead>
-                  <tr className="bg-white font-bold">
+                  <tr className="bg-slate-200 font-bold">
                     <th className="border border-black p-1 text-left">Name of class</th>
                     <th className="border border-black p-1 text-right">Tuition<br />Fee</th>
                     <th className="border border-black p-1 text-right">Discount/<br />Subsidy</th>
+                    <th className="border border-black p-1 text-right"></th>
                     <th className="border border-black p-1 text-right">Admission<br />Fee</th>
                     <th className="border border-black p-1 text-right">Annual<br />Exam</th>
                     <th className="border border-black p-1 text-right">Annual<br />Science</th>
@@ -655,9 +1220,10 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                 <tbody>
                   {list.map(([cls, c]) => (
                     <tr key={cls}>
-                      <td className="border border-black p-1 font-bold">{cls}</td>
+                      <td className="border border-black p-1 font-bold bg-slate-200">{cls}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.t}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.d}</td>
+                      <td className="border border-black p-1 text-right font-mono"></td>
                       <td className="border border-black p-1 text-right font-mono">{c.a || ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.e || ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.s || ''}</td>
@@ -673,6 +1239,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                     <td className="border border-black p-1 text-center">Net Total</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.tuition}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.discount}</td>
+                    <td className="border border-black p-1 text-right font-mono">{netTotals.other || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.adm || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.exam || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.sci || ''}</td>
@@ -967,9 +1534,30 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         </div>
       </div>
 
-      {/* Bottom Action Bar Row 1: Date Range & Reports */}
+      {/* Bottom Action Bar Row 1: Date Range, Custom Month Range & Reports */}
       <div className="bg-[#e8eeaa] border border-[#a9b35e] rounded-lg p-2 flex flex-wrap items-center gap-1.5 text-xs font-bold shrink-0">
-        <span>Search from</span>
+        <span>Months</span>
+        <select
+          value={rangeFromMonth}
+          onChange={(e) => {
+            setRangeFromMonth(e.target.value);
+            setMonth(e.target.value);
+          }}
+          className="px-2 py-1 bg-white border border-slate-400 rounded font-semibold"
+          title="From Month (e.g. December)"
+        >
+          {[...MONTHS, ...(billSettings.custom_months || [])].map((m) => <option key={m} value={m}>{m}</option>)}
+        </select>
+        <span>to</span>
+        <select
+          value={rangeToMonth}
+          onChange={(e) => setRangeToMonth(e.target.value)}
+          className="px-2 py-1 bg-white border border-slate-400 rounded font-semibold"
+          title="To Month (e.g. February)"
+        >
+          {[...MONTHS, ...(billSettings.custom_months || [])].map((m) => <option key={m} value={m}>{m}</option>)}
+        </select>
+        <span className="ml-1">Search from</span>
         <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="px-2 py-1 bg-white border border-slate-400 rounded font-mono" />
         <span>To</span>
         <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="px-2 py-1 bg-white border border-slate-400 rounded font-mono" />
@@ -978,6 +1566,9 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         </button>
         <button onClick={() => { setPaperSize('A4 landscape'); setPrintKind({ kind: 'register_full' }); }} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1">
           <Printer className="w-3.5 h-3.5" /> Print Fee Register
+        </button>
+        <button onClick={openFeeCard11x8} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1">
+          <Printer className="w-3.5 h-3.5 text-indigo-700" /> Print Fee Card (11x8 inches)
         </button>
         <button onClick={() => { setPaperSize('A4 landscape'); setPrintKind({ kind: 'head_wise' }); }} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1">
           <Printer className="w-3.5 h-3.5" /> Print Head Wise

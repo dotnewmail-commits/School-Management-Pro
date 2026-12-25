@@ -74,18 +74,100 @@ function extractValues(s, cols) {
   });
 }
 
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+function resolveAdmissionMonthName(admDateStr) {
+  const m = String(admDateStr || '').trim().match(/^(\d{4})-(\d{1,2})/);
+  if (m) {
+    const idx = Math.max(0, Math.min(11, Number(m[2]) - 1));
+    return MONTH_NAMES[idx];
+  }
+  return MONTH_NAMES[new Date().getMonth()];
+}
+
+function syncInitialStudentFeeBill(db, s, isCreate) {
+  try {
+    const admNo = Number(s.admission_no);
+    if (!admNo) return;
+    const sess = String(s.session || '2026-2027').trim() || '2026-2027';
+    const monthName = resolveAdmissionMonthName(s.adm_date);
+    const tuition = Number(s.monthly_fee) || 0;
+    const disc = s.discount_subsidy ? -Math.abs(Number(s.discount_subsidy)) : 0;
+    const admFee = Number(s.admission_fee) || 0;
+    const examCharges = Number(s.annual_charges) || 0;
+    const scienceCharges = Number(s.lab_charges) || 0;
+    const lateFine = Number(s.late_fee_fine) || 0;
+    const totalAmt = Math.max(0, tuition + disc + admFee + examCharges + scienceCharges);
+    const payableAfter = Math.max(0, totalAmt + lateFine);
+
+    const existing = db.queryOne(
+      'SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
+      [admNo, monthName, sess]
+    );
+
+    if (!existing && isCreate) {
+      const now = new Date();
+      const todayIso = now.toISOString().slice(0, 10);
+      const dueDt = new Date(now.getTime() + 10 * 86400000);
+      const dueIso = dueDt.toISOString().slice(0, 10);
+      const maxIdRow = db.queryOne('SELECT COALESCE(MAX(id), 0) as m FROM fee_bills');
+      const billNo = String(8801 + (maxIdRow ? Number(maxIdRow.m) : 0));
+      db.runSql(
+        `INSERT INTO fee_bills (
+          admission_no, student_name, father_name, class_name, section, month_name, session,
+          tuition_fee, other_charges, arrears, discount, total_amount, paid_amount, balance,
+          issue_date, due_date, status,
+          admission_fee, annual_exam_charges, annual_science_charges, late_fee_fine,
+          payable_after_due, bill_no, family_no, fee_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, 'Unpaid', ?, ?, ?, ?, ?, ?, ?, 'Full')`,
+        [
+          admNo, s.name || '', s.father_name || '', s.class_name || '', s.section || 'A',
+          monthName, sess, tuition, disc, totalAmt, totalAmt, todayIso, dueIso,
+          admFee, examCharges, scienceCharges, lateFine, payableAfter, billNo,
+          s.family_no || String(admNo),
+        ]
+      );
+    } else if (existing && Number(existing.paid_amount || 0) === 0 && Number(existing.arrears || 0) === 0) {
+      const nextTotal = Math.max(0, tuition + disc + Number(existing.other_charges || 0) + admFee + examCharges + scienceCharges);
+      const nextAfter = Math.max(0, nextTotal + lateFine);
+      db.runSql(
+        `UPDATE fee_bills SET
+          student_name = ?, father_name = ?, class_name = ?, section = ?,
+          tuition_fee = ?, discount = ?, admission_fee = ?, annual_exam_charges = ?,
+          annual_science_charges = ?, late_fee_fine = ?, total_amount = ?,
+          payable_after_due = ?, balance = ?, family_no = ?
+         WHERE id = ?`,
+        [
+          s.name || '', s.father_name || '', s.class_name || '', s.section || 'A',
+          tuition, disc, admFee, examCharges, scienceCharges, lateFine,
+          nextTotal, nextAfter, nextTotal, s.family_no || String(admNo), existing.id,
+        ]
+      );
+    }
+  } catch {
+    // Non-fatal if fee_bills table isn't initialized yet
+  }
+}
+
 function createStudent(db, s) {
   db.runSql("INSERT OR IGNORE INTO classes (class_name, section) VALUES (?, ?)", [s.class_name || 'Unassigned', s.section || 'A']);
   const placeholders = BIO_COLS.map(() => '?').join(', ');
   const vals = extractValues({ ...s, sr_no: s.sr_no || s.admission_no }, BIO_COLS);
-  return db.runSql(`INSERT INTO students (${BIO_COLS.join(', ')}) VALUES (${placeholders})`, vals);
+  const res = db.runSql(`INSERT INTO students (${BIO_COLS.join(', ')}) VALUES (${placeholders})`, vals);
+  syncInitialStudentFeeBill(db, s, true);
+  return res;
 }
 
 function updateStudent(db, s) {
   const updateCols = BIO_COLS.filter((c) => c !== 'admission_no' && c !== 'sr_no');
   const setClause = updateCols.map((c) => `${c} = ?`).join(', ');
   const vals = [...extractValues(s, updateCols), Number(s.id)];
-  return db.runSql(`UPDATE students SET ${setClause} WHERE id = ?`, vals);
+  const res = db.runSql(`UPDATE students SET ${setClause} WHERE id = ?`, vals);
+  syncInitialStudentFeeBill(db, s, false);
+  return res;
 }
 
 function saveStudentPhoto(db, baseDir, { admission_no, dataUrl }) {

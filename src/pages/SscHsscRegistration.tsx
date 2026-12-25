@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Check, Printer, Save, Search } from 'lucide-react';
 import { Student } from '../types';
 import { PageSetupBar } from '../components/PageSetupBar';
@@ -19,6 +19,12 @@ export const SscHsscRegistration: React.FC<Props> = ({ initialProforma = false, 
   const [curField, setCurField] = useState('Admission No.');
   const [curVal, setCurVal] = useState('');
   const [curSession, setCurSession] = useState('2026-2027');
+  useEffect(() => {
+    if (branding?.session) {
+      setCurSession(branding.session);
+      setReg((prev) => ({ ...prev, session: branding.session }));
+    }
+  }, [branding?.session]);
 
   // Previous Student Search (Right side of SEARCH RECORD)
   const [prevField, setPrevField] = useState('Admission No.');

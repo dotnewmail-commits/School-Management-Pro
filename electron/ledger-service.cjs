@@ -361,6 +361,80 @@ function supersedePdfsForScope(db, { admission_no, month_name, session, reason =
   return rows.length;
 }
 
+function cascadeArrearsForward(db, admissionNo, fromMonth, session, startBalance, actor_id = 'Admin') {
+  const idx = DEFAULT_MONTHS.indexOf(fromMonth);
+  if (idx < 0 || idx >= DEFAULT_MONTHS.length - 1) return;
+  const admNo = Number(admissionNo);
+  const sess = session || '2026-2027';
+  const ts = nowIso();
+  let prevMonth = fromMonth;
+  let carried = clampNonNegInt(startBalance);
+
+  for (let i = idx + 1; i < DEFAULT_MONTHS.length; i++) {
+    const nextMonth = DEFAULT_MONTHS[i];
+    const nextBill = db.queryOne(
+      'SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
+      [admNo, nextMonth, sess]
+    );
+    if (!nextBill) continue;
+
+    const tuition = toInt(nextBill.tuition_fee);
+    const discount = toInt(nextBill.discount);
+    const other = toInt(nextBill.other_charges);
+    const admFee = toInt(nextBill.admission_fee);
+    const examCharges = toInt(nextBill.annual_exam_charges);
+    const scienceCharges = toInt(nextBill.annual_science_charges);
+    const lateFine = toInt(nextBill.late_fee_fine);
+    const paid = clampNonNegInt(nextBill.paid_amount);
+    const transferred = clampNonNegInt(nextBill.arrears_transferred);
+
+    const payableBefore = Math.max(0, tuition + discount + other + admFee + examCharges + scienceCharges + carried);
+    const payableAfter = Math.max(0, payableBefore + lateFine);
+    const nextBal = Math.max(0, payableBefore - paid - transferred);
+    const nextStatus = nextBal === 0 && payableBefore > 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Unpaid');
+    const nextFeeStatus = nextStatus === 'Paid' ? 'Paid' : (paid > 0 ? 'Partial' : (nextBill.fee_status || 'Full'));
+    const nextState = nextBal === 0 && payableBefore > 0 ? 'PAID_IN_FULL' : (paid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+
+    db.getDb().run(
+      'UPDATE fee_bills SET arrears=?, total_amount=?, balance=?, payable_after_due=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
+      [carried, payableBefore, nextBal, payableAfter, nextStatus, nextFeeStatus, nextState, nextBill.id]
+    );
+
+    if (carried > 0) {
+      const prevBill = db.queryOne(
+        'SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
+        [admNo, prevMonth, sess]
+      );
+      if (prevBill) {
+        recordCarryForwardLink(db, {
+          admission_no: admNo,
+          session: sess,
+          from_bill: prevBill,
+          to_bill_id: nextBill.id,
+          to_month: nextMonth,
+          amount: carried,
+          actor_id,
+        });
+      }
+    } else {
+      db.getDb().run(
+        "UPDATE carry_forward_transfers SET amount = 0, status = 'SETTLED', updated_at = ? WHERE admission_no = ? AND session = ? AND from_month = ? AND to_month = ?",
+        [ts, admNo, sess, prevMonth, nextMonth]
+      );
+    }
+
+    supersedePdfsForScope(db, {
+      admission_no: admNo,
+      month_name: nextMonth,
+      session: sess,
+      reason: 'Cascaded balance recalculation',
+    });
+
+    prevMonth = nextMonth;
+    carried = nextBal;
+  }
+}
+
 function reverseReceiptTransaction(db, id, reason = 'Manual receipt reversal', actor_id = 'Admin') {
   ensureLedgerTables(db);
   return db.runBatch(() => {
@@ -447,6 +521,7 @@ function reverseReceiptTransaction(db, id, reason = 'Manual receipt reversal', a
         'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
         [newPaid, newBal, st, st === 'Paid' ? 'Paid' : 'Full', state, bill.id]
       );
+      cascadeArrearsForward(db, admNo, bill.month_name, sess, newBal, actor_id);
       supersedePdfsForScope(db, { admission_no: admNo, month_name: bill.month_name, session: sess, reason });
     }
 
@@ -565,6 +640,7 @@ function editReceiptTransaction(db, { id, amount, payment_method, pay_date, note
         });
       }
       supersedePdfsForScope(db, { admission_no: admNo, month_name: bill.month_name, session: sess, reason });
+      cascadeArrearsForward(db, admNo, bill.month_name, sess, newBal, actor_id);
     } else {
       db.getDb().run(
         'UPDATE fee_transactions SET balance = ?, paid_status = ? WHERE id = ?',

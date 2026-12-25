@@ -27,6 +27,7 @@ import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView'
 import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
 import { FamilyFeeReportPrintView } from '../components/FamilyFeeReportPrintView';
 import { useEscapeHandler } from '../utils/shortcuts';
+import { useSchoolBranding } from '../components/OfficialSignature';
 
 interface Props {
   onBack: () => void;
@@ -174,8 +175,12 @@ const DEFAULT_RIGHT_BANK = 'For the convenience of students, bank representative
 const DEFAULT_RIGHT_CAMPUS = 'After payment, students must submit the original bank receipt or proof of online payment to the Accounts Office or share on WhatsApp number for verification.';
 
 export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [month, setMonth] = useState('December');
   const [session, setSession] = useState('2026-2027');
+  useEffect(() => {
+    if (branding?.session) setSession(branding.session);
+  }, [branding?.session]);
   const [schoolInfo, setSchoolInfo] = useState({
     school_name: 'Native School For Girls High School',
     address: '34-I A-2 Township Lahore.',
@@ -1775,28 +1780,31 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   </label>
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
                     <div>
-                      <label className="font-semibold text-indigo-800 block mb-0.5">Generate on Day (1–28)</label>
+                      <label className="font-semibold text-indigo-800 block mb-0.5">Issue / Generate Day (1–31)</label>
                       <input
                         type="number"
                         min={1}
-                        max={28}
+                        max={31}
                         value={billSettings.auto_generate_day || 1}
-                        onChange={(e) => updateSettings({ auto_generate_day: Math.min(28, Math.max(1, Number(e.target.value) || 1)) })}
+                        onChange={(e) => updateSettings({ auto_generate_day: Math.min(31, Math.max(1, Number(e.target.value) || 1)) })}
                         className="w-full px-2.5 py-1.5 border border-indigo-200 rounded-lg bg-white"
                       />
                     </div>
                     <div>
-                      <label className="font-semibold text-indigo-800 block mb-0.5">Default Due Day (1–28)</label>
+                      <label className="font-semibold text-indigo-800 block mb-0.5">Default Due Day (1–31)</label>
                       <input
                         type="number"
                         min={1}
-                        max={28}
+                        max={31}
                         value={billSettings.auto_due_day || 10}
-                        onChange={(e) => updateSettings({ auto_due_day: Math.min(28, Math.max(1, Number(e.target.value) || 10)) })}
+                        onChange={(e) => updateSettings({ auto_due_day: Math.min(31, Math.max(1, Number(e.target.value) || 10)) })}
                         className="w-full px-2.5 py-1.5 border border-indigo-200 rounded-lg bg-white"
                       />
                     </div>
                   </div>
+                  <p className="text-[10px] text-indigo-700 leading-snug">
+                    Tip: If Issue Day &gt; Due Day (e.g. Issue <strong>30</strong>, Due <strong>10</strong>), it auto-generates next month&apos;s vouchers on the 30th with Due Date on the 10th. You can still generate manually anytime before that date.
+                  </p>
                 </div>
 
                 <div className="flex gap-2 pt-1">

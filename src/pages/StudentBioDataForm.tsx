@@ -4,6 +4,7 @@ import { ClassSection } from '../types';
 import { buildStudentDocTitle, printWithTitle } from '../utils/printTitle';
 import { clearDraft, loadDraft, saveDraft, useEscapeHandler } from '../utils/shortcuts';
 import { SiblingCandidate, SiblingLinkerModal } from '../components/SiblingLinkerModal';
+import { useSchoolBranding } from '../components/OfficialSignature';
 
 const ADD_STUDENT_DRAFT_KEY = 'smp_draft_add_student';
 
@@ -38,6 +39,8 @@ function normalizeClassKey(name: string): string {
 }
 
 export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, onBack }) => {
+  const branding = useSchoolBranding();
+  const activeSession = branding?.session || '2026-2027';
   const [meta, setMeta] = useState({ totalStudents: 0, lastAdmNo: 0 });
   const [classes, setClasses] = useState<ClassSection[]>([]);
   const [defineFeeRows, setDefineFeeRows] = useState<any[]>([]);
@@ -215,6 +218,12 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
     });
   }, [mode, form, prevInsts, siblings, photoBase64, photoPreview]);
 
+  useEffect(() => {
+    if (mode === 'add' && branding?.session) {
+      setForm((prev: any) => ({ ...prev, session: branding.session }));
+    }
+  }, [mode, branding?.session]);
+
   const discardAddDraft = async () => {
     clearDraft(ADD_STUDENT_DRAFT_KEY);
     setDraftRestoredAt(null);
@@ -226,6 +235,7 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
     setForm((prev: any) => ({
       ...prev,
       admission_no: nextAdm,
+      session: activeSession,
       name: '', dob: '', age: '', place_of_birth: '', b_form_nic: '',
       whatsapp_no: '', mobile: '', address: '', father_name: '', father_nic: '',
       mother_name: '', guardian_name: '',
@@ -531,6 +541,12 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
                 type="text"
                 value={searchValue}
                 onChange={(e) => setSearchValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSearch(e as any);
+                  }
+                }}
                 placeholder={`Enter ${searchField}...`}
                 className="px-3 py-2 text-xs border border-slate-300 rounded-xl w-56"
               />
@@ -670,7 +686,7 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
           <div><label className="block font-semibold text-slate-600 mb-1">Level</label><select value={form.level} onChange={(e) => setForm({ ...form, level: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white">{optList('level_name', ['Montessori', 'Primary', 'Elementary', 'Secondary']).map((v) => <option key={v} value={v}>{v}</option>)}</select></div>
 
           <div><label className="block font-semibold text-slate-600 mb-1">Reg. No.</label><input type="text" value={form.reg_no} onChange={(e) => setForm({ ...form, reg_no: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg" /></div>
-          <div><label className="block font-semibold text-slate-600 mb-1">Session <span className="text-red-600">*</span></label><select value={form.session} onChange={(e) => setForm({ ...form, session: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white">{optList('session_name', ['2026-2027']).map((v) => <option key={v} value={v}>{v}</option>)}</select></div>
+          <div><label className="block font-semibold text-slate-600 mb-1">Session <span className="text-red-600">*</span></label><select value={form.session} onChange={(e) => setForm({ ...form, session: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white">{Array.from(new Set([activeSession, ...optList('session_name', ['2025-2026', '2026-2027', '2027-2028', '2028-2029'])])).map((v) => <option key={v} value={v}>{v}</option>)}</select></div>
           <div>
             <label className="block font-semibold text-slate-600 mb-1">Family No.</label>
             <div className="flex gap-1.5">

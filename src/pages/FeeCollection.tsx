@@ -127,9 +127,10 @@ interface Props {
 }
 
 export const FeeCollection: React.FC<Props> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [activeTab, setActiveTab] = useState<'due' | 'received'>('due');
   const [month, setMonth] = useState('December');
-  const [session] = useState('2026-2027');
+  const session = branding?.session || '2026-2027';
   const [schoolInfo, setSchoolInfo] = useState({
     school_name: 'Native School For Girls High School',
     address: '34-I A-2 Township Lahore.',
@@ -150,7 +151,6 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   const [toast, setToast] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
 
   // Tab 1 (Fee Due) filters & form
-  const branding = useSchoolBranding();
   const [familyFilter, setFamilyFilter] = useState('');
   const [dueSearch, setDueSearch] = useState('');
   const [showPaid, setShowPaid] = useState(false);

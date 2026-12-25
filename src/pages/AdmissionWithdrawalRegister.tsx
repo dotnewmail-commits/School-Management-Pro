@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Calendar, Download, Printer, Search, User, X } from 'lucide-react';
 import { Student } from '../types';
+import { useSchoolBranding } from '../components/OfficialSignature';
 
 interface RegisterProps {
   mode: 'admission' | 'withdrawal';
@@ -19,10 +20,14 @@ function splitDob(dob: string) {
 }
 
 export const AdmissionWithdrawalRegister: React.FC<RegisterProps> = ({ mode, onBack }) => {
+  const branding = useSchoolBranding();
   const [students, setStudents] = useState<Student[]>([]);
   const [selectField, setSelectField] = useState("Student's Name");
   const [searchVal, setSearchVal] = useState('');
   const [sessionFilter, setSessionFilter] = useState('2026-2027');
+  useEffect(() => {
+    if (branding?.session) setSessionFilter(branding.session);
+  }, [branding?.session]);
   const [selected, setSelected] = useState<Student | null>(null);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');

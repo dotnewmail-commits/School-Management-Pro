@@ -123,6 +123,7 @@ export default function App() {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showLookupBot, setShowLookupBot] = useState(false);
+  const [lookupBotQuery, setLookupBotQuery] = useState<string | undefined>(undefined);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [activeGuide, setActiveGuide] = useState<{ topic: GuideTopic; stepIndex: number } | null>(null);
   const [isUnlocked, setIsUnlocked] = useState(() => {
@@ -876,9 +877,13 @@ export default function App() {
       />
       <StudentLookupBot
         open={showLookupBot}
-        onClose={() => setShowLookupBot(false)}
+        onClose={() => {
+          setShowLookupBot(false);
+          setLookupBotQuery(undefined);
+        }}
         session={branding?.session || '2026-2027'}
         currency={branding?.currency || 'Rs.'}
+        initialQuery={lookupBotQuery}
       />
       <SoftwareGuideModal
         open={showGuideModal}

@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Printer, X } from 'lucide-react';
 import { ClassSection, Student } from '../types';
+import { useSchoolBranding } from '../components/OfficialSignature';
 
 interface StrengthStatementProps {
   onBack: () => void;
 }
 
 export const StrengthStatement: React.FC<StrengthStatementProps> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [students, setStudents] = useState<Student[]>([]);
   const [classes, setClasses] = useState<ClassSection[]>([]);
 
@@ -17,6 +19,9 @@ export const StrengthStatement: React.FC<StrengthStatementProps> = ({ onBack }) 
   const [statusFilter, setStatusFilter] = useState('Active');
   const [mediumFilter, setMediumFilter] = useState('All');
   const [sessionFilter, setSessionFilter] = useState('2026-2027');
+  useEffect(() => {
+    if (branding?.session) setSessionFilter(branding.session);
+  }, [branding?.session]);
   const [admFrom, setAdmFrom] = useState('');
   const [admTo, setAdmTo] = useState('');
 

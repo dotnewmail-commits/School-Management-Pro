@@ -21,6 +21,7 @@ interface StudentLookupBotProps {
   onClose: () => void;
   session: string;
   currency?: string;
+  initialQuery?: string;
 }
 
 const SESSION_MONTHS = [
@@ -60,6 +61,7 @@ export const StudentLookupBot: React.FC<StudentLookupBotProps> = ({
   onClose,
   session,
   currency = 'Rs.',
+  initialQuery,
 }) => {
   const [query, setQuery] = useState('');
   const [students, setStudents] = useState<Student[]>([]);
@@ -74,13 +76,33 @@ export const StudentLookupBot: React.FC<StudentLookupBotProps> = ({
   useEffect(() => {
     if (!open) return;
     setErrorMsg('');
+    if (initialQuery && initialQuery.trim()) {
+      setQuery(initialQuery.trim());
+    }
     setTimeout(() => inputRef.current?.focus(), 30);
     let cancelled = false;
     setLoadingStudents(true);
     window.api
       .listStudents({})
       .then((rows) => {
-        if (!cancelled) setStudents(Array.isArray(rows) ? rows : []);
+        if (!cancelled) {
+          const list = Array.isArray(rows) ? rows : [];
+          setStudents(list);
+          if (initialQuery && initialQuery.trim()) {
+            const q = initialQuery.trim().toLowerCase();
+            const qNic = normalizeNic(initialQuery);
+            const match = list.find(
+              (s: Student) =>
+                String(s.admission_no) === initialQuery.trim() ||
+                String(s.family_no || '').trim().toLowerCase() === q ||
+                (qNic.length >= 7 && (normalizeNic(s.father_nic) === qNic || normalizeNic(s.b_form_nic) === qNic)) ||
+                String(s.name || '').toLowerCase().includes(q)
+            );
+            if (match) {
+              loadStudentOrFamily({ admission_no: Number(match.admission_no) });
+            }
+          }
+        }
       })
       .catch(() => {
         if (!cancelled) setStudents([]);
@@ -91,7 +113,7 @@ export const StudentLookupBot: React.FC<StudentLookupBotProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, initialQuery]);
 
   const matches = useMemo(() => {
     const raw = query.trim();
