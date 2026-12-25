@@ -11,7 +11,9 @@ import {
   UserCheck,
   UserPlus,
   RefreshCw,
+  Printer,
 } from 'lucide-react';
+import { PageSetupBar } from '../components/PageSetupBar';
 
 interface DashboardProps {
   onNavigate: (tab: string) => void;
@@ -22,6 +24,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>('');
+  const [showDuesPdf, setShowDuesPdf] = useState(false);
 
   const loadStats = async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -67,6 +70,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
 
   return (
     <div className="space-y-3.5 max-w-[1600px] mx-auto">
+      <div className={showDuesPdf ? 'space-y-3.5 print:hidden' : 'space-y-3.5'}>
       {/* Top Banner */}
       <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 rounded-2xl px-5 py-3.5 text-white shadow-lg flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -142,18 +146,28 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           <p className="text-xs text-emerald-600 mt-0.5">Session ledger total</p>
         </div>
 
-        <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setShowDuesPdf(true)}
+          title="Click to view & print Pending Fee Dues PDF"
+          className="text-left bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm hover:border-amber-400 hover:shadow-md transition cursor-pointer group"
+        >
           <div className="flex items-center justify-between">
             <span className="text-slate-500 text-xs sm:text-sm font-medium">Pending Fee Dues</span>
-            <div className="p-2 bg-amber-50 text-amber-600 rounded-xl">
+            <div className="p-2 bg-amber-50 text-amber-600 rounded-xl group-hover:bg-amber-100 transition">
               <AlertCircle className="w-4 h-4" />
             </div>
           </div>
           <div className="text-xl sm:text-2xl font-bold text-slate-900 mt-1.5">
             {currency} {Number(stats.pendingDues).toLocaleString()}
           </div>
-          <p className="text-xs text-amber-600 mt-0.5">Across unpaid/partial challans</p>
-        </div>
+          <p className="text-xs text-amber-600 mt-0.5 flex items-center justify-between">
+            <span>Across unpaid/partial challans</span>
+            <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+              <Printer className="w-3 h-3" /> PDF
+            </span>
+          </p>
+        </button>
 
         <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between">
@@ -346,6 +360,96 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           </div>
         </div>
       </div>
+      </div>
+
+      {showDuesPdf && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 print:static print:bg-white print:p-0">
+          <div className="bg-slate-100 w-full max-w-4xl max-h-[92vh] rounded-2xl shadow-2xl overflow-y-auto p-3 space-y-3 print:max-w-none print:max-h-none print:shadow-none print:rounded-none print:bg-white print:p-0">
+            <PageSetupBar
+              title={`Pending Fee Dues (${(stats.pendingDueRows || []).length} Challans)`}
+              documentTitle={`Pending Fee Dues - ${stats.settings?.session || '2026-2027'}`}
+              defaultSize="A4 portrait"
+              onClose={() => setShowDuesPdf(false)}
+            />
+            <div className="print-sheet bg-white p-5 border border-slate-300 shadow-sm text-black text-xs print:border-none print:shadow-none">
+              <div className="text-center border-b-2 border-slate-800 pb-2 mb-3">
+                <h2 className="text-lg font-bold uppercase">{stats.settings?.school_name || 'School Management Pro'}</h2>
+                <p className="text-[11px] text-slate-600">{stats.settings?.school_address || ''}</p>
+                <p className="text-sm font-bold mt-1">Pending Fee Dues Report ({stats.settings?.session || '2026-2027'})</p>
+              </div>
+              {(stats.pendingDueRows || []).length === 0 ? (
+                <div className="border border-slate-400 px-3 py-4 text-center text-slate-500">
+                  No pending fee dues.
+                </div>
+              ) : (() => {
+                const groups = new Map<string, any[]>();
+                for (const r of stats.pendingDueRows || []) {
+                  const key = `${r.class_name || 'Unassigned'}${r.section ? ` ${r.section}` : ''}`.trim();
+                  if (!groups.has(key)) groups.set(key, []);
+                  groups.get(key)!.push(r);
+                }
+                return (
+                  <div className="space-y-3">
+                    {Array.from(groups.entries()).map(([clsLabel, clsRows]) => {
+                      const clsDue = clsRows.reduce((s, r) => s + Number(r.total_amount || 0), 0);
+                      const clsPaid = clsRows.reduce((s, r) => s + Number(r.paid_amount || 0), 0);
+                      const clsBal = clsRows.reduce((s, r) => s + Number(r.balance || 0), 0);
+                      return (
+                        <div key={clsLabel} className="break-inside-avoid">
+                          <div className="bg-slate-800 text-white px-2.5 py-1 text-[11px] font-bold flex items-center justify-between">
+                            <span>Class: {clsLabel}</span>
+                            <span>{clsRows.length} Student(s)</span>
+                          </div>
+                          <table className="w-full border-collapse border border-slate-400 text-[11px]">
+                            <thead>
+                              <tr className="bg-slate-100">
+                                <th className="border border-slate-400 px-2 py-1 text-left w-8">Sr.</th>
+                                <th className="border border-slate-400 px-2 py-1 text-left w-14">Adm #</th>
+                                <th className="border border-slate-400 px-2 py-1 text-left">Student Name</th>
+                                <th className="border border-slate-400 px-2 py-1 text-left">Father Name</th>
+                                <th className="border border-slate-400 px-2 py-1 text-left w-20">Month</th>
+                                <th className="border border-slate-400 px-2 py-1 text-right w-20">Total Due</th>
+                                <th className="border border-slate-400 px-2 py-1 text-right w-20">Paid</th>
+                                <th className="border border-slate-400 px-2 py-1 text-right w-20">Balance</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {clsRows.map((r: any, idx: number) => (
+                                <tr key={`${r.admission_no}-${r.month_name}-${idx}`}>
+                                  <td className="border border-slate-400 px-2 py-1">{idx + 1}</td>
+                                  <td className="border border-slate-400 px-2 py-1 font-mono">{r.admission_no}</td>
+                                  <td className="border border-slate-400 px-2 py-1 font-semibold">{r.student_name}</td>
+                                  <td className="border border-slate-400 px-2 py-1">{r.father_name}</td>
+                                  <td className="border border-slate-400 px-2 py-1">{r.month_name}</td>
+                                  <td className="border border-slate-400 px-2 py-1 text-right font-mono">{Number(r.total_amount || 0).toLocaleString()}</td>
+                                  <td className="border border-slate-400 px-2 py-1 text-right font-mono">{Number(r.paid_amount || 0).toLocaleString()}</td>
+                                  <td className="border border-slate-400 px-2 py-1 text-right font-mono font-bold">{Number(r.balance || 0).toLocaleString()}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            <tfoot>
+                              <tr className="bg-slate-100 font-bold">
+                                <td colSpan={5} className="border border-slate-400 px-2 py-1 text-right">Class Total ({clsLabel}):</td>
+                                <td className="border border-slate-400 px-2 py-1 text-right font-mono">{clsDue.toLocaleString()}</td>
+                                <td className="border border-slate-400 px-2 py-1 text-right font-mono">{clsPaid.toLocaleString()}</td>
+                                <td className="border border-slate-400 px-2 py-1 text-right font-mono">{clsBal.toLocaleString()}</td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      );
+                    })}
+                    <div className="border-2 border-slate-800 bg-slate-100 px-3 py-2 flex items-center justify-between font-bold text-xs">
+                      <span>Grand Total Pending Fee Dues ({(stats.pendingDueRows || []).length} Challans)</span>
+                      <span className="font-mono text-sm">{currency} {Number(stats.pendingDues || 0).toLocaleString()}</span>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1487,9 +1487,25 @@ function getDashboardStats(db) {
   const totalStaff = db.queryOne("SELECT COUNT(*) as c FROM staff WHERE status = 'Active'")?.c || 0;
   const totalClasses = db.queryOne("SELECT COUNT(DISTINCT class_name) as c FROM classes")?.c || 0;
   const totalCollected = ledger.toInt(db.queryOne("SELECT COALESCE(SUM(amount), 0) as s FROM fee_transactions")?.s || 0);
-  // Exclude CARRIED_FORWARD_OUT bills so carried-over arrears are never double-counted in pendingDues
+  // Exclude CARRIED_FORWARD_OUT, SETTLED_LATER, and Paid bills so carried-over/settled arrears are never double-counted in pendingDues
   const pendingDues = ledger.toInt(
-    db.queryOne("SELECT COALESCE(SUM(balance), 0) as s FROM fee_bills WHERE balance > 0 AND COALESCE(settlement_state, '') != 'CARRIED_FORWARD_OUT'")?.s || 0
+    db.queryOne(
+      "SELECT COALESCE(SUM(balance), 0) as s FROM fee_bills WHERE balance > 0 AND COALESCE(settlement_state, '') NOT IN ('CARRIED_FORWARD_OUT', 'SETTLED_LATER') AND COALESCE(status, '') != 'Paid'"
+    )?.s || 0
+  );
+  const pendingDueRows = db.queryAll(
+    `SELECT fb.admission_no,
+            COALESCE(NULLIF(TRIM(s.name), ''), fb.student_name) as student_name,
+            COALESCE(NULLIF(TRIM(s.father_name), ''), fb.father_name) as father_name,
+            COALESCE(NULLIF(TRIM(s.class_name), ''), fb.class_name) as class_name,
+            COALESCE(NULLIF(TRIM(s.section), ''), fb.section) as section,
+            fb.month_name, fb.session, fb.total_amount, fb.paid_amount, fb.balance, fb.status
+     FROM fee_bills fb
+     LEFT JOIN students s ON s.admission_no = fb.admission_no
+     WHERE fb.balance > 0
+       AND COALESCE(fb.settlement_state, '') NOT IN ('CARRIED_FORWARD_OUT', 'SETTLED_LATER')
+       AND COALESCE(fb.status, '') != 'Paid'
+     ORDER BY class_name, section, fb.admission_no`
   );
   const totalExpenses = ledger.toInt(db.queryOne("SELECT COALESCE(SUM(amount), 0) as s FROM expenses")?.s || 0);
 
@@ -1502,7 +1518,13 @@ function getDashboardStats(db) {
     "SELECT class_name, COUNT(*) as count FROM students WHERE status = 'Active' GROUP BY class_name ORDER BY count DESC LIMIT 12"
   );
   const recentTransactions = db.queryAll(
-    "SELECT id, invoice_id, admission_no, student_name, class_name, amount, payment_method, pay_date FROM fee_transactions ORDER BY id DESC LIMIT 8"
+    `SELECT ft.id, ft.invoice_id, ft.admission_no,
+            COALESCE(NULLIF(TRIM(s.name), ''), ft.student_name) as student_name,
+            COALESCE(NULLIF(TRIM(s.class_name), ''), ft.class_name) as class_name,
+            ft.amount, ft.payment_method, ft.pay_date
+     FROM fee_transactions ft
+     LEFT JOIN students s ON s.admission_no = ft.admission_no
+     ORDER BY ft.id DESC LIMIT 8`
   );
   const settings = db.queryOne("SELECT * FROM school_settings WHERE id = 1");
 
@@ -1515,6 +1537,7 @@ function getDashboardStats(db) {
     totalClasses,
     totalCollected,
     pendingDues,
+    pendingDueRows,
     totalExpenses,
     todayFee,
     monthFee,

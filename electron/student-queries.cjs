@@ -166,6 +166,41 @@ function updateStudent(db, s) {
   const setClause = updateCols.map((c) => `${c} = ?`).join(', ');
   const vals = [...extractValues(s, updateCols), Number(s.id)];
   const res = db.runSql(`UPDATE students SET ${setClause} WHERE id = ?`, vals);
+  try {
+    const admNo = Number(s.admission_no);
+    const sess = String(s.session || '2026-2027').trim() || '2026-2027';
+    if (admNo > 0) {
+      db.runSql(
+        `UPDATE fee_bills
+         SET student_name = ?, father_name = ?, class_name = ?, section = ?, family_no = ?
+         WHERE admission_no = ? AND session = ?`,
+        [
+          String(s.name || '').trim(),
+          String(s.father_name || '').trim(),
+          String(s.class_name || '').trim(),
+          String(s.section || 'A').trim() || 'A',
+          String(s.family_no || admNo).trim(),
+          admNo,
+          sess,
+        ]
+      );
+      db.runSql(
+        `UPDATE fee_transactions
+         SET student_name = ?, father_name = ?, class_name = ?, section = ?
+         WHERE admission_no = ? AND session = ?`,
+        [
+          String(s.name || '').trim(),
+          String(s.father_name || '').trim(),
+          String(s.class_name || '').trim(),
+          String(s.section || 'A').trim() || 'A',
+          admNo,
+          sess,
+        ]
+      );
+    }
+  } catch {
+    // Non-fatal if fee tables aren't initialized yet
+  }
   syncInitialStudentFeeBill(db, s, false);
   return res;
 }

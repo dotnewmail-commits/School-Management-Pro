@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FeeBillDetailedRow, FeeBillSettings, VoucherTemplateId } from '../types';
 import { getVoucherTemplate, VOUCHER_TEMPLATES } from '../utils/voucherTemplates';
 import { AdmissionBarcode } from './AdmissionBarcode';
@@ -114,6 +114,49 @@ export const FeeBillPrintView: React.FC<Props> = ({
   const [voucherPageMode, setVoucherPageMode] = useState<'separate' | 'same_page'>('separate');
   const [activeTemplate, setActiveTemplate] = useState<VoucherTemplateId>((settings.voucher_template as VoucherTemplateId) || 'classic');
   const [issuedMeta, setIssuedMeta] = useState<{ version?: number; is_reprint?: boolean; is_revised?: boolean; revision_note?: string } | null>(null);
+  const [fitToScreen, setFitToScreen] = useState(true);
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const sheetWrapRef = useRef<HTMLDivElement>(null);
+
+  const recalcFitZoom = useCallback(() => {
+    if (!fitToScreen) {
+      setPreviewZoom(1);
+      return;
+    }
+    const container = containerRef.current;
+    const wrap = sheetWrapRef.current;
+    if (!container || !wrap) return;
+    const firstSheet = wrap.querySelector('.print-sheet') as HTMLElement | null;
+    if (!firstSheet) return;
+    const sheetW = firstSheet.offsetWidth;
+    const sheetH = firstSheet.offsetHeight;
+    if (!sheetW || !sheetH) return;
+
+    const availW = Math.max(280, container.clientWidth - 28);
+    const wrapTop = wrap.getBoundingClientRect().top;
+    const containerRect = container.getBoundingClientRect();
+    const availH = Math.max(280, containerRect.bottom - Math.max(wrapTop, containerRect.top) - 20);
+    const next = Math.max(0.35, Math.min(1, availW / sheetW, availH / sheetH));
+    setPreviewZoom(Math.round(next * 1000) / 1000);
+  }, [fitToScreen]);
+
+  useLayoutEffect(() => {
+    recalcFitZoom();
+    const t = setTimeout(recalcFitZoom, 80);
+    const container = containerRef.current;
+    let ro: ResizeObserver | null = null;
+    if (container && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => recalcFitZoom());
+      ro.observe(container);
+    }
+    window.addEventListener('resize', recalcFitZoom);
+    return () => {
+      clearTimeout(t);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', recalcFitZoom);
+    };
+  }, [recalcFitZoom, printType, paperSize, voucherPageMode, activeTemplate, challanList.length]);
 
   useEffect(() => {
     if (settings.voucher_template) {
@@ -682,7 +725,15 @@ export const FeeBillPrintView: React.FC<Props> = ({
   );
 
   return (
-    <div className="space-y-3 p-3 bg-slate-100 h-full overflow-y-auto print:h-auto print:overflow-visible print:p-0 print:bg-white">
+    <div ref={containerRef} className="space-y-3 p-3 bg-slate-100 h-full overflow-y-auto print:h-auto print:overflow-visible print:p-0 print:bg-white">
+      <style>{`
+        @media screen {
+          .fee-voucher-zoom-wrap { zoom: var(--preview-zoom, 1); }
+        }
+        @media print {
+          .fee-voucher-zoom-wrap { zoom: 1 !important; }
+        }
+      `}</style>
       <PageSetupBar
         title={challanList.length > 1 ? `${titleLabel} — ${challanList.length} Students (${month})` : titleLabel}
         documentTitle={
@@ -747,6 +798,18 @@ export const FeeBillPrintView: React.FC<Props> = ({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={() => setFitToScreen((v) => !v)}
+            className={`px-2.5 py-1 rounded-lg font-bold border transition ${
+              fitToScreen
+                ? 'bg-emerald-600 text-white border-emerald-700'
+                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
+            }`}
+            title="Scale voucher preview to fit your screen without affecting print size"
+          >
+            {fitToScreen ? `Fit to Screen (${Math.round(previewZoom * 100)}%)` : 'Actual Size (100%)'}
+          </button>
         </div>
       )}
 
@@ -821,7 +884,11 @@ export const FeeBillPrintView: React.FC<Props> = ({
         );
 
         return (
-          <div className="space-y-4 print:space-y-0">
+          <div
+            ref={sheetWrapRef}
+            className="fee-voucher-zoom-wrap space-y-4 print:space-y-0"
+            style={{ '--preview-zoom': fitToScreen ? previewZoom : 1 } as React.CSSProperties}
+          >
             {challanList.length > 1 && (
               <div className="no-print bg-white border border-slate-300 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm">
                 <span className="font-bold text-slate-700">

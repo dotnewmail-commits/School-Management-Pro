@@ -24,6 +24,37 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'smp-media', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } },
 ]);
 
+function attachWindowZoomSupport(win) {
+  if (!win || win.isDestroyed() || win.__zoomSupportAttached) return;
+  win.__zoomSupportAttached = true;
+  win.webContents.on('before-input-event', (event, input) => {
+    if (!(input.control || input.meta) || input.alt || input.type !== 'keyDown') return;
+    const isZoomIn =
+      input.key === '+' || input.key === '=' || input.code === 'Equal' || input.code === 'NumpadAdd';
+    const isZoomOut =
+      input.key === '-' || input.key === '_' || input.code === 'Minus' || input.code === 'NumpadSubtract';
+    const isZoomReset =
+      input.key === '0' || input.code === 'Digit0' || input.code === 'Numpad0';
+
+    if (isZoomIn) {
+      event.preventDefault();
+      const cur = win.webContents.getZoomFactor();
+      win.webContents.setZoomFactor(Math.min(2.5, Math.round((cur + 0.1) * 10) / 10));
+    } else if (isZoomOut) {
+      event.preventDefault();
+      const cur = win.webContents.getZoomFactor();
+      win.webContents.setZoomFactor(Math.max(0.5, Math.round((cur - 0.1) * 10) / 10));
+    } else if (isZoomReset) {
+      event.preventDefault();
+      win.webContents.setZoomFactor(1.0);
+    }
+  });
+}
+
+app.on('browser-window-created', (_event, win) => {
+  attachWindowZoomSupport(win);
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1380,

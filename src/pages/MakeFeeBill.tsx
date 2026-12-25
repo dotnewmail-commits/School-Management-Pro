@@ -502,23 +502,33 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     );
   }, [filtered]);
 
-  const scheduleAutoSave = (updatedRow: FeeBillDetailedRow) => {
+  const scheduleAutoSave = (updatedRows: FeeBillDetailedRow | FeeBillDetailedRow[]) => {
     if (!billSettings.auto_save) return;
+    const batch = Array.isArray(updatedRows) ? updatedRows : [updatedRows];
+    if (batch.length === 0) return;
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
     autoSaveTimer.current = setTimeout(async () => {
-      await window.api.saveFeeBillsBatch({ month_name: month, session, rows: [updatedRow] });
+      await window.api.saveFeeBillsBatch({ month_name: month, session, rows: batch });
     }, 500);
   };
 
   const updateCell = (admNo: number, field: keyof FeeBillDetailedRow, rawVal: any) => {
-    setRows((prev) =>
-      prev.map((r) => {
-        if (r.admission_no !== admNo) return r;
+    const applyAllVisibleFine =
+      field === 'late_fee_fine' && filtered.length > 0 && filtered[0].admission_no === admNo;
+    const visibleSet = applyAllVisibleFine ? new Set(filtered.map((x) => x.admission_no)) : null;
+
+    setRows((prev) => {
+      const changed: FeeBillDetailedRow[] = [];
+      const nextRows = prev.map((r) => {
+        const shouldUpdate = visibleSet ? visibleSet.has(r.admission_no) : r.admission_no === admNo;
+        if (!shouldUpdate) return r;
         const next = calcRow({ ...r, [field]: rawVal });
-        scheduleAutoSave(next);
+        changed.push(next);
         return next;
-      })
-    );
+      });
+      if (changed.length > 0) scheduleAutoSave(changed);
+      return nextRows;
+    });
   };
 
   const openEditBillModal = (rowOverride?: FeeBillDetailedRow) => {
@@ -1331,7 +1341,13 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   <td onClick={() => setActiveCellCol('annual_exam_charges')} className={cellCls('annual_exam_charges', 'text-right px-1.5 py-0.5')}>{numInput(r, 'annual_exam_charges', r.annual_exam_charges)}</td>
                   <td onClick={() => setActiveCellCol('annual_science_charges')} className={cellCls('annual_science_charges', 'text-right px-1.5 py-0.5')}>{numInput(r, 'annual_science_charges', r.annual_science_charges)}</td>
                   <td onClick={() => setActiveCellCol('arrears')} className={cellCls('arrears', 'text-right px-1.5 py-0.5')}>{numInput(r, 'arrears', r.arrears)}</td>
-                  <td onClick={() => setActiveCellCol('late_fee_fine')} className={cellCls('late_fee_fine', 'text-right px-1.5 py-0.5')}>{numInput(r, 'late_fee_fine', r.late_fee_fine)}</td>
+                  <td
+                    onClick={() => setActiveCellCol('late_fee_fine')}
+                    title={filtered[0]?.admission_no === r.admission_no ? 'Top student: editing Late Fee Fine here applies to all visible students' : undefined}
+                    className={cellCls('late_fee_fine', 'text-right px-1.5 py-0.5')}
+                  >
+                    {numInput(r, 'late_fee_fine', r.late_fee_fine)}
+                  </td>
                   <td onClick={() => setActiveCellCol('payable_before')} className={cellCls('payable_before', `text-right font-mono font-bold ${isSel ? '' : 'text-blue-900 bg-blue-50/60'}`)}>{r.payable_before}</td>
                   <td onClick={() => setActiveCellCol('payable_after')} className={cellCls('payable_after', `text-right font-mono font-bold ${isSel ? '' : 'text-emerald-900 bg-emerald-50/60'}`)}>{r.payable_after}</td>
                   <td onClick={() => setActiveCellCol('issued_date')} className={cellCls('issued_date', 'text-center px-1.5 py-0.5')}>
