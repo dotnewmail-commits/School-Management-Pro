@@ -11,6 +11,21 @@ interface FamilyFeeReportPrintViewProps {
   onBack: () => void;
 }
 
+function fmtDateTime(payDate?: string, createdAt?: string): string {
+  const rawD = String(payDate || '').trim().slice(0, 10);
+  const datePart = /^\d{4}-\d{2}-\d{2}$/.test(rawD)
+    ? (() => { const [y, m, dd] = rawD.split('-'); return `${dd}/${m}/${y}`; })()
+    : (rawD || '-');
+  if (!createdAt) return datePart;
+  const parsed = new Date(createdAt.includes('T') ? createdAt : createdAt.replace(' ', 'T'));
+  if (!Number.isNaN(parsed.getTime())) {
+    const timePart = parsed.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+    return `${datePart} ${timePart}`;
+  }
+  const timeMatch = String(createdAt).match(/(\d{1,2}:\d{2})/);
+  return timeMatch ? `${datePart} ${timeMatch[1]}` : datePart;
+}
+
 export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> = ({
   familyNo,
   fatherNic,
@@ -231,7 +246,7 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
                       <td className="border border-slate-300 px-2 py-1">{sib.class_name} {sib.section}</td>
                       <td className="border border-slate-300 px-2 py-1 text-center">{sib.status}</td>
                       <td className="border border-slate-300 px-2 py-1 text-right font-mono">{sib.totals.total_tuition.toLocaleString()}</td>
-                      <td className="border border-slate-300 px-2 py-1 text-right font-mono text-amber-700">{sib.totals.total_discount.toLocaleString()}</td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono text-red-700">{sib.totals.total_discount.toLocaleString()}</td>
                       <td className="border border-slate-300 px-2 py-1 text-right font-mono">{(sib.totals.total_other_charges + sib.totals.total_late_fine).toLocaleString()}</td>
                       <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold">{sib.totals.total_billed.toLocaleString()}</td>
                       <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold text-emerald-700">{sib.totals.total_paid.toLocaleString()}</td>
@@ -243,7 +258,7 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
                   <tr>
                     <td colSpan={4} className="border border-slate-400 px-2 py-1 text-right uppercase">Family Total</td>
                     <td className="border border-slate-400 px-2 py-1 text-right font-mono">{report.totals.total_tuition.toLocaleString()}</td>
-                    <td className="border border-slate-400 px-2 py-1 text-right font-mono text-amber-800">{report.totals.total_discount.toLocaleString()}</td>
+                    <td className="border border-slate-400 px-2 py-1 text-right font-mono text-red-700">{report.totals.total_discount.toLocaleString()}</td>
                     <td className="border border-slate-400 px-2 py-1 text-right font-mono">{(report.totals.total_other_charges + report.totals.total_late_fine).toLocaleString()}</td>
                     <td className="border border-slate-400 px-2 py-1 text-right font-mono">{report.totals.total_billed.toLocaleString()}</td>
                     <td className="border border-slate-400 px-2 py-1 text-right font-mono text-emerald-800">{report.totals.total_paid.toLocaleString()}</td>
@@ -261,7 +276,7 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
               <table className="w-full border-collapse border border-slate-400 text-[10.5px]">
                 <thead className="bg-slate-100 font-bold text-slate-800">
                   <tr>
-                    <th className="border border-slate-400 px-2 py-1 text-left">Date</th>
+                    <th className="border border-slate-400 px-2 py-1 text-left">Date &amp; Time Paid</th>
                     <th className="border border-slate-400 px-2 py-1 text-left">Receipt #</th>
                     <th className="border border-slate-400 px-2 py-1 text-center">Adm #</th>
                     <th className="border border-slate-400 px-2 py-1 text-left">Student Name</th>
@@ -274,7 +289,7 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
                 <tbody>
                   {allTransactions.map((tx: any, idx: number) => (
                     <tr key={`${tx.id || tx.invoice_id}-${idx}`}>
-                      <td className="border border-slate-300 px-2 py-1 font-mono">{tx.pay_date}</td>
+                      <td className="border border-slate-300 px-2 py-1 font-mono whitespace-nowrap">{fmtDateTime(tx.pay_date, tx.created_at)}</td>
                       <td className="border border-slate-300 px-2 py-1 font-mono">{tx.invoice_id}</td>
                       <td className="border border-slate-300 px-2 py-1 text-center font-mono font-bold">{tx.admission_no}</td>
                       <td className="border border-slate-300 px-2 py-1 font-semibold">{tx.sibling_name} ({tx.sibling_class})</td>
@@ -320,23 +335,48 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
                           <th className="px-2 py-1 text-right">Total Due</th>
                           <th className="px-2 py-1 text-right">Paid</th>
                           <th className="px-2 py-1 text-right">Balance</th>
+                          <th className="px-2 py-1 text-left">Date &amp; Time Paid</th>
                           <th className="px-2 py-1 text-center">Status</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
-                        {(sib.bills || []).map((b: any) => (
-                          <tr key={b.id}>
-                            <td className="px-2 py-1 font-semibold">{b.month_name}</td>
-                            <td className="px-2 py-1 font-mono">{b.bill_no || '-'}</td>
-                            <td className="px-2 py-1 text-right font-mono">{Number(b.tuition_fee || 0).toLocaleString()}</td>
-                            <td className="px-2 py-1 text-right font-mono text-red-700">{Math.abs(Number(b.discount || 0)).toLocaleString()}</td>
-                            <td className="px-2 py-1 text-right font-mono">{Number(b.arrears || 0).toLocaleString()}</td>
-                            <td className="px-2 py-1 text-right font-mono font-bold">{Number(b.total_amount || 0).toLocaleString()}</td>
-                            <td className="px-2 py-1 text-right font-mono text-emerald-700">{Number(b.paid_amount || 0).toLocaleString()}</td>
-                            <td className="px-2 py-1 text-right font-mono font-bold text-rose-700">{Number(b.balance || 0).toLocaleString()}</td>
-                            <td className="px-2 py-1 text-center">{b.settlement_state || b.status}</td>
-                          </tr>
-                        ))}
+                        {(sib.bills || []).map((b: any) => {
+                          const monthTxs = (sib.transactions || []).filter(
+                            (tx: any) =>
+                              Number(tx.is_reversed) !== 1 &&
+                              tx.entry_type !== 'REVERSAL' &&
+                              String(tx.month_name || '').toLowerCase() === String(b.month_name || '').toLowerCase()
+                          );
+                          return (
+                            <tr key={b.id}>
+                              <td className="px-2 py-1 font-semibold">{b.month_name}</td>
+                              <td className="px-2 py-1 font-mono">{b.bill_no || '-'}</td>
+                              <td className="px-2 py-1 text-right font-mono">{Number(b.tuition_fee || 0).toLocaleString()}</td>
+                              <td className="px-2 py-1 text-right font-mono text-red-700">{Math.abs(Number(b.discount || 0)).toLocaleString()}</td>
+                              <td className="px-2 py-1 text-right font-mono">{Number(b.arrears || 0).toLocaleString()}</td>
+                              <td className="px-2 py-1 text-right font-mono font-bold">{Number(b.total_amount || 0).toLocaleString()}</td>
+                              <td className="px-2 py-1 text-right font-mono text-emerald-700">{Number(b.paid_amount || 0).toLocaleString()}</td>
+                              <td className="px-2 py-1 text-right font-mono font-bold text-rose-700">{Number(b.balance || 0).toLocaleString()}</td>
+                              <td className="px-2 py-1 font-mono text-[9.5px] whitespace-nowrap">
+                                {monthTxs.length > 0 ? (
+                                  <div className="space-y-0.5">
+                                    {monthTxs.map((tx: any, i: number) => (
+                                      <div key={`${tx.id || i}`}>
+                                        {fmtDateTime(tx.pay_date, tx.created_at)}
+                                        {monthTxs.length > 1 && (
+                                          <span className="ml-1 text-emerald-700 font-bold">(Rs. {Number(tx.amount || 0).toLocaleString()})</span>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400">-</span>
+                                )}
+                              </td>
+                              <td className="px-2 py-1 text-center">{b.settlement_state || b.status}</td>
+                            </tr>
+                          );
+                        })}
                         {(sib.bills || []).length === 0 && (
                           <tr>
                             <td colSpan={9} className="px-2 py-2 text-center text-slate-400">No monthly bills generated yet.</td>

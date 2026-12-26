@@ -28,6 +28,18 @@ function fmtDate(d?: string) {
   return s;
 }
 
+function fmtDateTime(payDate?: string, createdAt?: string): string {
+  const datePart = fmtDate(payDate);
+  if (!createdAt) return datePart;
+  const parsed = new Date(createdAt.includes('T') ? createdAt : createdAt.replace(' ', 'T'));
+  if (!Number.isNaN(parsed.getTime())) {
+    const timePart = parsed.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+    return `${datePart} ${timePart}`;
+  }
+  const timeMatch = String(createdAt).match(/(\d{1,2}:\d{2})/);
+  return timeMatch ? `${datePart} ${timeMatch[1]}` : datePart;
+}
+
 export const StudentPaymentHistoryPrintView: React.FC<StudentPaymentHistoryPrintViewProps> = ({
   admissionNo,
   studentInfo,
@@ -178,7 +190,7 @@ export const StudentPaymentHistoryPrintView: React.FC<StudentPaymentHistoryPrint
               <thead>
                 <tr className="bg-slate-100 font-bold">
                   <th className="border border-black px-1.5 py-1 text-center w-8">Sr#</th>
-                  <th className="border border-black px-1.5 py-1 text-center w-24">Pay Date</th>
+                  <th className="border border-black px-1.5 py-1 text-center w-36">Date &amp; Time Paid</th>
                   <th className="border border-black px-1.5 py-1 text-center w-28">Receipt #</th>
                   <th className="border border-black px-1.5 py-1 text-center w-24">Month</th>
                   <th className="border border-black px-1.5 py-1 text-center w-20">Method</th>
@@ -194,7 +206,7 @@ export const StudentPaymentHistoryPrintView: React.FC<StudentPaymentHistoryPrint
                   return (
                     <tr key={t.id} className={isRev ? 'bg-red-50/70 text-slate-500 line-through' : ''}>
                       <td className="border border-black px-1.5 py-1 text-center">{idx + 1}</td>
-                      <td className="border border-black px-1.5 py-1 text-center font-mono font-bold">{fmtDate(t.pay_date)}</td>
+                      <td className="border border-black px-1.5 py-1 text-center font-mono font-bold whitespace-nowrap">{fmtDateTime(t.pay_date, t.created_at)}</td>
                       <td className="border border-black px-1.5 py-1 text-center font-mono">{t.invoice_id || `#${t.id}`}</td>
                       <td className="border border-black px-1.5 py-1 text-center font-semibold">
                         {mName}
@@ -245,26 +257,48 @@ export const StudentPaymentHistoryPrintView: React.FC<StudentPaymentHistoryPrint
                   <th className="border border-black px-2 py-1 text-right">Paid</th>
                   <th className="border border-black px-2 py-1 text-right">Arrears Moved</th>
                   <th className="border border-black px-2 py-1 text-right">Open Balance</th>
+                  <th className="border border-black px-2 py-1 text-left">Date &amp; Time Paid</th>
                   <th className="border border-black px-2 py-1 text-center">Status</th>
                 </tr>
               </thead>
               <tbody>
-                {bills.map((b) => (
-                  <tr key={b.id}>
-                    <td className="border border-black px-2 py-1 font-bold">{b.month_name}</td>
-                    <td className="border border-black px-2 py-1 text-right font-mono">{Number(b.total_amount || 0).toLocaleString()}</td>
-                    <td className="border border-black px-2 py-1 text-right font-mono text-emerald-800 font-bold">{Number(b.paid_amount || 0).toLocaleString()}</td>
-                    <td className="border border-black px-2 py-1 text-right font-mono">{Number(b.arrears_transferred || 0).toLocaleString()}</td>
-                    <td className="border border-black px-2 py-1 text-right font-mono text-red-700 font-bold">{Number(b.balance || 0).toLocaleString()}</td>
-                    <td className="border border-black px-2 py-1 text-center font-semibold">
-                      {b.settlement_state || b.status || 'Unpaid'}
-                      {b.settled_in_period ? ` (${b.settled_in_period})` : ''}
-                    </td>
-                  </tr>
-                ))}
+                {bills.map((b) => {
+                  const monthTxs = activeTxs.filter(
+                    (tx) => String(tx.month_name || '').toLowerCase() === String(b.month_name || '').toLowerCase()
+                  );
+                  return (
+                    <tr key={b.id}>
+                      <td className="border border-black px-2 py-1 font-bold">{b.month_name}</td>
+                      <td className="border border-black px-2 py-1 text-right font-mono">{Number(b.total_amount || 0).toLocaleString()}</td>
+                      <td className="border border-black px-2 py-1 text-right font-mono text-emerald-800 font-bold">{Number(b.paid_amount || 0).toLocaleString()}</td>
+                      <td className="border border-black px-2 py-1 text-right font-mono">{Number(b.arrears_transferred || 0).toLocaleString()}</td>
+                      <td className="border border-black px-2 py-1 text-right font-mono text-red-700 font-bold">{Number(b.balance || 0).toLocaleString()}</td>
+                      <td className="border border-black px-2 py-1 font-mono text-[9.5px] whitespace-nowrap">
+                        {monthTxs.length > 0 ? (
+                          <div className="space-y-0.5">
+                            {monthTxs.map((tx, i) => (
+                              <div key={`${tx.id || i}`}>
+                                {fmtDateTime(tx.pay_date, tx.created_at)}
+                                {monthTxs.length > 1 && (
+                                  <span className="ml-1 text-emerald-700 font-bold">(Rs. {Number(tx.amount || 0).toLocaleString()})</span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
+                      <td className="border border-black px-2 py-1 text-center font-semibold">
+                        {b.settlement_state || b.status || 'Unpaid'}
+                        {b.settled_in_period ? ` (${b.settled_in_period})` : ''}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {bills.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="border border-black py-4 text-center text-slate-500">
+                    <td colSpan={7} className="border border-black py-4 text-center text-slate-500">
                       No monthly fee bills generated for {session}.
                     </td>
                   </tr>
