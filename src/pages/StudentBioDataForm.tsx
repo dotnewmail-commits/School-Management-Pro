@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Camera, Check, DollarSign, MessageSquare, Plus, Printer, Search, Trash2, Users, X } from 'lucide-react';
+import { ArrowLeft, Camera, Check, DollarSign, Download, MessageSquare, Plus, Printer, Search, Trash2, Users, X } from 'lucide-react';
 import { ClassSection } from '../types';
-import { buildStudentDocTitle, printWithTitle } from '../utils/printTitle';
 import { clearDraft, loadDraft, saveDraft, useEscapeHandler } from '../utils/shortcuts';
 import { SiblingCandidate, SiblingLinkerModal } from '../components/SiblingLinkerModal';
 import { useSchoolBranding } from '../components/OfficialSignature';
@@ -75,6 +74,7 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
   const [searchValue, setSearchValue] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [printStudent, setPrintStudent] = useState<any>(null);
+  const [autoSavePrintPdf, setAutoSavePrintPdf] = useState(false);
 
   const [form, setForm] = useState<any>({
     admission_no: 1,
@@ -497,7 +497,11 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
       <PrintableAdmissionForm
         mode="filled"
         initialStudent={printStudent}
-        onBack={() => setPrintStudent(null)}
+        autoSavePdf={autoSavePrintPdf}
+        onBack={() => {
+          setPrintStudent(null);
+          setAutoSavePrintPdf(false);
+        }}
       />
     );
   }
@@ -767,18 +771,34 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-1.5">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-700">STUDENT'S BIO DATA</span>
-          <button
-            type="button"
-            onClick={() =>
-              printWithTitle(
-                buildStudentDocTitle(
-                  { name: form.name, class_name: form.current_class, section: form.section, admission_no: form.admission_no },
-                  'BioData Form'
-                )
-              )
-            }
-            className="no-print text-xs text-blue-600 hover:underline flex items-center gap-1"
-          ><Printer className="w-3.5 h-3.5" /> Print Form</button>
+          <div className="no-print flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setAutoSavePrintPdf(true);
+                setPrintStudent({
+                  ...form,
+                  class_name: form.current_class || form.adm_class || '',
+                  prev_institutions_json: JSON.stringify(prevInsts),
+                  siblings_json: JSON.stringify(siblings),
+                });
+              }}
+              className="text-xs text-emerald-700 font-semibold hover:underline flex items-center gap-1"
+            ><Download className="w-3.5 h-3.5" /> Save PDF</button>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoSavePrintPdf(false);
+                setPrintStudent({
+                  ...form,
+                  class_name: form.current_class || form.adm_class || '',
+                  prev_institutions_json: JSON.stringify(prevInsts),
+                  siblings_json: JSON.stringify(siblings),
+                });
+              }}
+              className="text-xs text-blue-600 font-semibold hover:underline flex items-center gap-1"
+            ><Printer className="w-3.5 h-3.5" /> Print Form</button>
+          </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
           <div className="sm:col-span-2"><label className="block font-semibold text-slate-600 mb-1">Reference by</label><input type="text" value={form.reference_by} onChange={(e) => setForm({ ...form, reference_by: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg" /></div>

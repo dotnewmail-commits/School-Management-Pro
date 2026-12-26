@@ -338,6 +338,13 @@ export default function App() {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        window.api.printPage().catch(() => {});
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
         e.preventDefault();
         window.api.backupToGmail()

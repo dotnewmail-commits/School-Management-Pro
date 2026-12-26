@@ -50,7 +50,7 @@ export async function printWithTitle(title?: string) {
     if (title) {
       setTimeout(() => {
         document.title = prev;
-      }, 400);
+      }, 1500);
     }
   }
 }

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, session, shell, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -133,6 +133,44 @@ function copyMissingDirFiles(srcDir, destDir) {
     }
   }
 }
+
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('context-menu', (_e, params) => {
+    const template = [
+      {
+        label: 'Print',
+        accelerator: 'CmdOrCtrl+P',
+        click: () => {
+          contents.executeJavaScript(
+            `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));`
+          ).catch(() => {
+            try { contents.print({ printBackground: true }); } catch {}
+          });
+        },
+      },
+      { type: 'separator' },
+    ];
+    if (params.isEditable) {
+      template.push(
+        { role: 'cut', enabled: params.editFlags.canCut },
+        { role: 'copy', enabled: params.editFlags.canCopy },
+        { role: 'paste', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', enabled: params.editFlags.canSelectAll },
+      );
+    } else if (params.selectionText && params.selectionText.trim().length > 0) {
+      template.push(
+        { role: 'copy' },
+        { role: 'selectAll' },
+      );
+    } else {
+      template.push({ role: 'selectAll' });
+    }
+    const menu = Menu.buildFromTemplate(template);
+    const win = BrowserWindow.fromWebContents(contents);
+    menu.popup({ window: win || undefined });
+  });
+});
 
 app.whenReady().then(async () => {
   dbBaseDir = path.join(__dirname, '..');

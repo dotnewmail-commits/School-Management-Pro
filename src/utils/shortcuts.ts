@@ -8,6 +8,7 @@ export interface ShortcutDef {
 
 export const SHORTCUT_LIST: ShortcutDef[] = [
   { keys: 'Esc', action: 'Close Edit Mode / Open Modal / Print Preview first; press Esc again to close the current screen or window', scope: 'Every Screen' },
+  { keys: 'Ctrl + P', action: 'Print current PDF / Preview (assembles all bulk pages & uses smart PDF filename)', scope: 'Every Screen & Preview' },
   { keys: 'F1', action: 'Open Shortcut Keys & Integration Guide', scope: 'Global' },
   { keys: 'F2 / Ctrl + Space', action: 'Open Smart Student & Family Lookup Bot (Family No., Father CNIC, Adm No., Name)', scope: 'Global' },
   { keys: 'F3', action: 'Open Interactive New User Guide (Admission to Leaving School)', scope: 'Global' },

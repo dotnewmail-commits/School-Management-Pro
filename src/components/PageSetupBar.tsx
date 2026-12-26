@@ -410,6 +410,26 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
     onSizeChange?.(val);
   };
 
+  const handlePrint = async () => {
+    await onBeforePrintOrExport?.();
+    await bumpPrintVersion('PRINT');
+    printWithTitle(documentTitle);
+  };
+  const handlePrintRef = useRef(handlePrint);
+  handlePrintRef.current = handlePrint;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        e.stopPropagation();
+        handlePrintRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+
   return (
     <>
       <style>{`
@@ -617,11 +637,8 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             <MessageCircle className="w-3.5 h-3.5" /> WhatsApp PDF
           </button>
           <button
-            onClick={async () => {
-              await onBeforePrintOrExport?.();
-              await bumpPrintVersion('PRINT');
-              printWithTitle(documentTitle);
-            }}
+            onClick={handlePrint}
+            title="Print (Ctrl+P)"
             className="px-3.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold flex items-center gap-1.5"
           >
             <Printer className="w-3.5 h-3.5" /> Print ({paperSize})
