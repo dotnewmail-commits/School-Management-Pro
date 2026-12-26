@@ -417,6 +417,17 @@ html[data-font="large"] {
   .no-print {
     display: none !important;
   }
+  [class*="bg-[#f1f6bc]"],
+  [class*="bg-[#e8eeaa]"],
+  [class*="bg-[#cfd96b]"] {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
   .print-only {
     display: block !important;
   }

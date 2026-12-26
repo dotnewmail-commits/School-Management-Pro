@@ -185,7 +185,7 @@ export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ 
               <td className="border border-black px-1.5 py-1 font-bold w-28">Father's Name</td>
               <td className="border border-black px-1.5 py-1 w-44">{val(s.father_name)}</td>
               <td className="border border-black px-1.5 py-1 font-bold w-24">Father's NIC</td>
-              <td className="border border-black px-1.5 py-1 w-32">{val(s.b_form_nic)}</td>
+              <td className="border border-black px-1.5 py-1 w-32">{val(s.father_nic || s.b_form_nic)}</td>
               <td className="border border-black px-1.5 py-1 font-bold w-24">Father's Cell #</td>
               <td className="border border-black px-1.5 py-1">{val(s.mobile)}</td>
             </tr>

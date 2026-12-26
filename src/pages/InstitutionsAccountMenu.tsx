@@ -54,13 +54,10 @@ export const InstitutionsAccountMenu: React.FC<Props> = ({ onNavigate }) => {
           { label: 'Simple Trial Balance', icon: Scale, target: 'fee-register' },
         ],
         [
-          { label: '1. Salary Statement / Pay Slip', icon: Wallet, target: 'staff' },
-          { label: '2. Salary Statement / Pay Slip', icon: Wallet, target: 'staff' },
-          { label: 'Print Salary Envelop', icon: Printer, target: 'staff' },
+          { label: 'Staff & Payroll Manager', icon: Wallet, target: 'staff' },
         ],
         [
           { label: 'Bank Account Holder', icon: Landmark, target: 'define-form-fields' },
-          { label: 'Staff Security', icon: Shield, target: 'staff' },
           { label: 'Pocket Money', icon: Coins, target: 'fee-register' },
         ],
       ],

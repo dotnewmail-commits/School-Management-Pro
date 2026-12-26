@@ -833,7 +833,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                               const iso = toIsoDate(lastTx.pay_date);
                               const pts = iso.split('-');
                               return pts.length === 3 ? `${pts[2]}/${pts[1]}/${pts[0].slice(2)}` : lastTx.pay_date;
-                            })() : '/  /';
+                            })() : '';
 
                             return (
                               <tr key={r.admission_no}>
@@ -1225,6 +1225,21 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                             sa += Number(r.admission_fee) || 0; se += Number(r.annual_exam_charges) || 0;
                             ss += Number(r.annual_science_charges) || 0; sar += Number(r.arrears) || 0;
                             sf += Number(r.late_fee_fine) || 0; sp += p; sb += bal;
+                            const stuTxs = txByAdmMonth.get(`${r.admission_no}__${activeMonth}`) || [];
+                            const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
+                            const pDate = lastTx?.pay_date ? (() => {
+                              const iso = toIsoDate(lastTx.pay_date);
+                              const pts = iso.split('-');
+                              return pts.length === 3 ? `${pts[2]}/${pts[1]}/${pts[0]}` : lastTx.pay_date;
+                            })() : '';
+                            const remarkText =
+                              b === 0
+                                ? 'Free'
+                                : p > 0 && bal === 0
+                                  ? 'Paid'
+                                  : p > 0 && bal > 0
+                                    ? 'Partial'
+                                    : '';
                             return (
                               <tr key={r.admission_no}>
                                 <td className="border border-black p-1 text-center">{i + 1}</td>
@@ -1239,8 +1254,8 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                                 <td className="border border-black p-1 text-right font-mono">{r.late_fee_fine || ''}</td>
                                 <td className="border border-black p-1 text-right font-mono font-bold">{p || ''}</td>
                                 <td className="border border-black p-1 text-right font-mono">{bal || ''}</td>
-                                <td className="border border-black p-1 text-center font-mono"></td>
-                                <td className="border border-black p-1"></td>
+                                <td className="border border-black p-1 text-center font-mono whitespace-nowrap">{pDate}</td>
+                                <td className={`border border-black p-1 text-left ${remarkText === 'Free' ? 'text-blue-700 font-semibold' : remarkText === 'Paid' ? 'text-emerald-700 font-semibold' : remarkText === 'Partial' ? 'text-amber-700 font-semibold' : ''}`}>{remarkText}</td>
                               </tr>
                             );
                           })}

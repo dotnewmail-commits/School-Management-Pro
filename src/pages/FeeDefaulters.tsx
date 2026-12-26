@@ -6,7 +6,7 @@ import {
   MessageCircle,
   Printer,
 } from 'lucide-react';
-import { FeeBillDetailedRow, FeeBillSettings } from '../types';
+import { FeeBillDetailedRow, FeeBillSettings, FeeTransaction } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { showToast } from '../utils/toast';
 import { FeeBillPrintView } from '../components/FeeBillPrintView';
@@ -76,6 +76,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
   const [bankAccountNo, setBankAccountNo] = useState('Bank AL Habib A/C No. 01230981003275014');
   const [billSettings, setBillSettings] = useState<FeeBillSettings>(DEFAULT_BILL_SETTINGS);
   const [rows, setRows] = useState<FeeBillDetailedRow[]>([]);
+  const [transactions, setTransactions] = useState<FeeTransaction[]>([]);
   const [selectedAdm, setSelectedAdm] = useState<number | null>(null);
 
   // Filters matching original FEE DEFAULTERS screen
@@ -98,7 +99,8 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
       window.api.getSettings(),
       window.api.getDefineFee(),
       window.api.getFeeBillSettings(),
-    ]).then(([st, df, fbs]) => {
+      window.api.listTransactions({}),
+    ]).then(([st, df, fbs, txs]) => {
       if (st) {
         setSchoolInfo({
           school_name: st.school_name || 'Native School For Girls High School',
@@ -108,8 +110,35 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
       }
       if (df?.config?.bank_account_no) setBankAccountNo(df.config.bank_account_no);
       if (fbs) setBillSettings(fbs);
+      setTransactions(txs || []);
     });
   }, []);
+
+  const txByAdmMonth = useMemo(() => {
+    const map = new Map<string, FeeTransaction[]>();
+    for (const tx of transactions) {
+      const key = `${tx.admission_no}__${tx.month_name}`;
+      let list = map.get(key);
+      if (!list) {
+        list = [];
+        map.set(key, list);
+      }
+      list.push(tx);
+    }
+    return map;
+  }, [transactions]);
+
+  const formatPaidDate = (adm: number, mName: string): string => {
+    const stuTxs = txByAdmMonth.get(`${adm}__${mName}`) || [];
+    const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
+    if (!lastTx?.pay_date) return '';
+    const s = String(lastTx.pay_date).trim();
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (dmy) return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}/${dmy[3]}`;
+    return s;
+  };
 
   useEffect(() => {
     window.api.listFeeBillsDetailed({ month_name: month, session, include_left: false }).then((list) => {
@@ -340,7 +369,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
                                 <td className="border border-black p-1 text-right font-mono">{a}</td>
                                 <td className="border border-black p-1 text-right font-mono">{p || ''}</td>
                                 <td className="border border-black p-1 text-right font-mono font-bold">{bal}</td>
-                                <td className="border border-black p-1 text-center font-mono"></td>
+                                <td className="border border-black p-1 text-center font-mono whitespace-nowrap">{formatPaidDate(r.admission_no, month)}</td>
                               </>
                             )}
                             <td className="border border-black p-1 text-center font-mono">{r.mobile || ''}</td>

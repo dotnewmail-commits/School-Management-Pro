@@ -149,6 +149,10 @@ function handleChannel(channel, arg) {
       return db.runSql("DELETE FROM exam_results WHERE id = ?", [arg]);
     case 'timetable:list':
       return db.queryAll("SELECT * FROM timetable ORDER BY day_of_week, period_no");
+    case 'moduleStore:get':
+      return db.getModuleStore(arg);
+    case 'moduleStore:set':
+      return db.setModuleStore(arg?.key, arg?.data);
     case 'timetable:add':
       return db.runSql("INSERT INTO timetable (teacher_name, class_name, section, day_of_week, period_no, subject, time_slot) VALUES (?, ?, ?, ?, ?, ?, ?)", [arg.teacher_name, arg.class_name, arg.section || 'A', arg.day_of_week, Number(arg.period_no), arg.subject, arg.time_slot || '']);
     case 'timetable:delete':
@@ -388,6 +392,33 @@ function handleChannel(channel, arg) {
       const snap = db.backupNow();
       return { ok: true, filePath: snap.dbPath };
     }
+    case 'system:getGoogleDriveBackup': {
+      return {
+        config: {
+          enabled: false,
+          driveFolderPath: '',
+          branchName: 'Main Branch',
+          autoBackupOnClose: true,
+          keepDays: 30,
+          lastBackupAt: '',
+          lastBackupFile: '',
+          lastBackupSize: 0,
+          lastStatus: '',
+          lastError: '',
+        },
+        detectedDrives: [],
+      };
+    }
+    case 'system:saveGoogleDriveBackupConfig':
+      return { ok: true, config: payload || {}, detectedDrives: [] };
+    case 'system:chooseGoogleDriveFolder':
+      return { canceled: true };
+    case 'system:backupToGoogleDrive':
+      return { ok: false, error: 'Google Drive folder backup is available in the installed Desktop app (.exe).' };
+    case 'system:openGoogleDriveFolder':
+      return { ok: true, opened: 'web' };
+    case 'system:restoreFromGoogleDrive':
+      return { canceled: true };
     case 'system:restoreBackup':
       return { canceled: true };
     case 'system:restoreBackupBuffer': {

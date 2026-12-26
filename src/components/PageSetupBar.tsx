@@ -4,7 +4,9 @@ import {
   ChevronRight,
   Copy,
   FileDown,
+  Maximize2,
   MessageCircle,
+  Minimize2,
   Printer,
   SkipBack,
   SkipForward,
@@ -39,7 +41,7 @@ interface PageSetupBarProps {
   onBeforePrintOrExport?: () => Promise<void> | void;
 }
 
-const ZOOM_OPTIONS = [50, 75, 100, 125, 150, 200];
+const ZOOM_OPTIONS = [50, 75, 100, 125, 150, 175, 200, 250];
 
 function getScrollParent(el: HTMLElement | null): HTMLElement | Window {
   let node = el?.parentElement ?? null;
@@ -80,6 +82,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   const [sheetCount, setSheetCount] = useState(0);
   const [singlePageMode, setSinglePageMode] = useState(false);
   const [zoomPct, setZoomPct] = useState<number>(100);
+  const [isFullScreen, setIsFullScreen] = useState<boolean>(true);
   const [issuedDoc, setIssuedDoc] = useState<{ doc_id: string; version: number; status: string; verification_hash: string; is_reprint?: boolean; is_revised?: boolean; revision_note?: string } | null>(null);
   useDocumentPrintTitle(documentTitle);
 
@@ -134,6 +137,95 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
       });
     });
   }, [getSheets]);
+
+  // Apply full-screen preview overlay on the enclosing preview container (screen only, never affects print)
+  useEffect(() => {
+    const scope = barRef.current?.parentElement;
+    if (!scope) return;
+    if (isFullScreen) {
+      scope.setAttribute('data-preview-fullscreen', 'true');
+    } else {
+      scope.removeAttribute('data-preview-fullscreen');
+    }
+    return () => {
+      scope.removeAttribute('data-preview-fullscreen');
+    };
+  }, [isFullScreen]);
+
+  // Double-click zoom, Ctrl+Wheel zoom, and Hand drag-to-pan when zoomed in (>100%)
+  useEffect(() => {
+    const scope = barRef.current?.parentElement;
+    if (!scope) return;
+
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let startScrollLeft = 0;
+    let startScrollTop = 0;
+
+    if (zoomPct > 100) {
+      scope.setAttribute('data-preview-hand', 'true');
+    } else {
+      scope.removeAttribute('data-preview-hand');
+      scope.removeAttribute('data-preview-grabbing');
+    }
+
+    const onDblClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || barRef.current?.contains(target)) return;
+      if (target.closest('button, input, select, textarea, a')) return;
+      setZoomPct((prev) => (prev < 125 ? 150 : prev < 185 ? 200 : 100));
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 15 : -15;
+      setZoomPct((prev) => Math.min(250, Math.max(50, Math.round((prev + delta) / 5) * 5)));
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (zoomPct <= 100 || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (!target || barRef.current?.contains(target)) return;
+      if (target.closest('button, input, select, textarea, a')) return;
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      startScrollLeft = scope.scrollLeft;
+      startScrollTop = scope.scrollTop;
+      scope.setAttribute('data-preview-grabbing', 'true');
+      e.preventDefault();
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!dragging) return;
+      scope.scrollLeft = startScrollLeft - (e.clientX - startX);
+      scope.scrollTop = startScrollTop - (e.clientY - startY);
+    };
+
+    const onMouseUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      scope.removeAttribute('data-preview-grabbing');
+    };
+
+    scope.addEventListener('dblclick', onDblClick);
+    scope.addEventListener('wheel', onWheel, { passive: false });
+    scope.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+
+    return () => {
+      scope.removeEventListener('dblclick', onDblClick);
+      scope.removeEventListener('wheel', onWheel);
+      scope.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      scope.removeAttribute('data-preview-hand');
+      scope.removeAttribute('data-preview-grabbing');
+    };
+  }, [zoomPct]);
 
   // Apply single-page filter & zoom strictly during screen preview (never in @media print)
   useEffect(() => {
@@ -328,6 +420,29 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           .print-sheet[data-preview-zoomed="true"] { zoom: 1 !important; }
         }
         @media screen {
+          [data-preview-fullscreen="true"] {
+            position: fixed !important;
+            inset: 0 !important;
+            z-index: 9000 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            max-width: 100vw !important;
+            max-height: 100vh !important;
+            margin: 0 !important;
+            border-radius: 0 !important;
+            border: none !important;
+            overflow: auto !important;
+            background: #e2e8f0 !important;
+          }
+          [data-preview-hand="true"] .print-sheet {
+            cursor: grab !important;
+            user-select: none !important;
+          }
+          [data-preview-grabbing="true"],
+          [data-preview-grabbing="true"] .print-sheet {
+            cursor: grabbing !important;
+            user-select: none !important;
+          }
           .print-sheet { scroll-margin-top: 72px; }
           .print-sheet[data-preview-hidden="true"] { display: none !important; }
           ${zoomPct !== 100 ? `.print-sheet[data-preview-zoomed="true"] { zoom: ${zoomPct / 100}; }` : ''}
@@ -412,12 +527,22 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             value={zoomPct}
             onChange={(e) => setZoomPct(Number(e.target.value))}
             className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-semibold text-[11px] text-slate-800"
-            title="Preview Zoom (does not affect printed size)"
+            title="Preview Zoom (Double-click page or Ctrl+Wheel; drag with hand when zoomed in)"
           >
+            {!ZOOM_OPTIONS.includes(zoomPct) && <option value={zoomPct}>{zoomPct}%</option>}
             {ZOOM_OPTIONS.map((z) => (
               <option key={z} value={z}>{z}%</option>
             ))}
           </select>
+          <div className="w-px h-4 bg-slate-300 mx-0.5" />
+          <button
+            type="button"
+            onClick={() => setIsFullScreen((v) => !v)}
+            className="p-1 rounded hover:bg-white text-slate-800"
+            title={isFullScreen ? 'Exit Full Screen Preview' : 'Full Screen Preview'}
+          >
+            {isFullScreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">

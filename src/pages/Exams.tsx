@@ -13,6 +13,7 @@ import {
   MessageSquareText,
   Plus,
   Printer,
+  Search,
   Sliders,
   Trash2,
   Trophy,
@@ -50,6 +51,7 @@ type ExamView =
 
 export const Exams: React.FC = () => {
   const [view, setView] = useState<ExamView>('hub');
+  const [hubFilter, setHubFilter] = useState('');
   const [gridVariant, setGridVariant] = useState<ReportGridVariant>('type1');
   const [posMode, setPosMode] = useState<'positions' | 'pass_fail' | 'history'>('positions');
   const [posTerm, setPosTerm] = useState('Term 1');
@@ -139,148 +141,218 @@ export const Exams: React.FC = () => {
   if (view === 'conduct') return <ConductAssessmentModule onBack={() => setView('hub')} />;
 
   if (view === 'hub') {
+    const q = hubFilter.trim().toLowerCase();
+    const match = (label: string) => !q || label.toLowerCase().includes(q);
+
     const MenuBtn = ({
       icon: Icon,
       label,
       onClick,
-      accent = 'text-blue-700',
     }: {
       icon: any;
       label: string;
       onClick: () => void;
       accent?: string;
-    }) => (
-      <button
-        type="button"
-        onClick={onClick}
-        className="w-full flex items-center gap-2.5 px-3 py-2 bg-white/85 hover:bg-white border border-[#c3cc78] hover:border-blue-500 rounded-lg text-left text-xs font-semibold text-slate-900 shadow-xs transition"
-      >
-        <Icon className={`w-4 h-4 shrink-0 ${accent}`} />
-        <span className="leading-tight">{label}</span>
-      </button>
-    );
+    }) => {
+      if (!match(label)) return null;
+      return (
+        <button
+          type="button"
+          onClick={onClick}
+          className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700 transition text-left font-medium"
+        >
+          <Icon className="w-4 h-4 text-blue-600 shrink-0" />
+          <span className="leading-tight">{label}</span>
+        </button>
+      );
+    };
+
+    const showSetting = [
+      '1. Add Subjects/Maximum Marks',
+      '2. Set Remarks',
+      '3. Set Grading',
+      "4. Make Student's Award List",
+      '5. Datesheet/Roll No. Slip',
+    ].some(match);
+
+    const showType1 = [
+      'Term 1', 'Term 2', 'Term 3', 'Position Holders', 'List of Pass/Failure',
+      'Overall Position', 'Pass/Failure Overall', 'Compile Results per% wise',
+      'Summary of all Terms', 'Monthly Test 1', 'Monthly Test 2', 'Monthly Test 3',
+    ].some(match);
+
+    const showType2 = [
+      'Set Terms and Subjects', 'Print Position Holders', 'Progress Reports',
+      'Progress Report History', 'Print Progress Report Cards',
+    ].some(match);
+
+    const showType3 = ['Make Progress Reports', 'Subjects/Marks'].some(match);
+    const showType4 = ['Quick Progress Reports'].some(match);
+    const showMisc = [
+      'Weekly Test', 'General Test', 'Board Result', 'Subject Wise Test', 'Conduct Assessment',
+    ].some(match);
+    const anyVisible = showSetting || showType1 || showType2 || showType3 || showType4 || showMisc;
 
     return (
-      <div className="bg-[#f1f6bc] border-2 border-[#b5be70] rounded-2xl p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c3cc78] pb-2.5">
+      <div className="space-y-5 max-w-[1500px] mx-auto">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">Examination Modules</h1>
-            <p className="text-xs text-slate-700">Subjects, Remarks, Grading, Award Lists, Datesheets, Roll No. Slips &amp; Report Cards</p>
+            <h1 className="text-xl font-bold text-slate-900">Examination — Module Directory</h1>
+            <p className="text-xs text-slate-500">
+              Subjects, remarks, grading, award lists, datesheets, roll no. slips, and report cards.
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={() => openWorkbench('Term 1')}
-            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm"
-          >
-            <Award className="w-4 h-4" /> Quick Marks Entry &amp; Report Card
-          </button>
+          <div className="flex items-center gap-2.5 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={hubFilter}
+                onChange={(e) => setHubFilter(e.target.value)}
+                placeholder="Filter exam modules..."
+                className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => openWorkbench('Term 1')}
+              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
+            >
+              <Award className="w-4 h-4" /> Quick Marks Entry
+            </button>
+          </div>
         </div>
 
-        {/* Top Row: Setting + Report card (Type 1) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          {/* Setting Column */}
-          <div className="lg:col-span-4 bg-[#e8eeaa] border border-[#b5be70] rounded-xl p-3 space-y-2">
-            <div className="text-xs font-extrabold text-slate-900 uppercase tracking-wide border-b border-[#c3cc78] pb-1">
-              Setting
-            </div>
-            <MenuBtn icon={BookOpen} label="1. Add Subjects/Maximum Marks" onClick={() => setView('add-subjects')} accent="text-emerald-700" />
-            <MenuBtn icon={MessageSquareText} label="2. Set Remarks" onClick={() => setView('set-remarks')} accent="text-teal-700" />
-            <MenuBtn icon={Sliders} label="3. Set Grading" onClick={() => setView('set-grading')} accent="text-indigo-700" />
-            <MenuBtn icon={ListChecks} label="4. Make Student's Award List" onClick={() => setView('award-list')} accent="text-amber-700" />
-            <MenuBtn icon={CalendarDays} label="5. Datesheet/Roll No. Slip" onClick={() => setView('datesheet')} accent="text-blue-700" />
+        {!anyVisible ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
+            No exam modules match &ldquo;{hubFilter}&rdquo;.
           </div>
-
-          {/* Report card (Type 1) */}
-          <div className="lg:col-span-8 bg-[#e8eeaa] border border-[#b5be70] rounded-xl p-3 space-y-2">
-            <div className="text-xs font-extrabold text-slate-900 uppercase tracking-wide border-b border-[#c3cc78] pb-1">
-              Report card (Type 1)
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {/* Terms */}
-              <div className="space-y-2.5">
-                {(['Term 1', 'Term 2', 'Term 3'] as const).map((t) => (
-                  <div key={t} className="bg-white/60 border border-[#c3cc78] rounded-lg p-2 space-y-1.5">
-                    <MenuBtn icon={ClipboardCheck} label={t} onClick={() => openGrid(t, 'type1')} accent="text-orange-600" />
-                    <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                      <button type="button" onClick={() => openPositions(t, 'positions')} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-300 rounded font-semibold">
-                        Position Holders
-                      </button>
-                      <button type="button" onClick={() => openPositions(t, 'pass_fail')} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-300 rounded font-semibold">
-                        List of Pass/Failure
-                      </button>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {/* Column 1: Settings + Report Card Type 3 & 4 */}
+            {(showSetting || showType3 || showType4) && (
+              <div className="space-y-5">
+                {showSetting && (
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-2 pb-1 border-b border-slate-100">
+                      Setting &amp; Setup
                     </div>
-                    {t === 'Term 3' && (
-                      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                        <button type="button" onClick={() => openPositions('Overall', 'positions')} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-300 rounded font-semibold">
-                          Overall Position
-                        </button>
-                        <button type="button" onClick={() => openPositions('Overall', 'pass_fail')} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-300 rounded font-semibold">
-                          Pass/Failure Overall
-                        </button>
-                      </div>
-                    )}
+                    <div className="space-y-1">
+                      <MenuBtn icon={BookOpen} label="1. Add Subjects/Maximum Marks" onClick={() => setView('add-subjects')} />
+                      <MenuBtn icon={MessageSquareText} label="2. Set Remarks" onClick={() => setView('set-remarks')} />
+                      <MenuBtn icon={Sliders} label="3. Set Grading" onClick={() => setView('set-grading')} />
+                      <MenuBtn icon={ListChecks} label="4. Make Student's Award List" onClick={() => setView('award-list')} />
+                      <MenuBtn icon={CalendarDays} label="5. Datesheet/Roll No. Slip" onClick={() => setView('datesheet')} />
+                    </div>
                   </div>
-                ))}
+                )}
+
+                {showType3 && (
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-2 pb-1 border-b border-slate-100">
+                      Report Card (Type 3)
+                    </div>
+                    <div className="space-y-1">
+                      <MenuBtn icon={ClipboardCheck} label="Make Progress Reports" onClick={() => openGrid('Term 1', 'type3')} />
+                      <MenuBtn icon={BookOpen} label="Subjects/Marks" onClick={() => setView('add-subjects')} />
+                    </div>
+                  </div>
+                )}
+
+                {showType4 && (
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-2 pb-1 border-b border-slate-100">
+                      Report Card (Type 4)
+                    </div>
+                    <div className="space-y-1">
+                      <MenuBtn icon={ClipboardCheck} label="Quick Progress Reports" onClick={() => openGrid('Quick Progress', 'type4')} />
+                    </div>
+                  </div>
+                )}
               </div>
+            )}
 
-              {/* Compile + Monthly Tests */}
-              <div className="space-y-2">
-                <MenuBtn icon={BarChart3} label="Compile Results per% wise" onClick={() => setView('compile')} accent="text-slate-800" />
-                <MenuBtn icon={FileSpreadsheet} label="Summary of all Terms" onClick={() => setView('summary')} accent="text-slate-800" />
-                <MenuBtn icon={ClipboardCheck} label="Monthly Test 1" onClick={() => openGrid('Monthly Test 1', 'type1')} accent="text-orange-600" />
-                <MenuBtn icon={ClipboardCheck} label="Monthly Test 2" onClick={() => openGrid('Monthly Test 2', 'type1')} accent="text-orange-600" />
-                <MenuBtn icon={ClipboardCheck} label="Monthly Test 3" onClick={() => openGrid('Monthly Test 3', 'type1')} accent="text-orange-600" />
+            {/* Column 2: Report Card Type 1 (Terms & Monthly Tests) */}
+            {showType1 && (
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-2 pb-1 border-b border-slate-100">
+                  Report Card (Type 1)
+                </div>
+                <div className="space-y-2">
+                  {(['Term 1', 'Term 2', 'Term 3'] as const).map((t) => {
+                    const showT = match(t) || match('Position Holders') || match('List of Pass/Failure') || (t === 'Term 3' && (match('Overall Position') || match('Pass/Failure Overall')));
+                    if (!showT) return null;
+                    return (
+                      <div key={t} className="bg-slate-50/70 border border-slate-100 rounded-xl p-2 space-y-1.5">
+                        <MenuBtn icon={ClipboardCheck} label={t} onClick={() => openGrid(t, 'type1')} />
+                        <div className="grid grid-cols-2 gap-1.5 px-1 text-[11px]">
+                          <button type="button" onClick={() => openPositions(t, 'positions')} className="px-2 py-1 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 rounded-lg font-medium text-slate-600 transition">
+                            Position Holders
+                          </button>
+                          <button type="button" onClick={() => openPositions(t, 'pass_fail')} className="px-2 py-1 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 rounded-lg font-medium text-slate-600 transition">
+                            Pass / Failure
+                          </button>
+                        </div>
+                        {t === 'Term 3' && (
+                          <div className="grid grid-cols-2 gap-1.5 px-1 text-[11px]">
+                            <button type="button" onClick={() => openPositions('Overall', 'positions')} className="px-2 py-1 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 rounded-lg font-medium text-slate-600 transition">
+                              Overall Position
+                            </button>
+                            <button type="button" onClick={() => openPositions('Overall', 'pass_fail')} className="px-2 py-1 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 rounded-lg font-medium text-slate-600 transition">
+                              Overall Pass/Fail
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <div className="pt-1 border-t border-slate-100 space-y-1">
+                    <MenuBtn icon={BarChart3} label="Compile Results per% wise" onClick={() => setView('compile')} />
+                    <MenuBtn icon={FileSpreadsheet} label="Summary of all Terms" onClick={() => setView('summary')} />
+                    <MenuBtn icon={ClipboardCheck} label="Monthly Test 1" onClick={() => openGrid('Monthly Test 1', 'type1')} />
+                    <MenuBtn icon={ClipboardCheck} label="Monthly Test 2" onClick={() => openGrid('Monthly Test 2', 'type1')} />
+                    <MenuBtn icon={ClipboardCheck} label="Monthly Test 3" onClick={() => openGrid('Monthly Test 3', 'type1')} />
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        </div>
+            )}
 
-        {/* Middle Row: Report card (Type 2, Type 3, Type 4) */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-6 bg-[#e8eeaa] border border-[#b5be70] rounded-xl p-3 space-y-2">
-            <div className="text-xs font-extrabold text-slate-900 uppercase tracking-wide border-b border-[#c3cc78] pb-1">
-              Report card (Type 2)
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <MenuBtn icon={BookOpen} label="Set Terms and Subjects" onClick={() => setView('add-subjects')} accent="text-amber-700" />
-              <MenuBtn icon={Trophy} label="Print Position Holders" onClick={() => openPositions('Term 1', 'positions')} accent="text-amber-600" />
-              <MenuBtn icon={BarChart3} label="Progress Reports" onClick={() => openGrid('Progress Reports', 'type2')} accent="text-sky-700" />
-              <MenuBtn icon={History} label="Progress Report History" onClick={() => openPositions('Overall', 'history')} accent="text-indigo-700" />
-              <div className="sm:col-span-2">
-                <MenuBtn icon={Printer} label="Print Progress Report Cards" onClick={() => openGrid('Term 1', 'type2')} accent="text-slate-800" />
+            {/* Column 3: Report Card Type 2 + Miscellaneous Tests */}
+            {(showType2 || showMisc) && (
+              <div className="space-y-5">
+                {showType2 && (
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-2 pb-1 border-b border-slate-100">
+                      Report Card (Type 2)
+                    </div>
+                    <div className="space-y-1">
+                      <MenuBtn icon={BookOpen} label="Set Terms and Subjects" onClick={() => setView('add-subjects')} />
+                      <MenuBtn icon={Trophy} label="Print Position Holders" onClick={() => openPositions('Term 1', 'positions')} />
+                      <MenuBtn icon={BarChart3} label="Progress Reports" onClick={() => openGrid('Progress Reports', 'type2')} />
+                      <MenuBtn icon={History} label="Progress Report History" onClick={() => openPositions('Overall', 'history')} />
+                      <MenuBtn icon={Printer} label="Print Progress Report Cards" onClick={() => openGrid('Term 1', 'type2')} />
+                    </div>
+                  </div>
+                )}
+
+                {showMisc && (
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-2 pb-1 border-b border-slate-100">
+                      Miscellaneous Tests
+                    </div>
+                    <div className="space-y-1">
+                      <MenuBtn icon={CalendarDays} label="Weekly Test" onClick={() => openGrid('Weekly Test', 'weekly')} />
+                      <MenuBtn icon={CheckSquare} label="General Test" onClick={() => openGrid('General Test', 'weekly')} />
+                      <MenuBtn icon={ClipboardCheck} label="Board Result" onClick={() => openGrid('Board Result', 'board')} />
+                      <MenuBtn icon={BookOpen} label="Subject Wise Test" onClick={() => openGrid('Subject Wise Test', 'weekly')} />
+                      <MenuBtn icon={MessageSquareText} label="Conduct Assessment" onClick={() => setView('conduct')} />
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
           </div>
-
-          <div className="md:col-span-3 bg-[#e8eeaa] border border-[#b5be70] rounded-xl p-3 space-y-2">
-            <div className="text-xs font-extrabold text-slate-900 uppercase tracking-wide border-b border-[#c3cc78] pb-1">
-              Report card (Type 3)
-            </div>
-            <MenuBtn icon={ClipboardCheck} label="Make Progress Reports" onClick={() => openGrid('Term 1', 'type3')} accent="text-orange-600" />
-            <MenuBtn icon={BookOpen} label="Subjects/Marks" onClick={() => setView('add-subjects')} accent="text-amber-700" />
-          </div>
-
-          <div className="md:col-span-3 bg-[#e8eeaa] border border-[#b5be70] rounded-xl p-3 space-y-2">
-            <div className="text-xs font-extrabold text-slate-900 uppercase tracking-wide border-b border-[#c3cc78] pb-1">
-              Report card (Type 4)
-            </div>
-            <MenuBtn icon={ClipboardCheck} label="Quick Progress Reports" onClick={() => openGrid('Quick Progress', 'type4')} accent="text-orange-600" />
-          </div>
-        </div>
-
-        {/* Bottom Row: Miscellaneous Test */}
-        <div className="bg-[#e8eeaa] border border-[#b5be70] rounded-xl p-3 space-y-2">
-          <div className="text-xs font-extrabold text-slate-900 uppercase tracking-wide border-b border-[#c3cc78] pb-1">
-            Miscellaneous Test
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-            <MenuBtn icon={CalendarDays} label="Weekly Test" onClick={() => openGrid('Weekly Test', 'weekly')} accent="text-red-700" />
-            <MenuBtn icon={CheckSquare} label="General Test" onClick={() => openGrid('General Test', 'weekly')} accent="text-emerald-700" />
-            <MenuBtn icon={ClipboardCheck} label="Board Result" onClick={() => openGrid('Board Result', 'board')} accent="text-orange-600" />
-            <MenuBtn icon={BookOpen} label="Subject Wise Test" onClick={() => openGrid('Subject Wise Test', 'weekly')} accent="text-amber-700" />
-            <MenuBtn icon={MessageSquareText} label="Conduct Assessment" onClick={() => setView('conduct')} accent="text-teal-700" />
-          </div>
-        </div>
+        )}
       </div>
     );
   }

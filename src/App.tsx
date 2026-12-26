@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { Dashboard } from './pages/Dashboard';
 import { StudentsRecordMenu } from './pages/StudentsRecordMenu';
+import { EntryTestModule } from './pages/EntryTestModule';
 import { InstitutionsAccountMenu } from './pages/InstitutionsAccountMenu';
 import { DefineFee } from './pages/DefineFee';
 import { MakeFeeBill } from './pages/MakeFeeBill';
@@ -51,6 +52,7 @@ import { FeeRegister } from './pages/FeeRegister';
 import { Attendance } from './pages/Attendance';
 import { Exams } from './pages/Exams';
 import { StaffTimetable } from './pages/StaffTimetable';
+import { StaffPayrollPage } from './payroll/StaffPayrollPage';
 import { Certificates } from './pages/Certificates';
 import { LibraryVisitors } from './pages/LibraryVisitors';
 import { Settings } from './pages/Settings';
@@ -95,6 +97,7 @@ const NAV_ITEMS = [
   { id: 'institutions-account', label: "Institution's Account", icon: Wallet },
   { id: 'attendance', label: 'Attendance', icon: CalendarCheck },
   { id: 'exams', label: 'Examination Modules', icon: Award },
+  { id: 'entry-test', label: 'Entry Test', icon: FileCheck2 },
   { id: 'timetable', label: 'Timetable', icon: Clock },
   { id: 'certificates', label: 'Certificates & Letters', icon: FileCheck2 },
   { id: 'book-pos', label: 'Book Selling POS & Khata', icon: ShoppingCart },
@@ -135,6 +138,17 @@ export default function App() {
       return false;
     }
   });
+
+  useEffect(() => {
+    if (isStandaloneSubWindow) return;
+    const onUnload = () => {
+      try {
+        sessionStorage.removeItem('smp_unlocked');
+      } catch {}
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, []);
   const [liveUpdateState, setLiveUpdateState] = useState<any>(null);
   const [hideUpdateBanner, setHideUpdateBanner] = useState(false);
   const [whatsappUrl, setWhatsappUrl] = useState('https://web.whatsapp.com');
@@ -719,6 +733,7 @@ export default function App() {
           <ErrorBoundary resetKey={activeTab} onResetToDashboard={() => setActiveTab('dashboard')}>
           {activeTab === 'dashboard' && <Dashboard onNavigate={setActiveTab} />}
           {activeTab === 'students-record' && <StudentsRecordMenu onNavigate={setActiveTab} />}
+          {activeTab === 'entry-test' && <EntryTestModule />}
           {activeTab === 'institutions-account' && <InstitutionsAccountMenu onNavigate={setActiveTab} />}
           {activeTab === 'define-fee' && <DefineFee onBack={() => setActiveTab('institutions-account')} />}
           {activeTab === 'make-fee-bill' && <MakeFeeBill onBack={() => setActiveTab('institutions-account')} />}
@@ -751,7 +766,7 @@ export default function App() {
           {activeTab === 'attendance' && <Attendance />}
           {activeTab === 'exams' && <Exams />}
           {activeTab === 'timetable' && <StaffTimetable mode="timetable" />}
-          {activeTab === 'staff' && <StaffTimetable mode="staff" />}
+          {activeTab === 'staff' && <StaffPayrollPage onBack={() => setActiveTab('institutions-account')} />}
           {activeTab === 'certificates' && <Certificates />}
           {activeTab === 'library' && <LibraryVisitors mode="library" />}
           {activeTab === 'visitors' && <LibraryVisitors mode="visitors" />}

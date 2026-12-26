@@ -108,6 +108,19 @@ export type VoucherTemplateId =
   | 'british_international'
   | 'ib_royal';
 
+export interface GoogleDriveBackupConfig {
+  enabled: boolean;
+  driveFolderPath: string;
+  branchName: string;
+  autoBackupOnClose: boolean;
+  keepDays: number;
+  lastBackupAt: string;
+  lastBackupFile: string;
+  lastBackupSize: number;
+  lastStatus: string;
+  lastError: string;
+}
+
 export interface FeeBillSettings {
   bill_heading: string;
   secondary_bank_text: string;
@@ -370,6 +383,8 @@ declare global {
       saveDefineFee: (payload: { config: any; rows: any[] }) => Promise<any>;
       getFeeBillSettings: () => Promise<FeeBillSettings>;
       saveFeeBillSettings: (cfg: Partial<FeeBillSettings>) => Promise<any>;
+      getModuleStore: (key: string) => Promise<any>;
+      setModuleStore: (payload: { key: string; data: any }) => Promise<{ ok: boolean }>;
       listFeeBillsDetailed: (payload: { month_name: string; session?: string; include_left?: boolean }) => Promise<FeeBillDetailedRow[]>;
       saveFeeBillsBatch: (payload: { month_name: string; session: string; rows: FeeBillDetailedRow[] }) => Promise<{ saved: number }>;
       getFeePaymentHistory: (payload: { admission_no: number; session?: string }) => Promise<{ month: string; short: string; total: number; paid: number; balance: number; status: string }[]>;
@@ -402,6 +417,12 @@ declare global {
       backupNow: () => Promise<{ ok: boolean; dbPath?: string; dailyDir?: string; dailyPath?: string }>;
       backupToWhatsApp: () => Promise<{ ok: boolean; filePath?: string; waWebUrl?: string }>;
       backupToGmail: () => Promise<{ ok: boolean; filePath?: string }>;
+      getGoogleDriveBackup: () => Promise<{ config: GoogleDriveBackupConfig; detectedDrives: string[] }>;
+      saveGoogleDriveBackupConfig: (partial: Partial<GoogleDriveBackupConfig>) => Promise<{ ok: boolean; config: GoogleDriveBackupConfig; detectedDrives: string[] }>;
+      chooseGoogleDriveFolder: () => Promise<{ canceled?: boolean; config?: GoogleDriveBackupConfig; detectedDrives?: string[] }>;
+      backupToGoogleDrive: () => Promise<{ ok: boolean; filePath?: string; latestPath?: string; sizeBytes?: number; error?: string; config?: GoogleDriveBackupConfig }>;
+      openGoogleDriveFolder: () => Promise<{ ok: boolean; opened: 'folder' | 'web' }>;
+      restoreFromGoogleDrive: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
       restoreBackup: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
       restoreBackupBuffer: (payload: { base64: string; fileName?: string }) => Promise<{ ok: boolean }>;
       getExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string }) => Promise<any[]>;

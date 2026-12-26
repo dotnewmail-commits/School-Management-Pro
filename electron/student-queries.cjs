@@ -21,6 +21,11 @@ function ensureStudentNicColumns(db) {
   if (!cols.has('father_nic')) {
     db.getDb().run("ALTER TABLE students ADD COLUMN father_nic TEXT DEFAULT ''");
   }
+  try {
+    db.getDb().run(
+      "UPDATE students SET father_nic = b_form_nic WHERE (father_nic IS NULL OR TRIM(father_nic) = '') AND COALESCE(TRIM(b_form_nic), '') <> ''"
+    );
+  } catch {}
 }
 
 function getStudentMeta(db) {

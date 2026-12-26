@@ -829,15 +829,28 @@ export const FeeBillPrintView: React.FC<Props> = ({
       `}</style>
       <PageSetupBar
         title={challanList.length > 1 ? `${titleLabel} — ${challanList.length} Students (${month})` : titleLabel}
-        documentTitle={
-          isChallan && challanList.length === 1
-            ? buildStudentDocTitle(challanList[0], `Fee Voucher (${month})`)
-            : isChallan && challanList.length > 1
-              ? `${titleLabel} - ${month} (${challanList.length} Students)`
-              : rows.length === 1
-                ? buildStudentDocTitle(rows[0], `${titleLabel} (${month})`)
-                : `${titleLabel} - ${month}`
-        }
+        documentTitle={(() => {
+          const getBatchClassLabel = (list: FeeBillDetailedRow[]) => {
+            if (!list.length) return '';
+            const fullClasses = Array.from(new Set(list.map((r) => `${r.class_name || ''} ${r.section || ''}`.trim()).filter(Boolean)));
+            if (fullClasses.length === 1) return fullClasses[0];
+            const baseClasses = Array.from(new Set(list.map((r) => String(r.class_name || '').trim()).filter(Boolean)));
+            if (baseClasses.length === 1) return baseClasses[0];
+            return 'All Classes';
+          };
+          if (isChallan && challanList.length === 1) {
+            return buildStudentDocTitle(challanList[0], `Fee Voucher (${month})`);
+          }
+          if (isChallan && challanList.length > 1) {
+            const clsLabel = getBatchClassLabel(challanList);
+            return `${clsLabel} - ${titleLabel} - ${month} (${challanList.length} Students)`;
+          }
+          if (rows.length === 1) {
+            return buildStudentDocTitle(rows[0], `${titleLabel} (${month})`);
+          }
+          const clsLabel = getBatchClassLabel(rows);
+          return clsLabel ? `${clsLabel} - ${titleLabel} - ${month}` : `${titleLabel} - ${month}`;
+        })()}
         pdfMeta={{
           doc_type: isReceipt ? 'RECEIPT_VOUCHER' : isChallan ? 'FEE_VOUCHER' : printType.toUpperCase(),
           admission_no: isChallan && challanList.length === 1 ? challanList[0].admission_no : 0,

@@ -74,6 +74,34 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
 
+  // When closing the main window, run Google Drive auto-backup (if enabled), close ALL child/popup windows, clear session login, and quit cleanly
+  mainWindow.on('close', () => {
+    try {
+      const cfg = getGDriveConfig();
+      if (cfg.enabled && cfg.autoBackupOnClose && cfg.driveFolderPath && fs.existsSync(cfg.driveFolderPath)) {
+        runGoogleDriveBackup();
+      }
+    } catch {}
+    try {
+      session.defaultSession.clearStorageData({ storages: ['sessionstorage'] }).catch(() => {});
+    } catch {}
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win !== mainWindow && !win.isDestroyed()) {
+        try { win.destroy(); } catch {}
+      }
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        try { win.destroy(); } catch {}
+      }
+    }
+    app.quit();
+  });
+
   const isDev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
   if (isDev) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -371,6 +399,156 @@ function setupAutoUpdater() {
   }, 5 * 60 * 1000);
 }
 
+function getGDriveConfigPath() {
+  return path.join(app.getPath('userData'), 'google-drive-backup.json');
+}
+
+function getGDriveConfig() {
+  const defaults = {
+    enabled: false,
+    driveFolderPath: '',
+    branchName: 'Main Branch',
+    autoBackupOnClose: true,
+    keepDays: 30,
+    lastBackupAt: '',
+    lastBackupFile: '',
+    lastBackupSize: 0,
+    lastStatus: '',
+    lastError: '',
+  };
+  try {
+    const p = getGDriveConfigPath();
+    if (fs.existsSync(p)) {
+      return { ...defaults, ...JSON.parse(fs.readFileSync(p, 'utf8')) };
+    }
+  } catch {}
+  return defaults;
+}
+
+function saveGDriveConfig(cfg) {
+  try {
+    const p = getGDriveConfigPath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(cfg, null, 2));
+  } catch {}
+}
+
+function detectGoogleDrivePaths() {
+  const found = [];
+  const home = app.getPath('home');
+  const candidates = [
+    path.join(home, 'Google Drive'),
+    path.join(home, 'My Drive'),
+    'G:\\My Drive',
+    'H:\\My Drive',
+    'I:\\My Drive',
+    'J:\\My Drive',
+    'K:\\My Drive',
+    'D:\\Google Drive',
+    'E:\\Google Drive',
+    'F:\\Google Drive',
+  ];
+  // Also scan mounted drive letters D:..Z: for "My Drive"
+  if (process.platform === 'win32') {
+    for (let code = 68; code <= 90; code++) {
+      const letter = String.fromCharCode(code);
+      const p = `${letter}:\\My Drive`;
+      if (!candidates.includes(p)) candidates.push(p);
+    }
+  }
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c) && fs.statSync(c).isDirectory() && !found.includes(c)) {
+        found.push(c);
+      }
+    } catch {}
+  }
+  return found;
+}
+
+function slugBranch(name) {
+  return String(name || 'main-branch')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'main-branch';
+}
+
+function runGoogleDriveBackup() {
+  const cfg = getGDriveConfig();
+  if (!cfg.driveFolderPath) {
+    return { ok: false, error: 'Please select a Google Drive folder first.', config: cfg };
+  }
+  try {
+    fs.mkdirSync(cfg.driveFolderPath, { recursive: true });
+    const snap = db.backupNow();
+    if (!snap.dbPath || !fs.existsSync(snap.dbPath)) {
+      throw new Error('Source database (school.db) not found.');
+    }
+    const slug = slugBranch(cfg.branchName);
+    const today = new Date().toISOString().slice(0, 10);
+    const latestFile = path.join(cfg.driveFolderPath, `school_${slug}_latest.db`);
+    const dailyFile = path.join(cfg.driveFolderPath, `school_${slug}_${today}.db`);
+    const manifestFile = path.join(cfg.driveFolderPath, `school_${slug}_manifest.json`);
+
+    // Atomic copy via temp file so Google Drive never syncs a half-written DB
+    const copyAtomic = (src, dest) => {
+      const tmp = `${dest}.tmp`;
+      fs.copyFileSync(src, tmp);
+      fs.renameSync(tmp, dest);
+    };
+    copyAtomic(snap.dbPath, latestFile);
+    copyAtomic(snap.dbPath, dailyFile);
+
+    // Copy missing/updated photos & assets into subfolders
+    copyMissingDirFiles(path.join(dbBaseDir, 'data', 'photos'), path.join(cfg.driveFolderPath, `photos_${slug}`));
+    copyMissingDirFiles(path.join(dbBaseDir, 'data', 'assets'), path.join(cfg.driveFolderPath, `assets_${slug}`));
+
+    const stat = fs.statSync(dailyFile);
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(manifestFile, JSON.stringify({
+      app: 'School Management Pro',
+      version: app.getVersion(),
+      branchName: cfg.branchName || 'Main Branch',
+      backupDate: today,
+      backupAt: nowIso,
+      latestFile: path.basename(latestFile),
+      dailyFile: path.basename(dailyFile),
+      sizeBytes: stat.size,
+    }, null, 2));
+
+    // Prune old daily snapshots beyond keepDays
+    const keepDays = Math.max(1, Number(cfg.keepDays) || 30);
+    const cutoff = Date.now() - keepDays * 24 * 60 * 60 * 1000;
+    const prefix = `school_${slug}_`;
+    for (const f of fs.readdirSync(cfg.driveFolderPath)) {
+      if (!f.startsWith(prefix) || !f.endsWith('.db') || f === `school_${slug}_latest.db`) continue;
+      const m = f.match(/(\d{4}-\d{2}-\d{2})\.db$/);
+      if (!m) continue;
+      const dt = new Date(`${m[1]}T00:00:00`).getTime();
+      if (!Number.isNaN(dt) && dt < cutoff) {
+        try { fs.unlinkSync(path.join(cfg.driveFolderPath, f)); } catch {}
+      }
+    }
+
+    const updated = {
+      ...cfg,
+      enabled: true,
+      lastBackupAt: nowIso,
+      lastBackupFile: dailyFile,
+      lastBackupSize: stat.size,
+      lastStatus: 'ok',
+      lastError: '',
+    };
+    saveGDriveConfig(updated);
+    return { ok: true, filePath: dailyFile, latestPath: latestFile, sizeBytes: stat.size, config: updated };
+  } catch (err) {
+    const msg = String(err?.message || err);
+    const updated = { ...cfg, lastStatus: 'error', lastError: msg };
+    saveGDriveConfig(updated);
+    return { ok: false, error: msg, config: updated };
+  }
+}
+
 function registerIpcHandlers() {
   // --- DASHBOARD & SETTINGS ---
   ipcMain.handle('system:getDataFolder', () => {
@@ -445,6 +623,75 @@ function registerIpcHandlers() {
     const body = encodeURIComponent(`Assalam-o-Alaikum,\n\nAttached is the School Management Pro major database backup (school.db) saved on ${today}.\n\nFile location: ${snap.dbPath}`);
     await shell.openExternal(`https://mail.google.com/mail/?view=cm&fs=1&su=${su}&body=${body}`);
     return { ok: true, filePath: snap.dbPath };
+  });
+
+  ipcMain.handle('system:getGoogleDriveBackup', () => {
+    const config = getGDriveConfig();
+    const detectedDrives = detectGoogleDrivePaths();
+    return { config, detectedDrives };
+  });
+
+  ipcMain.handle('system:saveGoogleDriveBackupConfig', (_event, partial = {}) => {
+    const cur = getGDriveConfig();
+    const next = {
+      ...cur,
+      ...(typeof partial.enabled === 'boolean' ? { enabled: partial.enabled } : {}),
+      ...(typeof partial.autoBackupOnClose === 'boolean' ? { autoBackupOnClose: partial.autoBackupOnClose } : {}),
+      ...(typeof partial.branchName === 'string' ? { branchName: partial.branchName.trim() || 'Main Branch' } : {}),
+      ...(typeof partial.driveFolderPath === 'string' ? { driveFolderPath: partial.driveFolderPath.trim() } : {}),
+      ...(typeof partial.keepDays === 'number' && partial.keepDays >= 1 ? { keepDays: Math.min(365, Math.round(partial.keepDays)) } : {}),
+    };
+    saveGDriveConfig(next);
+    return { ok: true, config: next, detectedDrives: detectGoogleDrivePaths() };
+  });
+
+  ipcMain.handle('system:chooseGoogleDriveFolder', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const detected = detectGoogleDrivePaths();
+    const cur = getGDriveConfig();
+    const defaultPath = cur.driveFolderPath || detected[0] || dbBaseDir;
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Select Google Drive Backup Folder',
+      defaultPath,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+    const chosen = res.filePaths[0];
+    const next = { ...cur, driveFolderPath: chosen, enabled: true };
+    saveGDriveConfig(next);
+    return { canceled: false, config: next, detectedDrives: detectGoogleDrivePaths() };
+  });
+
+  ipcMain.handle('system:backupToGoogleDrive', () => {
+    return runGoogleDriveBackup();
+  });
+
+  ipcMain.handle('system:openGoogleDriveFolder', async () => {
+    const cfg = getGDriveConfig();
+    if (cfg.driveFolderPath && fs.existsSync(cfg.driveFolderPath)) {
+      await shell.openPath(cfg.driveFolderPath);
+      return { ok: true, opened: 'folder' };
+    }
+    await shell.openExternal('https://drive.google.com/drive/my-drive');
+    return { ok: true, opened: 'web' };
+  });
+
+  ipcMain.handle('system:restoreFromGoogleDrive', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const cfg = getGDriveConfig();
+    const defaultPath = cfg.driveFolderPath && fs.existsSync(cfg.driveFolderPath)
+      ? cfg.driveFolderPath
+      : (detectGoogleDrivePaths()[0] || dbBaseDir);
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Restore Backup from Google Drive (.db)',
+      defaultPath,
+      filters: [{ name: 'SQLite Database Backup', extensions: ['db'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+    const buf = fs.readFileSync(res.filePaths[0]);
+    const out = await db.restoreFromBuffer(buf);
+    return { canceled: false, restoredFrom: res.filePaths[0], ...out };
   });
 
   ipcMain.handle('system:restoreBackup', async (event) => {
@@ -990,6 +1237,8 @@ function registerIpcHandlers() {
   ipcMain.handle('defineFee:save', (_e, payload) => moduleQueries.saveDefineFee(db, payload));
   ipcMain.handle('feeBills:getSettings', () => feeBillQueries.getFeeBillSettings(db));
   ipcMain.handle('feeBills:saveSettings', (_e, cfg) => feeBillQueries.saveFeeBillSettings(db, cfg));
+  ipcMain.handle('moduleStore:get', (_e, key) => db.getModuleStore(key));
+  ipcMain.handle('moduleStore:set', (_e, payload) => db.setModuleStore(payload?.key, payload?.data));
   ipcMain.handle('feeBills:listDetailed', (_e, payload) => feeBillQueries.listFeeBillsDetailed(db, payload));
   ipcMain.handle('feeBills:saveBatch', (_e, payload) => {
     const res = feeBillQueries.saveFeeBillsBatch(db, payload);

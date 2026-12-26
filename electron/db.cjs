@@ -172,6 +172,41 @@ function runBatch(fn) {
   }
 }
 
+function ensureModuleStoreTable() {
+  if (!db) return;
+  db.run(`
+    CREATE TABLE IF NOT EXISTS app_modules_store (
+      store_key TEXT PRIMARY KEY,
+      json_data TEXT NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+function getModuleStore(key) {
+  ensureModuleStoreTable();
+  const row = queryOne('SELECT json_data FROM app_modules_store WHERE store_key = ?', [String(key || '')]);
+  if (!row || !row.json_data) return null;
+  try {
+    return JSON.parse(row.json_data);
+  } catch {
+    return null;
+  }
+}
+
+function setModuleStore(key, data) {
+  ensureModuleStoreTable();
+  const k = String(key || '');
+  const json = JSON.stringify(data ?? null);
+  runSql(
+    `INSERT INTO app_modules_store (store_key, json_data, updated_at)
+     VALUES (?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(store_key) DO UPDATE SET json_data = excluded.json_data, updated_at = CURRENT_TIMESTAMP`,
+    [k, json]
+  );
+  return { ok: true };
+}
+
 module.exports = {
   initDatabase,
   saveDatabase,
@@ -181,6 +216,8 @@ module.exports = {
   queryOne,
   runSql,
   runBatch,
+  getModuleStore,
+  setModuleStore,
   getDb: () => db,
   getDbPath: () => dbPath,
   getDailyDir,

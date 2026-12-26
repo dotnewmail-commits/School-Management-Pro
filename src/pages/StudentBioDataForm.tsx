@@ -304,6 +304,7 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
     setForm({
       ...form,
       ...s,
+      father_nic: s.father_nic || s.b_form_nic || '',
       monthly_fee: Number(s.monthly_fee) || 0,
       discount_subsidy: Number(s.discount_subsidy) || 0,
       admission_fee: Number(s.admission_fee) || 0,
