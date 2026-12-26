@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FeeBillDetailedRow, FeeBillSettings, VoucherTemplateId } from '../types';
 import { getVoucherTemplate, VOUCHER_TEMPLATES } from '../utils/voucherTemplates';
 import { AdmissionBarcode } from './AdmissionBarcode';
@@ -106,6 +106,49 @@ export const FeeBillPrintView: React.FC<Props> = ({
   const challanList = bulkRows && bulkRows.length > 0 ? bulkRows : (activeRow ? [activeRow] : []);
   const isFamilyReport = ['family_detail', 'family_portrait', 'master_family'].includes(printType);
 
+  const [previewPage, setPreviewPage] = useState(1);
+  const [renderAllForPrint, setRenderAllForPrint] = useState(false);
+  const [preparingPrint, setPreparingPrint] = useState(false);
+  const useWindowedPreview = isChallan && challanList.length > 10 && !renderAllForPrint;
+  const visibleChallanList = useMemo(() => {
+    if (!useWindowedPreview) return challanList;
+    const idx = Math.min(Math.max(0, previewPage - 1), challanList.length - 1);
+    return challanList[idx] ? [challanList[idx]] : [];
+  }, [useWindowedPreview, challanList, previewPage]);
+
+  useEffect(() => {
+    setPreviewPage(1);
+    setRenderAllForPrint(false);
+    setPreparingPrint(false);
+  }, [printType, challanList.length]);
+
+  useEffect(() => {
+    const onBefore = () => setRenderAllForPrint((prev) => (prev ? prev : true));
+    const onAfter = () => {
+      setRenderAllForPrint(false);
+      setPreparingPrint(false);
+    };
+    window.addEventListener('beforeprint', onBefore);
+    window.addEventListener('afterprint', onAfter);
+    return () => {
+      window.removeEventListener('beforeprint', onBefore);
+      window.removeEventListener('afterprint', onAfter);
+    };
+  }, []);
+
+  const prepareAllForPrintOrExport = useCallback(async () => {
+    if (isChallan && challanList.length > 10 && !renderAllForPrint) {
+      setPreparingPrint(true);
+      try {
+        await new Promise((r) => window.setTimeout(r, 20));
+        setRenderAllForPrint(true);
+        await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => window.setTimeout(r, 80))));
+      } finally {
+        setPreparingPrint(false);
+      }
+    }
+  }, [isChallan, challanList.length, renderAllForPrint]);
+
   const defaultPaper: PrintPaperSize =
     printType === 'single' || printType === 'a4_single' || printType === 'family_portrait'
       ? 'A4 portrait'
@@ -123,6 +166,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
   const sheetWrapRef = useRef<HTMLDivElement>(null);
 
   const recalcFitZoom = useCallback(() => {
+    if (renderAllForPrint) return;
     if (!fitToScreen) {
       setPreviewZoom(1);
       return;
@@ -141,8 +185,9 @@ export const FeeBillPrintView: React.FC<Props> = ({
     const containerRect = container.getBoundingClientRect();
     const availH = Math.max(280, containerRect.bottom - Math.max(wrapTop, containerRect.top) - 20);
     const next = Math.max(0.35, Math.min(1, availW / sheetW, availH / sheetH));
-    setPreviewZoom(Math.round(next * 1000) / 1000);
-  }, [fitToScreen]);
+    const rounded = Math.round(next * 1000) / 1000;
+    setPreviewZoom((prev) => (prev === rounded ? prev : rounded));
+  }, [fitToScreen, renderAllForPrint]);
 
   useLayoutEffect(() => {
     recalcFitZoom();
@@ -171,25 +216,52 @@ export const FeeBillPrintView: React.FC<Props> = ({
     setPaperSize(defaultPaper);
   }, [defaultPaper]);
 
+  const admsKey = useMemo(
+    () => (isChallan && printType !== 'empty_bill' && !renderAllForPrint ? Array.from(new Set(visibleChallanList.map((r) => r.admission_no))).join(',') : ''),
+    [isChallan, printType, renderAllForPrint, visibleChallanList]
+  );
+
   useEffect(() => {
-    if (isChallan && challanList.length > 0 && printType !== 'empty_bill') {
-      const adms = Array.from(new Set(challanList.map((r) => r.admission_no)));
-      Promise.all(
-        adms.map((adm) =>
-          window.api
-            .getFeePaymentHistory({ admission_no: adm, session })
-            .then((list) => [adm, list] as [number, typeof list])
-            .catch(() => [adm, []] as [number, { month: string; short: string; total: number; paid: number; balance: number; status: string }[]])
-        )
-      ).then((entries) => {
-        const map: Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string }[]> = {};
-        for (const [adm, list] of entries) map[adm] = list;
-        setHistoryByAdm(map);
-      });
-    } else {
+    if (!admsKey) {
       setHistoryByAdm({});
+      return;
     }
-  }, [isChallan, challanList.map((r) => r.admission_no).join(','), session, printType]);
+    const adms = admsKey.split(',').map(Number).filter((n) => !Number.isNaN(n));
+    if (adms.length === 0) {
+      setHistoryByAdm({});
+      return;
+    }
+
+    let cancelled = false;
+    const CHUNK_SIZE = 12;
+
+    const timer = window.setTimeout(async () => {
+      for (let i = 0; i < adms.length; i += CHUNK_SIZE) {
+        if (cancelled) return;
+        const slice = adms.slice(i, i + CHUNK_SIZE);
+        const entries = await Promise.all(
+          slice.map((adm) =>
+            window.api
+              .getFeePaymentHistory({ admission_no: adm, session })
+              .then((list) => [adm, list] as [number, typeof list])
+              .catch(() => [adm, []] as [number, { month: string; short: string; total: number; paid: number; balance: number; status: string }[]])
+          )
+        );
+        if (cancelled) return;
+        const patch: Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string }[]> = {};
+        for (const [adm, list] of entries) patch[adm] = list;
+        setHistoryByAdm((prev) => (i === 0 ? patch : { ...prev, ...patch }));
+        if (i + CHUNK_SIZE < adms.length) {
+          await new Promise((r) => window.setTimeout(r, 0));
+        }
+      }
+    }, 60);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [admsKey, session]);
 
   const titleLabel =
     printType === 'bank3' ? 'Fee Bill (3 Copies — Bank Challan)' :
@@ -485,14 +557,16 @@ export const FeeBillPrintView: React.FC<Props> = ({
               </tbody>
             </table>
 
-            {/* Fee Rows with faint school watermark */}
+            {/* Fee Rows with faint school watermark (skipped on large bulk runs to prevent PDF compositor hang) */}
             <div className="relative">
-              <img
-                src="/api/asset/mono.jpg"
-                alt=""
-                className="pointer-events-none select-none absolute inset-0 m-auto w-24 h-24 object-contain opacity-[0.12]"
-                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-              />
+              {challanList.length <= 30 && (
+                <img
+                  src="/api/asset/mono.jpg"
+                  alt=""
+                  className="pointer-events-none select-none absolute inset-0 m-auto w-24 h-24 object-contain opacity-[0.12]"
+                  onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                />
+              )}
               <table className="w-full border-collapse relative z-10">
                 <tbody>
                   <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Tuition Fee</td><td className={`${cellPad} text-right font-mono w-[28%]`}>{numZero(r.tuition_fee)}</td></tr>
@@ -739,6 +813,12 @@ export const FeeBillPrintView: React.FC<Props> = ({
 
   return (
     <div ref={containerRef} className="space-y-3 p-3 bg-slate-100 h-full overflow-y-auto print:h-auto print:overflow-visible print:p-0 print:bg-white">
+      {preparingPrint && (
+        <div className="fixed top-4 right-4 z-50 no-print bg-indigo-700 text-white rounded-lg border border-indigo-800 px-4 py-2 shadow-lg flex items-center gap-2.5">
+          <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin shrink-0" />
+          <div className="text-xs font-bold">Preparing {challanList.length} vouchers...</div>
+        </div>
+      )}
       <style>{`
         @media screen {
           .fee-voucher-zoom-wrap { zoom: var(--preview-zoom, 1); }
@@ -789,6 +869,10 @@ export const FeeBillPrintView: React.FC<Props> = ({
             : undefined
         }
         onClose={onClose}
+        externalPage={isChallan && challanList.length > 10 ? previewPage : undefined}
+        externalTotalPages={isChallan && challanList.length > 10 ? challanList.length : undefined}
+        onExternalPageChange={isChallan && challanList.length > 10 ? setPreviewPage : undefined}
+        onBeforePrintOrExport={prepareAllForPrintOrExport}
       />
 
       {isChallan && (
@@ -1080,7 +1164,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 }}
               >
                 <div className="flex flex-wrap items-start justify-start gap-3">
-                  {challanList.map((voucherRow, rowIdx) => (
+                  {visibleChallanList.map((voucherRow, rowIdx) => (
                     <div key={`${voucherRow.admission_no}-${rowIdx}`} className="break-inside-avoid">
                       {renderStudentSlips(voucherRow)}
                     </div>
@@ -1088,7 +1172,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 </div>
               </div>
             ) : (
-              challanList.map((voucherRow, rowIdx) => (
+              visibleChallanList.map((voucherRow, rowIdx) => (
                 <div
                   key={`${voucherRow.admission_no}-${rowIdx}`}
                   className="print-sheet bg-white p-2 border border-slate-300 shadow-sm box-border break-inside-avoid"
@@ -1096,8 +1180,8 @@ export const FeeBillPrintView: React.FC<Props> = ({
                     width: 'fit-content',
                     maxWidth: pageMaxW,
                     margin: 0,
-                    pageBreakAfter: rowIdx < challanList.length - 1 ? 'always' : 'auto',
-                    breakAfter: rowIdx < challanList.length - 1 ? 'page' : 'auto',
+                    pageBreakAfter: rowIdx < visibleChallanList.length - 1 ? 'always' : 'auto',
+                    breakAfter: rowIdx < visibleChallanList.length - 1 ? 'page' : 'auto',
                   }}
                 >
                   {renderStudentSlips(voucherRow)}

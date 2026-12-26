@@ -33,6 +33,10 @@ interface PageSetupBarProps {
   onDocIssued?: (doc: { doc_id: string; version: number; status: string; verification_hash: string; is_reprint?: boolean; is_revised?: boolean; revision_note?: string }) => void;
   whatsappPhone?: string;
   whatsappText?: string;
+  externalPage?: number;
+  externalTotalPages?: number;
+  onExternalPageChange?: (page: number) => void;
+  onBeforePrintOrExport?: () => Promise<void> | void;
 }
 
 const ZOOM_OPTIONS = [50, 75, 100, 125, 150, 200];
@@ -42,7 +46,7 @@ function getScrollParent(el: HTMLElement | null): HTMLElement | Window {
   while (node) {
     const style = window.getComputedStyle(node);
     const overflowY = style.overflowY;
-    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight >= node.clientHeight) {
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 4) {
       return node;
     }
     node = node.parentElement;
@@ -60,7 +64,12 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   onDocIssued,
   whatsappPhone,
   whatsappText,
+  externalPage,
+  externalTotalPages,
+  onExternalPageChange,
+  onBeforePrintOrExport,
 }) => {
+  const isExternalPaged = typeof externalTotalPages === 'number' && externalTotalPages > 1 && typeof onExternalPageChange === 'function';
   const barRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
   const moTimerRef = useRef<number | null>(null);
@@ -193,13 +202,18 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
         if (sheets.length > 1) {
           const scrollerTop = scroller === window ? 0 : (scroller as HTMLElement).getBoundingClientRect().top;
           const barOffset = bar.getBoundingClientRect().height + 16;
+          // O(log N) binary search so scrolling 430+ vouchers stays 60fps instant
+          let lo = 0;
+          let hi = sheets.length - 1;
           let activeIdx = 0;
-          for (let i = 0; i < sheets.length; i++) {
-            const rect = sheets[i].getBoundingClientRect();
-            if (rect.top - scrollerTop <= barOffset + 100) {
-              activeIdx = i;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const rect = sheets[mid].getBoundingClientRect();
+            if (rect.top - scrollerTop <= barOffset + 120) {
+              activeIdx = mid;
+              lo = mid + 1;
             } else {
-              break;
+              hi = mid - 1;
             }
           }
           const nextPage = activeIdx + 1;
@@ -227,7 +241,19 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
     };
   }, [singlePageMode, getSheets]);
 
+  const displayedPage = isExternalPaged ? Math.min(Math.max(1, externalPage || 1), externalTotalPages!) : currentPage;
+  const displayedTotal = isExternalPaged ? externalTotalPages! : totalPages;
+
   const goToPage = (target: number) => {
+    if (isExternalPaged) {
+      const clamped = Math.min(Math.max(1, target), externalTotalPages!);
+      onExternalPageChange!(clamped);
+      const scroller = getScrollParent(barRef.current);
+      if (scroller !== window) (scroller as HTMLElement).scrollTop = 0;
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      document.documentElement.scrollTop = 0;
+      return;
+    }
     const clamped = Math.min(Math.max(1, target), totalPages);
     setCurrentPage(clamped);
     const bar = barRef.current;
@@ -236,22 +262,30 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
     const sheets = getSheets();
     const scroller = getScrollParent(bar);
 
+    const scrollToTopInstant = () => {
+      if (scroller !== window) (scroller as HTMLElement).scrollTop = 0;
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      document.documentElement.scrollTop = 0;
+    };
+
+    if (clamped === 1) {
+      if (singlePageMode) {
+        scrollToTopInstant();
+        return;
+      }
+      scrollToTopInstant();
+      return;
+    }
+
     if (sheets.length > 1) {
       if (singlePageMode) {
-        if (scroller === window) window.scrollTo({ top: 0, behavior: 'smooth' });
-        else (scroller as HTMLElement).scrollTo({ top: 0, behavior: 'smooth' });
+        scrollToTopInstant();
         return;
       }
       const el = sheets[clamped - 1];
       if (!el) return;
-      if (scroller === window) {
-        const y = el.getBoundingClientRect().top + window.scrollY - (bar.offsetHeight + 12);
-        window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
-      } else {
-        const container = scroller as HTMLElement;
-        const y = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - (bar.offsetHeight + 12);
-        container.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
-      }
+      // Use instant scrollIntoView so 430+ voucher jumps never stall/hang Chromium smooth scroll
+      el.scrollIntoView({ behavior: 'auto', block: 'start' });
       return;
     }
 
@@ -261,9 +295,9 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
     const step = Math.max(viewH * 0.85, 200);
     const targetTop = clamped >= totalPages ? Math.max(0, scrollH - viewH) : Math.max(0, (clamped - 1) * step);
     if (scroller === window) {
-      window.scrollTo({ top: targetTop, behavior: 'smooth' });
+      window.scrollTo({ top: targetTop, behavior: 'auto' });
     } else {
-      (scroller as HTMLElement).scrollTo({ top: targetTop, behavior: 'smooth' });
+      (scroller as HTMLElement).scrollTop = targetTop;
     }
   };
 
@@ -289,10 +323,12 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
       <style>{`
         @media print {
           @page { size: ${paperSize}; margin: 5mm; }
+          .print-sheet { content-visibility: visible !important; box-shadow: none !important; border: none !important; }
           .print-sheet[data-preview-hidden="true"] { display: block !important; }
           .print-sheet[data-preview-zoomed="true"] { zoom: 1 !important; }
         }
         @media screen {
+          .print-sheet { scroll-margin-top: 72px; }
           .print-sheet[data-preview-hidden="true"] { display: none !important; }
           ${zoomPct !== 100 ? `.print-sheet[data-preview-zoomed="true"] { zoom: ${zoomPct / 100}; }` : ''}
         }
@@ -319,7 +355,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
         <div className="flex items-center gap-1 bg-slate-100 border border-slate-300 rounded-lg px-1.5 py-0.5 text-xs">
           <button
             type="button"
-            disabled={currentPage <= 1}
+            disabled={displayedPage <= 1}
             onClick={() => goToPage(1)}
             className="p-1 rounded hover:bg-white disabled:opacity-35 disabled:hover:bg-transparent text-slate-800"
             title="First Page"
@@ -328,8 +364,8 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           </button>
           <button
             type="button"
-            disabled={currentPage <= 1}
-            onClick={() => goToPage(currentPage - 1)}
+            disabled={displayedPage <= 1}
+            onClick={() => goToPage(displayedPage - 1)}
             className="p-1 rounded hover:bg-white disabled:opacity-35 disabled:hover:bg-transparent text-slate-800"
             title="Previous Page"
           >
@@ -339,7 +375,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           <button
             type="button"
             onClick={() => setSinglePageMode((v) => !v)}
-            disabled={sheetCount <= 1}
+            disabled={isExternalPaged || sheetCount <= 1}
             className={`p-1 rounded transition disabled:opacity-35 ${
               singlePageMode
                 ? 'bg-indigo-600 text-white hover:bg-indigo-700'
@@ -350,13 +386,13 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             <Copy className="w-3.5 h-3.5" />
           </button>
           <span className="px-1.5 font-mono font-bold text-[11px] text-slate-700 min-w-[52px] text-center" title="Current page / Total pages">
-            {currentPage} / {totalPages}
+            {displayedPage} / {displayedTotal}
           </span>
           <div className="w-px h-4 bg-slate-300 mx-0.5" />
           <button
             type="button"
-            disabled={currentPage >= totalPages}
-            onClick={() => goToPage(currentPage + 1)}
+            disabled={displayedPage >= displayedTotal}
+            onClick={() => goToPage(displayedPage + 1)}
             className="p-1 rounded hover:bg-white disabled:opacity-35 disabled:hover:bg-transparent text-slate-800"
             title="Next Page"
           >
@@ -364,8 +400,8 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           </button>
           <button
             type="button"
-            disabled={currentPage >= totalPages}
-            onClick={() => goToPage(totalPages)}
+            disabled={displayedPage >= displayedTotal}
+            onClick={() => goToPage(displayedTotal)}
             className="p-1 rounded hover:bg-white disabled:opacity-35 disabled:hover:bg-transparent text-slate-800"
             title="Last Page (End)"
           >
@@ -402,6 +438,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             onClick={async () => {
               setSavingPdf(true);
               try {
+                await onBeforePrintOrExport?.();
                 await bumpPrintVersion('PDF_EXPORT');
                 const res = await window.api.savePdf({ title: documentTitle || title, paperSize });
                 if (res?.browserPrint) {
@@ -425,6 +462,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             onClick={async () => {
               setSavingPdf(true);
               try {
+                await onBeforePrintOrExport?.();
                 await bumpPrintVersion('WHATSAPP_PDF');
                 const res = await window.api.exportPdfForWhatsApp({
                   title: documentTitle || title,
@@ -455,6 +493,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           </button>
           <button
             onClick={async () => {
+              await onBeforePrintOrExport?.();
               await bumpPrintVersion('PRINT');
               printWithTitle(documentTitle);
             }}

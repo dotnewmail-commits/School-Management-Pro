@@ -57,10 +57,48 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
           background: 'linear-gradient(155deg, #09172a 0%, #0d3b4c 52%, #0f7b6c 100%)',
         }}
       >
-        {/* Subtle geometric glow */}
+        {/* Animated emerald & teal ambient glow (smoothly fades & drifts) */}
+        <style>{`
+          @keyframes emeraldDriftA {
+            0%, 100% {
+              transform: translate3d(0, 0, 0) scale(1);
+              opacity: 0.22;
+            }
+            35% {
+              transform: translate3d(-120px, -110px, 0) scale(1.22);
+              opacity: 0.42;
+            }
+            70% {
+              transform: translate3d(-40px, -210px, 0) scale(0.95);
+              opacity: 0.16;
+            }
+          }
+          @keyframes emeraldDriftB {
+            0%, 100% {
+              transform: translate3d(0, 0, 0) scale(0.95);
+              opacity: 0.1;
+            }
+            50% {
+              transform: translate3d(110px, 120px, 0) scale(1.25);
+              opacity: 0.3;
+            }
+          }
+        `}</style>
         <div
-          className="absolute -bottom-24 -right-24 w-80 h-80 rounded-full opacity-20 pointer-events-none"
-          style={{ background: 'radial-gradient(circle, #34d399 0%, transparent 70%)' }}
+          className="absolute -bottom-24 -right-24 w-[28rem] h-[28rem] rounded-full pointer-events-none blur-2xl"
+          style={{
+            background: 'radial-gradient(circle, #34d399 0%, #10b981 35%, transparent 72%)',
+            animation: 'emeraldDriftA 11s ease-in-out infinite',
+            willChange: 'transform, opacity',
+          }}
+        />
+        <div
+          className="absolute -top-20 -left-20 w-[22rem] h-[22rem] rounded-full pointer-events-none blur-2xl"
+          style={{
+            background: 'radial-gradient(circle, #2dd4bf 0%, #059669 40%, transparent 72%)',
+            animation: 'emeraldDriftB 14s ease-in-out infinite',
+            willChange: 'transform, opacity',
+          }}
         />
 
         {/* Top-left Logo (School logo shown only after login) */}
@@ -258,7 +296,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
         </div>
 
         {/* Footer */}
-        <div className="pt-6 text-center text-xs text-slate-400">
+        <div className="pt-6 text-center text-xs font-semibold text-slate-900">
           Developed by Danish Ishaque &nbsp;|&nbsp; Drop Solutions &nbsp;|&nbsp; +92 324 4201147
         </div>
       </div>
