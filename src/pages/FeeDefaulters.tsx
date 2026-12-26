@@ -492,7 +492,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
 
       {/* Table */}
       <div className="flex-1 min-h-0 bg-white border border-slate-500 rounded overflow-auto">
-        <table className="w-full text-xs border-collapse whitespace-nowrap">
+        <table className="w-full min-h-full text-xs border-collapse whitespace-nowrap">
           <thead className="bg-slate-100 sticky top-0 border-b border-slate-400 font-bold text-slate-900">
             <tr>
               <th className="border-r border-slate-300 px-2 py-1.5 text-center">Admission No.</th>
@@ -534,8 +534,13 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
               );
             })}
             {filtered.length === 0 && (
-              <tr>
-                <td colSpan={12} className="py-10 text-center text-slate-400">No students match the selected defaulter filter.</td>
+              <tr className="h-full">
+                <td colSpan={12} className="py-10 text-center text-slate-400 align-middle">No students match the selected defaulter filter.</td>
+              </tr>
+            )}
+            {filtered.length > 0 && (
+              <tr className="h-full pointer-events-none" aria-hidden="true">
+                <td colSpan={12} className="p-0 border-0" />
               </tr>
             )}
           </tbody>

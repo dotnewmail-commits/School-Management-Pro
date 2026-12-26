@@ -410,6 +410,16 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
     [dueRows]
   );
 
+  const allPaidCount = useMemo(
+    () => dueRows.filter((r) => calcBalance(r) <= 0 && (Number(r.paid_amount) || 0) > 0).length,
+    [dueRows]
+  );
+
+  const allZeroFeeCount = useMemo(
+    () => dueRows.filter((r) => calcBalance(r) <= 0 && (Number(r.paid_amount) || 0) === 0).length,
+    [dueRows]
+  );
+
   const billToReceipt = (r: FeeBillDetailedRow, amountOverride?: number, invoiceId = 'PREVIEW'): ReceiptData => {
     const tot = calcTotalDue(r);
     const paid = amountOverride !== undefined ? amountOverride : (Number(r.paid_amount) || 0);
@@ -1254,9 +1264,11 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
               >
                 All Due
               </button>
-              <label className="flex items-center gap-1 text-[11px] font-bold text-slate-700 cursor-pointer ml-auto">
+              <label className="flex items-center gap-1 text-[11px] font-bold text-slate-700 cursor-pointer ml-auto whitespace-nowrap">
                 <input type="checkbox" checked={showPaid} onChange={(e) => setShowPaid(e.target.checked)} />
-                Show Paid ({dueRows.length - allUnpaidCount})
+                {allZeroFeeCount > 0
+                  ? `Show Paid (${allPaidCount}) / Free (${allZeroFeeCount})`
+                  : `Show Paid (${allPaidCount})`}
               </label>
             </div>
 
@@ -1303,11 +1315,13 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                         <td className="px-2 py-0.5 text-center">
                           <button
                             onClick={(e) => { e.stopPropagation(); applySelectionToForm(r); }}
-                            className={`px-2.5 py-0.5 border rounded text-[10px] font-bold ${
-                              isSel ? 'bg-blue-600 text-white border-blue-700' : 'bg-slate-100 hover:bg-blue-100 border-slate-400'
+                            className={`px-2.5 py-0.5 border rounded text-[10px] font-bold text-white whitespace-nowrap transition ${
+                              isSel
+                                ? 'bg-emerald-700 border-emerald-800 ring-2 ring-emerald-300'
+                                : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-700'
                             }`}
                           >
-                            Select
+                            Pay now
                           </button>
                         </td>
                       </tr>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Edit3,
@@ -7,7 +7,9 @@ import {
   MessageCircle,
   MessageSquare,
   Printer,
+  Redo2,
   Save,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
@@ -154,15 +156,100 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
   const [isEditingCells, setIsEditingCells] = useState(false);
   const [editedAdms, setEditedAdms] = useState<Record<number, boolean>>({});
   const [savingEdits, setSavingEdits] = useState(false);
+  const [activeCell, setActiveCell] = useState<{ adm: number; col: string } | null>(null);
+  const [freeOnly, setFreeOnly] = useState(false);
+  const isFullSubsidy = (r: FeeBillDetailedRow) => {
+    const t = Number(r.tuition_fee) || 0;
+    const d = Math.abs(Number(r.discount) || 0);
+    return (t > 0 && d >= t) || String(r.fee_status || '').toLowerCase() === 'free';
+  };
+  const cellEditing = (adm: number, col: string) =>
+    isEditingCells || (activeCell?.adm === adm && activeCell?.col === col);
+  const hasEdits = Object.keys(editedAdms).length > 0;
+  const filteredRef = useRef<FeeBillDetailedRow[]>([]);
+  const undoStackRef = useRef<{ rows: FeeBillDetailedRow[]; edited: Record<number, boolean> }[]>([]);
+  const redoStackRef = useRef<{ rows: FeeBillDetailedRow[]; edited: Record<number, boolean> }[]>([]);
+  const lastUndoCellRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
+  const [histTick, setHistTick] = useState(0);
+
+  const pushUndoSnapshot = (cellKey?: string) => {
+    const now = Date.now();
+    if (cellKey && lastUndoCellRef.current.key === cellKey && now - lastUndoCellRef.current.ts < 800) {
+      lastUndoCellRef.current.ts = now;
+      return;
+    }
+    if (cellKey) lastUndoCellRef.current = { key: cellKey, ts: now };
+    undoStackRef.current = [
+      ...undoStackRef.current.slice(-29),
+      { rows: rows.slice(), edited: { ...editedAdms } },
+    ];
+    redoStackRef.current = [];
+    setHistTick((t) => t + 1);
+  };
+
+  const handleUndo = () => {
+    if (undoStackRef.current.length === 0) return;
+    const prevSnap = undoStackRef.current[undoStackRef.current.length - 1];
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [
+      ...redoStackRef.current.slice(-29),
+      { rows: rows.slice(), edited: { ...editedAdms } },
+    ];
+    setRows(prevSnap.rows);
+    setEditedAdms(prevSnap.edited);
+    setHistTick((t) => t + 1);
+    showToast('Undo applied (Ctrl+Z).', 'info');
+  };
+
+  const handleRedo = () => {
+    if (redoStackRef.current.length === 0) return;
+    const nextSnap = redoStackRef.current[redoStackRef.current.length - 1];
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [
+      ...undoStackRef.current.slice(-29),
+      { rows: rows.slice(), edited: { ...editedAdms } },
+    ];
+    setRows(nextSnap.rows);
+    setEditedAdms(nextSnap.edited);
+    setHistTick((t) => t + 1);
+    showToast('Redo applied (Ctrl+Y).', 'info');
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (undoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (redoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const updateRegCell = (admNo: number, field: keyof FeeBillDetailedRow, rawVal: any) => {
     const normalizedVal =
       field === 'discount'
         ? (Number(rawVal) === 0 || Number.isNaN(Number(rawVal)) ? 0 : -Math.abs(Number(rawVal)))
         : rawVal;
+    const vis = filteredRef.current;
+    const applyAllVisible =
+      field === 'late_fee_fine' && vis.length > 0 && vis[0].admission_no === admNo;
+    const visibleSet = applyAllVisible ? new Set(vis.map((x) => x.admission_no)) : null;
+
+    pushUndoSnapshot(`${admNo}:${String(field)}`);
     setRows((prev) =>
       prev.map((r) => {
-        if (r.admission_no !== admNo) return r;
+        const shouldUpdate = visibleSet ? visibleSet.has(r.admission_no) : r.admission_no === admNo;
+        if (!shouldUpdate) return r;
         const next: FeeBillDetailedRow = { ...r, [field]: normalizedVal };
         const before = calcBefore(next);
         const after = Math.max(0, before + (Number(next.late_fee_fine) || 0));
@@ -170,7 +257,15 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         return { ...next, payable_before: before, payable_after: after, balance: bal };
       })
     );
-    setEditedAdms((prev) => (prev[admNo] ? prev : { ...prev, [admNo]: true }));
+    if (visibleSet) {
+      setEditedAdms((prev) => {
+        const next = { ...prev };
+        visibleSet.forEach((id) => { next[id] = true; });
+        return next;
+      });
+    } else {
+      setEditedAdms((prev) => (prev[admNo] ? prev : { ...prev, [admNo]: true }));
+    }
   };
 
   const handleSaveRegEdits = async () => {
@@ -307,6 +402,8 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
     return Array.from(set);
   }, [transactions]);
 
+  const freeCount = useMemo(() => rows.filter(isFullSubsidy).length, [rows]);
+
   const filtered = useMemo(() => {
     const nf = nicFamilyFilter.trim().toLowerCase();
     const fath = fatherFilter.trim().toLowerCase();
@@ -325,13 +422,14 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
       if (sectionFilter !== 'All' && r.section !== sectionFilter) return false;
       if (feeStatusFilter !== 'All' && r.fee_status !== feeStatusFilter) return false;
       if (levelFilter !== 'All' && r.level !== levelFilter) return false;
+      if (freeOnly && !isFullSubsidy(r)) return false;
       if (receivedByFilter !== 'All') {
         const hasOp = transactions.some((t) => t.admission_no === r.admission_no && (t.received_by || 'Admin') === receivedByFilter);
         if (!hasOp) return false;
       }
       return true;
     });
-  }, [rows, activeFilter, nicFamilyFilter, fatherFilter, nameMobileFilter, admFilter, classFilter, sectionFilter, feeStatusFilter, levelFilter, receivedByFilter, transactions]);
+  }, [rows, activeFilter, nicFamilyFilter, fatherFilter, nameMobileFilter, admFilter, classFilter, sectionFilter, feeStatusFilter, levelFilter, freeOnly, receivedByFilter, transactions]);
 
   const netTotals = useMemo(
     () =>
@@ -360,6 +458,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
     [filtered]
   );
 
+  filteredRef.current = filtered;
   const recoveryPct = netTotals.before > 0 ? ((netTotals.paid / netTotals.before) * 100).toFixed(2) : '0.00';
 
   const selectedRow = useMemo(
@@ -1185,15 +1284,26 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
           );
         })()}
 
-        {/* Income Report / Monthly Fee Detail (frames 354 & 438: DATE rows) */}
+        {/* Income Report / Monthly Fee Detail (exact 1:1 match with attached Monthly Fee Detail PDF) */}
         {(printKind.kind === 'income_report' || printKind.kind === 'monthly_fee_detail') && (() => {
+          const isMonthlyDetail = printKind.kind === 'monthly_fee_detail';
+          const sourceTx = isMonthlyDetail
+            ? transactions.filter((t) => {
+                if (t.month_name && t.month_name !== activeMonth) return false;
+                if (classFilter !== 'All' && t.class_name !== classFilter) return false;
+                if (sectionFilter !== 'All' && (t.section || 'A') !== sectionFilter) return false;
+                if (receivedByFilter !== 'All' && (t.received_by || 'Admin') !== receivedByFilter) return false;
+                return true;
+              })
+            : dateFilteredTx;
           const byDate = new Map<string, FeeTransaction[]>();
-          for (const t of dateFilteredTx) {
+          for (const t of sourceTx) {
             const dKey = toIsoDate(t.pay_date) || t.pay_date;
             if (!byDate.has(dKey)) byDate.set(dKey, []);
             byDate.get(dKey)!.push(t);
           }
           const billMap = new Map(rows.map((r) => [r.admission_no, r]));
+          const yearNum = (session || '2026-2027').split('-')[0] || '2026';
           let nt = 0, nd = 0, na = 0, ne = 0, ns = 0, narr = 0, nf = 0, nr = 0, nb = 0;
 
           return (
@@ -1201,30 +1311,31 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
               <div className="flex items-start justify-between gap-3 mb-2">
                 <img src="/api/asset/mono.jpg" alt="" className="w-12 h-12 object-contain shrink-0" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
                 <div className="flex-1 text-center leading-tight">
-                  <div className="text-base font-bold">{schoolInfo.school_name}</div>
-                  <div className="text-[11px] font-semibold">{schoolInfo.address}</div>
-                  <div className="text-[11px] font-bold mt-0.5">
-                    {printKind.kind === 'income_report'
-                      ? `Income Report (${dateFrom || 'Start'} to ${dateTo || 'End'}) — ${rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`} ${session}`
-                      : `Monthly Fee Detail (${rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`}) — ${dateFrom || 'Start'} to ${dateTo || 'End'}`}
+                  <div className="text-base font-extrabold uppercase tracking-wide">{schoolInfo.school_name}</div>
+                  <div className="text-[10.5px] font-bold">{schoolInfo.address}</div>
+                  {schoolInfo.phone && <div className="text-[9.5px] font-semibold">Phone: {schoolInfo.phone}</div>}
+                  <div className="text-[11px] font-extrabold mt-0.5">
+                    {isMonthlyDetail
+                      ? `Monthly Fee Detail of ${activeMonth}, ${yearNum}`
+                      : `Income Report (${dateFrom || 'Start'} to ${dateTo || 'End'}) — ${rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`} ${session}`}
                   </div>
                 </div>
-                <div className="text-[10px] font-bold shrink-0">Page 1</div>
+                <div className="text-[10px] font-bold shrink-0 self-end">Page 1</div>
               </div>
 
               <table className="w-full border-collapse border border-black text-[9.5px]">
                 <thead>
                   <tr className="bg-white font-bold">
-                    <th className="border border-black p-1 text-left">DATE</th>
-                    <th className="border border-black p-1 text-right">Tuition Fee</th>
-                    <th className="border border-black p-1 text-right">Discount<br />/Subsidy</th>
-                    <th className="border border-black p-1 text-right">Admission<br />Fee</th>
-                    <th className="border border-black p-1 text-right">Annual<br />Exam</th>
-                    <th className="border border-black p-1 text-right">Annual<br />Science</th>
-                    <th className="border border-black p-1 text-right">Arrears</th>
-                    <th className="border border-black p-1 text-right">Late Fee<br />Fine</th>
-                    <th className="border border-black p-1 text-right">Total Received</th>
-                    <th className="border border-black p-1 text-right">Balance</th>
+                    <th className="border border-black p-1 text-center">DATE</th>
+                    <th className="border border-black p-1 text-center leading-tight">Monthly<br />Tuition</th>
+                    <th className="border border-black p-1 text-center leading-tight">Discount<br />/Subsidy</th>
+                    <th className="border border-black p-1 text-center leading-tight">Admission<br />Fee</th>
+                    <th className="border border-black p-1 text-center leading-tight">Annual<br />Exam</th>
+                    <th className="border border-black p-1 text-center leading-tight">Annual<br />Science</th>
+                    <th className="border border-black p-1 text-center">Arrears</th>
+                    <th className="border border-black p-1 text-center leading-tight">Late Fee<br />Fine</th>
+                    <th className="border border-black p-1 text-center">Total Received</th>
+                    <th className="border border-black p-1 text-center">Balance</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1245,7 +1356,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                     nt += dt; nd += dd; na += da; ne += de; ns += ds; narr += darr; nf += df; nr += dr; nb += db;
                     return (
                       <tr key={dKey}>
-                        <td className="border border-black p-1 font-semibold">{fmtLongDate(dKey)}</td>
+                        <td className="border border-black p-1 font-semibold whitespace-nowrap">{fmtLongDate(dKey)}</td>
                         <td className="border border-black p-1 text-right font-mono">{dt || ''}</td>
                         <td className="border border-black p-1 text-right font-mono text-red-700">{dd ? Math.abs(dd) : ''}</td>
                         <td className="border border-black p-1 text-right font-mono">{da || ''}</td>
@@ -1253,7 +1364,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                         <td className="border border-black p-1 text-right font-mono">{ds || ''}</td>
                         <td className="border border-black p-1 text-right font-mono">{darr || ''}</td>
                         <td className="border border-black p-1 text-right font-mono">{df || ''}</td>
-                        <td className="border border-black p-1 text-right font-mono font-bold">{dr}</td>
+                        <td className="border border-black p-1 text-right font-mono font-bold">{dr || ''}</td>
                         <td className="border border-black p-1 text-right font-mono">{db || ''}</td>
                       </tr>
                     );
@@ -1261,7 +1372,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                   <tr className="font-extrabold bg-slate-300">
                     <td className="border border-black p-1 text-center">Net Total</td>
                     <td className="border border-black p-1 text-right font-mono">{nt}</td>
-                    <td className="border border-black p-1 text-right font-mono">{Math.abs(nd)}</td>
+                    <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(nd)}</td>
                     <td className="border border-black p-1 text-right font-mono">{na || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{ne || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{ns || ''}</td>
@@ -1277,8 +1388,9 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
           );
         })()}
 
-        {/* Class wise fee Summary (frame_368: green Total Received & red Balance) */}
+        {/* Class wise fee Summary & Fee Summary All (exact 1:1 match with attached PDF) */}
         {printKind.kind === 'classwise_summary' && (() => {
+          const isAllSummary = !!printKind.allMonths;
           const map = new Map<string, { t: number; d: number; a: number; e: number; s: number; arr: number; f: number; b: number; aft: number; rec: number; bal: number }>();
           for (const r of filtered) {
             const k = `${r.class_name} ${r.section}`.trim() || 'Unassigned';
@@ -1304,66 +1416,75 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
               <div className="flex items-start justify-between gap-3 mb-2">
                 <img src="/api/asset/mono.jpg" alt="" className="w-12 h-12 object-contain shrink-0" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
                 <div className="flex-1 text-center leading-tight">
-                  <div className="text-base font-bold">{schoolInfo.school_name}</div>
-                  <div className="text-[11px] font-semibold">{schoolInfo.address}</div>
-                  <div className="text-[10px]">Phone: {schoolInfo.phone || ''}</div>
-                  <div className="text-[11px] font-bold mt-0.5">
-                    Class wise fee Summary of {printKind.allMonths ? `Session ${session}` : `${rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`} ${session}`}
+                  <div className="text-base font-extrabold uppercase tracking-wide">{schoolInfo.school_name}</div>
+                  <div className="text-[10.5px] font-bold">{schoolInfo.address}</div>
+                  {schoolInfo.phone && <div className="text-[9.5px] font-semibold">Phone: {schoolInfo.phone}</div>}
+                  <div className="text-[11px] font-extrabold mt-0.5">
+                    Class wise fee Summary of {rangeFromMonth === rangeToMonth ? activeMonth : `${rangeFromMonth} to ${rangeToMonth}`} {session}
                   </div>
                 </div>
-                <div className="text-[10px] font-bold shrink-0">Page 1</div>
+                <div className="text-[10px] font-bold shrink-0 self-end">Page 1</div>
               </div>
 
               <table className="w-full border-collapse border border-black text-[9.5px]">
                 <thead>
                   <tr className="bg-slate-200 font-bold">
                     <th className="border border-black p-1 text-left">Name of class</th>
-                    <th className="border border-black p-1 text-right">Tuition<br />Fee</th>
-                    <th className="border border-black p-1 text-right">Discount/<br />Subsidy</th>
-                    <th className="border border-black p-1 text-right"></th>
-                    <th className="border border-black p-1 text-right">Admission<br />Fee</th>
-                    <th className="border border-black p-1 text-right">Annual<br />Exam</th>
-                    <th className="border border-black p-1 text-right">Annual<br />Science</th>
-                    <th className="border border-black p-1 text-right">Arrears</th>
-                    <th className="border border-black p-1 text-right">Late<br />Fee</th>
-                    <th className="border border-black p-1 text-right">Payable before<br />Due Date</th>
-                    <th className="border border-black p-1 text-right">Payable after<br />Due Date</th>
-                    <th className="border border-black p-1 text-right">Total<br />Received</th>
-                    <th className="border border-black p-1 text-right">Balance</th>
+                    <th className="border border-black p-1 text-center leading-tight">Monthly<br />Tuition Fee</th>
+                    <th className="border border-black p-1 text-center leading-tight">Discount/<br />Subsidy</th>
+                    <th className="border border-black p-1 text-center leading-tight">Admission<br />Fee</th>
+                    <th className="border border-black p-1 text-center leading-tight">Annual<br />Exam</th>
+                    <th className="border border-black p-1 text-center leading-tight">Annual<br />Science</th>
+                    <th className="border border-black p-1 text-center">Arrears</th>
+                    <th className="border border-black p-1 text-center leading-tight">Late<br />Fee</th>
+                    <th className="border border-black p-1 text-center leading-tight">Payable before<br />Due Date</th>
+                    <th className="border border-black p-1 text-center leading-tight">Payable after<br />Due Date</th>
+                    {!isAllSummary && (
+                      <>
+                        <th className="border border-black p-1 text-center leading-tight">Total<br />Received</th>
+                        <th className="border border-black p-1 text-center">Balance</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
                   {list.map(([cls, c]) => (
                     <tr key={cls}>
-                      <td className="border border-black p-1 font-bold bg-slate-200">{cls}</td>
-                      <td className="border border-black p-1 text-right font-mono">{c.t}</td>
-                      <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(c.d)}</td>
-                      <td className="border border-black p-1 text-right font-mono"></td>
+                      <td className="border border-black p-1 font-bold bg-slate-100 whitespace-nowrap">{cls}</td>
+                      <td className="border border-black p-1 text-right font-mono">{c.t || ''}</td>
+                      <td className="border border-black p-1 text-right font-mono text-red-700">{c.d ? Math.abs(c.d) : ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.a || ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.e || ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.s || ''}</td>
-                      <td className="border border-black p-1 text-right font-mono">{c.arr}</td>
+                      <td className="border border-black p-1 text-right font-mono">{c.arr || ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.f || ''}</td>
-                      <td className="border border-black p-1 text-right font-mono font-bold">{c.b}</td>
-                      <td className="border border-black p-1 text-right font-mono">{c.aft}</td>
-                      <td className="border border-black p-1 text-right font-mono font-bold bg-[#008000] text-white">{c.rec}</td>
-                      <td className="border border-black p-1 text-right font-mono font-bold bg-[#dc2626] text-white">{c.bal}</td>
+                      <td className="border border-black p-1 text-right font-mono font-bold">{c.b || ''}</td>
+                      <td className="border border-black p-1 text-right font-mono font-bold">{c.aft || ''}</td>
+                      {!isAllSummary && (
+                        <>
+                          <td className="border border-black p-1 text-right font-mono font-bold bg-[#008000] text-white">{c.rec}</td>
+                          <td className="border border-black p-1 text-right font-mono font-bold bg-[#dc2626] text-white">{c.bal}</td>
+                        </>
+                      )}
                     </tr>
                   ))}
                   <tr className="font-extrabold bg-[#7f1d1d] text-white">
                     <td className="border border-black p-1 text-center">Net Total</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.tuition}</td>
-                    <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(netTotals.discount)}</td>
-                    <td className="border border-black p-1 text-right font-mono">{netTotals.other || ''}</td>
+                    <td className="border border-black p-1 text-right font-mono text-red-200">{Math.abs(netTotals.discount)}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.adm || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.exam || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.sci || ''}</td>
-                    <td className="border border-black p-1 text-right font-mono">{netTotals.arrears}</td>
+                    <td className="border border-black p-1 text-right font-mono">{netTotals.arrears || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.fine || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.before}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.after}</td>
-                    <td className="border border-black p-1 text-right font-mono">{netTotals.paid}</td>
-                    <td className="border border-black p-1 text-right font-mono">{netTotals.bal}</td>
+                    {!isAllSummary && (
+                      <>
+                        <td className="border border-black p-1 text-right font-mono">{netTotals.paid}</td>
+                        <td className="border border-black p-1 text-right font-mono">{netTotals.bal}</td>
+                      </>
+                    )}
                   </tr>
                 </tbody>
               </table>
@@ -1476,7 +1597,27 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
               </label>
             ))}
           </div>
-          {!isEditingCells ? (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={histTick < 0 || undoStackRef.current.length === 0}
+              onClick={handleUndo}
+              className="px-2 py-1.5 bg-white hover:bg-slate-100 disabled:opacity-40 border border-slate-400 rounded font-bold flex items-center gap-1 shadow-sm"
+              title="Undo last edit (Ctrl+Z)"
+            >
+              <Undo2 className="w-3.5 h-3.5 text-slate-700" /> Undo
+            </button>
+            <button
+              type="button"
+              disabled={histTick < 0 || redoStackRef.current.length === 0}
+              onClick={handleRedo}
+              className="px-2 py-1.5 bg-white hover:bg-slate-100 disabled:opacity-40 border border-slate-400 rounded font-bold flex items-center gap-1 shadow-sm"
+              title="Redo edit (Ctrl+Y)"
+            >
+              <Redo2 className="w-3.5 h-3.5 text-slate-700" /> Redo
+            </button>
+          </div>
+          {!isEditingCells && !hasEdits ? (
             <button
               type="button"
               onClick={() => { setEditedAdms({}); setIsEditingCells(true); }}
@@ -1602,11 +1743,23 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             <option value="Secondary">Secondary</option>
           </select>
         </div>
+        <button
+          type="button"
+          onClick={() => setFreeOnly((v) => !v)}
+          className={`px-3 py-1 rounded border font-bold text-xs flex items-center gap-1.5 shadow-sm transition self-end ${
+            freeOnly
+              ? 'bg-red-600 text-white border-red-700 ring-2 ring-red-200'
+              : 'bg-white hover:bg-red-50 text-red-700 border-red-400'
+          }`}
+          title="Filter only Free / 100% Full Subsidy students"
+        >
+          Free Studies / Full Subsidy ({freeCount})
+        </button>
       </div>
 
       {/* Main Grid */}
       <div className="flex-1 min-h-0 bg-white border border-slate-500 rounded overflow-auto">
-        <table className="w-full text-xs border-collapse whitespace-nowrap">
+        <table className="w-full min-h-full text-xs border-collapse whitespace-nowrap">
           <thead className="bg-slate-100 sticky top-0 border-b border-slate-400 font-bold text-slate-900">
             <tr>
               <th className="border-r border-slate-300 px-2 py-1.5 text-center">Sr. #</th>
@@ -1652,55 +1805,59 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                   <td className="border-r border-slate-200 px-2 py-1 text-center font-mono font-bold">{r.admission_no}</td>
                   <td className="border-r border-slate-200 px-2 py-1 font-semibold">{r.name}</td>
                   <td className="border-r border-slate-200 px-2 py-1">{r.class_name} {r.section}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
-                    {isEditingCells ? (
-                      <input type="number" value={r.tuition_fee} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'tuition_fee', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                  <td onClick={() => setActiveCell({ adm: r.admission_no, col: 'tuition_fee' })} className="border-r border-slate-200 px-2 py-1 text-right font-mono cursor-text">
+                    {cellEditing(r.admission_no, 'tuition_fee') ? (
+                      <input type="number" autoFocus={!isEditingCells} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={r.tuition_fee} onChange={(e) => updateRegCell(r.admission_no, 'tuition_fee', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
                     ) : r.tuition_fee}
                   </td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono text-red-700 font-semibold">
-                    {isEditingCells ? (
-                      <input type="number" value={Math.abs(Number(r.discount) || 0)} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'discount', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white text-red-700" />
+                  <td onClick={() => setActiveCell({ adm: r.admission_no, col: 'discount' })} className="border-r border-slate-200 px-2 py-1 text-right font-mono text-red-700 font-semibold cursor-text">
+                    {cellEditing(r.admission_no, 'discount') ? (
+                      <input type="number" autoFocus={!isEditingCells} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={Math.abs(Number(r.discount) || 0)} onChange={(e) => updateRegCell(r.admission_no, 'discount', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white text-red-700" />
                     ) : Math.abs(Number(r.discount) || 0)}
                   </td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
-                    {isEditingCells ? (
-                      <input type="number" value={r.admission_fee} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'admission_fee', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                  <td onClick={() => setActiveCell({ adm: r.admission_no, col: 'admission_fee' })} className="border-r border-slate-200 px-2 py-1 text-right font-mono cursor-text">
+                    {cellEditing(r.admission_no, 'admission_fee') ? (
+                      <input type="number" autoFocus={!isEditingCells} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={r.admission_fee} onChange={(e) => updateRegCell(r.admission_no, 'admission_fee', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
                     ) : r.admission_fee}
                   </td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
-                    {isEditingCells ? (
-                      <input type="number" value={r.annual_exam_charges} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'annual_exam_charges', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                  <td onClick={() => setActiveCell({ adm: r.admission_no, col: 'annual_exam_charges' })} className="border-r border-slate-200 px-2 py-1 text-right font-mono cursor-text">
+                    {cellEditing(r.admission_no, 'annual_exam_charges') ? (
+                      <input type="number" autoFocus={!isEditingCells} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={r.annual_exam_charges} onChange={(e) => updateRegCell(r.admission_no, 'annual_exam_charges', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
                     ) : r.annual_exam_charges}
                   </td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
-                    {isEditingCells ? (
-                      <input type="number" value={r.annual_science_charges} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'annual_science_charges', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                  <td onClick={() => setActiveCell({ adm: r.admission_no, col: 'annual_science_charges' })} className="border-r border-slate-200 px-2 py-1 text-right font-mono cursor-text">
+                    {cellEditing(r.admission_no, 'annual_science_charges') ? (
+                      <input type="number" autoFocus={!isEditingCells} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={r.annual_science_charges} onChange={(e) => updateRegCell(r.admission_no, 'annual_science_charges', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
                     ) : r.annual_science_charges}
                   </td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
-                    {isEditingCells ? (
-                      <input type="number" value={r.arrears} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'arrears', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                  <td onClick={() => setActiveCell({ adm: r.admission_no, col: 'arrears' })} className="border-r border-slate-200 px-2 py-1 text-right font-mono cursor-text">
+                    {cellEditing(r.admission_no, 'arrears') ? (
+                      <input type="number" autoFocus={!isEditingCells} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={r.arrears} onChange={(e) => updateRegCell(r.admission_no, 'arrears', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
                     ) : r.arrears}
                   </td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
-                    {isEditingCells ? (
-                      <input type="number" value={r.late_fee_fine} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'late_fee_fine', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                  <td
+                    onClick={() => setActiveCell({ adm: r.admission_no, col: 'late_fee_fine' })}
+                    title={filtered[0]?.admission_no === r.admission_no ? 'Top student: editing Late Fine here applies to all visible students' : undefined}
+                    className="border-r border-slate-200 px-2 py-1 text-right font-mono cursor-text"
+                  >
+                    {cellEditing(r.admission_no, 'late_fee_fine') ? (
+                      <input type="number" autoFocus={!isEditingCells} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={r.late_fee_fine} onChange={(e) => updateRegCell(r.admission_no, 'late_fee_fine', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
                     ) : r.late_fee_fine}
                   </td>
                   <td className="border-r border-slate-200 px-2 py-1 text-right font-mono font-bold text-emerald-700">{p}</td>
                   <td className="border-r border-slate-200 px-2 py-1 text-right font-mono font-bold text-red-700">{bal}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-center">
-                    {isEditingCells ? (
-                      <select value={r.fee_status} onChange={(e) => updateRegCell(r.admission_no, 'fee_status', e.target.value)} className="px-1 py-0.5 border border-amber-400 rounded text-[10.5px] bg-white">
+                  <td onClick={() => setActiveCell({ adm: r.admission_no, col: 'fee_status' })} className="border-r border-slate-200 px-2 py-1 text-center cursor-pointer">
+                    {cellEditing(r.admission_no, 'fee_status') ? (
+                      <select autoFocus={!isEditingCells} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={r.fee_status} onChange={(e) => updateRegCell(r.admission_no, 'fee_status', e.target.value)} className="px-1 py-0.5 border border-amber-400 rounded text-[10.5px] bg-white">
                         {['Full', 'Paid', 'Partial', 'Free', 'Scholar', 'Staff Child', 'Half'].map((opt) => (
                           <option key={opt} value={opt}>{opt}</option>
                         ))}
                       </select>
                     ) : r.fee_status}
                   </td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-center font-mono">
-                    {isEditingCells ? (
-                      <input value={r.family_no} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'family_no', e.target.value)} className="w-20 px-1 py-0.5 border border-amber-400 rounded text-center font-mono text-[11px] bg-white" />
+                  <td onClick={() => setActiveCell({ adm: r.admission_no, col: 'family_no' })} className="border-r border-slate-200 px-2 py-1 text-center font-mono cursor-text">
+                    {cellEditing(r.admission_no, 'family_no') ? (
+                      <input autoFocus={!isEditingCells} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditingCells) setActiveCell(null); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCell(null); }} value={r.family_no} onChange={(e) => updateRegCell(r.admission_no, 'family_no', e.target.value)} className="w-20 px-1 py-0.5 border border-amber-400 rounded text-center font-mono text-[11px] bg-white" />
                     ) : r.family_no}
                   </td>
                   <td className="border-r border-slate-200 px-2 py-1">{headStu.name}</td>
@@ -1716,8 +1873,13 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
               );
             })}
             {filtered.length === 0 && (
-              <tr>
-                <td colSpan={24} className="py-10 text-center text-slate-400">No students match the selected Fee Register filter.</td>
+              <tr className="h-full">
+                <td colSpan={24} className="py-10 text-center text-slate-400 align-middle">No students match the selected Fee Register filter.</td>
+              </tr>
+            )}
+            {filtered.length > 0 && (
+              <tr className="h-full pointer-events-none" aria-hidden="true">
+                <td colSpan={24} className="p-0 border-0" />
               </tr>
             )}
           </tbody>
@@ -1842,7 +2004,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
           <Printer className="w-3 h-3" /> Monthly Fee
         </button>
         <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'monthly_fee_detail' }); }} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
-          <Printer className="w-3 h-3" /> Monthly Detail
+          <Printer className="w-3 h-3" /> Print Fee Monthly Detail
         </button>
         <button onClick={exportExcel} className="px-2 py-1 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
           <Globe className="w-3 h-3 text-sky-600" /> Upload Cards

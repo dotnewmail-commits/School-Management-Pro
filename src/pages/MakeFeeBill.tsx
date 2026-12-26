@@ -1336,7 +1336,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
       {/* Main Editable Spreadsheet Grid (only THIS area scrolls!) */}
       <div className="flex-1 min-h-0 bg-white border-2 border-slate-500 overflow-auto">
-        <table className="w-full text-[13px] text-left border-collapse whitespace-nowrap">
+        <table className="w-full min-h-full text-[13px] text-left border-collapse whitespace-nowrap">
           <thead className="bg-[#f0f0f0] text-slate-900 font-bold sticky top-0 z-10 border-b border-slate-400 text-xs">
             <tr>
               <th className="border-r border-slate-300 px-1 py-1.5 w-6 text-center"></th>
@@ -1500,12 +1500,17 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
               );
             })}
             {filtered.length === 0 && (
-              <tr>
-                <td colSpan={34} className="py-12 text-center text-slate-500 text-xs">
+              <tr className="h-full">
+                <td colSpan={34} className="py-12 text-center text-slate-500 text-xs align-middle">
                   {nicFilter.trim()
                     ? `No students have Father's NIC / B-Form matching "${nicFilter}". Make sure Father's NIC is saved in Student's Record, or clear this filter.`
                     : 'No fee bills match your current filters.'}
                 </td>
+              </tr>
+            )}
+            {filtered.length > 0 && (
+              <tr className="h-full pointer-events-none" aria-hidden="true">
+                <td colSpan={34} className="p-0 border-0" />
               </tr>
             )}
           </tbody>
