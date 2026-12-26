@@ -12,9 +12,11 @@ import {
   MessageCircle,
   MessageSquare,
   Printer,
+  Redo2,
   Save,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   UserPlus,
   Users,
@@ -272,6 +274,76 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
   const portalFileRef = useRef<HTMLInputElement>(null);
   const autoSaveTimer = useRef<any>(null);
+  const undoStackRef = useRef<FeeBillDetailedRow[][]>([]);
+  const redoStackRef = useRef<FeeBillDetailedRow[][]>([]);
+  const lastUndoCellRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
+  const [histTick, setHistTick] = useState(0);
+
+  const pushUndoSnapshot = (snapshot: FeeBillDetailedRow[], cellKey?: string) => {
+    const now = Date.now();
+    if (cellKey && lastUndoCellRef.current.key === cellKey && now - lastUndoCellRef.current.ts < 800) {
+      lastUndoCellRef.current.ts = now;
+      return;
+    }
+    if (cellKey) lastUndoCellRef.current = { key: cellKey, ts: now };
+    undoStackRef.current = [...undoStackRef.current.slice(-29), snapshot.slice()];
+    redoStackRef.current = [];
+    setHistTick((t) => t + 1);
+  };
+
+  const handleUndo = () => {
+    if (undoStackRef.current.length === 0) return;
+    const prevSnap = undoStackRef.current[undoStackRef.current.length - 1];
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    setRows((cur) => {
+      redoStackRef.current = [...redoStackRef.current.slice(-29), cur.map((x) => ({ ...x }))];
+      const changed = prevSnap.filter((pRow) => {
+        const cRow = cur.find((x) => x.admission_no === pRow.admission_no);
+        return !cRow || JSON.stringify(cRow) !== JSON.stringify(pRow);
+      });
+      if (changed.length > 0) scheduleAutoSave(changed);
+      return prevSnap;
+    });
+    setHistTick((t) => t + 1);
+    showToast('Undo applied (Ctrl+Z).');
+  };
+
+  const handleRedo = () => {
+    if (redoStackRef.current.length === 0) return;
+    const nextSnap = redoStackRef.current[redoStackRef.current.length - 1];
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    setRows((cur) => {
+      undoStackRef.current = [...undoStackRef.current.slice(-29), cur.map((x) => ({ ...x }))];
+      const changed = nextSnap.filter((nRow) => {
+        const cRow = cur.find((x) => x.admission_no === nRow.admission_no);
+        return !cRow || JSON.stringify(cRow) !== JSON.stringify(nRow);
+      });
+      if (changed.length > 0) scheduleAutoSave(changed);
+      return nextSnap;
+    });
+    setHistTick((t) => t + 1);
+    showToast('Redo applied (Ctrl+Y).');
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) {
+        if (undoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
+        if (redoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [month, session, billSettings.auto_save]);
 
   useEscapeHandler(() => {
     if (contextMenu) { setContextMenu(null); return true; }
@@ -512,17 +584,24 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     }, 500);
   };
 
-  const updateCell = (admNo: number, field: keyof FeeBillDetailedRow, rawVal: any) => {
-    const applyAllVisibleFine =
-      field === 'late_fee_fine' && filtered.length > 0 && filtered[0].admission_no === admNo;
-    const visibleSet = applyAllVisibleFine ? new Set(filtered.map((x) => x.admission_no)) : null;
+  const BATCH_TOP_ROW_FIELDS: (keyof FeeBillDetailedRow)[] = ['late_fee_fine'];
 
+  const updateCell = (admNo: number, field: keyof FeeBillDetailedRow, rawVal: any) => {
+    const normalizedVal =
+      field === 'discount'
+        ? (Number(rawVal) === 0 || Number.isNaN(Number(rawVal)) ? 0 : -Math.abs(Number(rawVal)))
+        : rawVal;
+    const applyAllVisible =
+      BATCH_TOP_ROW_FIELDS.includes(field) && filtered.length > 0 && filtered[0].admission_no === admNo;
+    const visibleSet = applyAllVisible ? new Set(filtered.map((x) => x.admission_no)) : null;
+
+    pushUndoSnapshot(rows, `${admNo}:${String(field)}`);
     setRows((prev) => {
       const changed: FeeBillDetailedRow[] = [];
       const nextRows = prev.map((r) => {
         const shouldUpdate = visibleSet ? visibleSet.has(r.admission_no) : r.admission_no === admNo;
         if (!shouldUpdate) return r;
-        const next = calcRow({ ...r, [field]: rawVal });
+        const next = calcRow({ ...r, [field]: normalizedVal });
         changed.push(next);
         return next;
       });
@@ -679,13 +758,13 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const exportCsv = (filenamePrefix = 'fee_bill', sourceRows = filtered) => {
     const headers = [
       'Admission No.', "Student's Name", "Father's Name", 'Class', 'Section', 'Family No.',
-      'Tuition Fee', 'Discount/-', 'Other Charges', 'Admission Fee', 'Annual Exam Charges',
+      'Tuition Fee', 'Discount/Subsidy', 'Other Charges', 'Admission Fee', 'Annual Exam Charges',
       'Annual Science Charges', 'Arrears', 'Late Fee Fine', 'Payable before Due Date',
       'Payable after Due Date', 'Issued Date', 'Due Date', 'Bill No.', 'Fee Status', 'Paid', 'Balance',
     ];
     const data = sourceRows.map((r) => [
       r.admission_no, r.name, r.father_name, r.class_name, r.section, r.family_no,
-      r.tuition_fee, r.discount, r.other_charges, r.admission_fee, r.annual_exam_charges,
+      r.tuition_fee, Math.abs(Number(r.discount) || 0), r.other_charges, r.admission_fee, r.annual_exam_charges,
       r.annual_science_charges, r.arrears, r.late_fee_fine, r.payable_before,
       r.payable_after, r.issued_date, r.due_date, r.bill_no, r.fee_status, r.paid_amount, r.balance,
     ]);
@@ -898,13 +977,16 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   }
 
   const numInput = (r: FeeBillDetailedRow, field: keyof FeeBillDetailedRow, val: number, cls = '') => {
+    const displayVal = field === 'discount' ? Math.abs(Number(val) || 0) : val;
     const isCellActive = selectedAdm === r.admission_no && activeCellCol === String(field);
     if (isEditing || isCellActive) {
       return (
         <input
           type="number"
           autoFocus={isCellActive && !isEditing}
-          value={val}
+          value={displayVal}
+          onFocus={(e) => e.target.select()}
+          onBlur={() => { if (!isEditing) setActiveCellCol(''); }}
           onChange={(e) => updateCell(r.admission_no, field, Number(e.target.value))}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === 'Escape') {
@@ -917,7 +999,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
         />
       );
     }
-    return <span className={`font-mono ${cls}`}>{val}</span>;
+    return <span className={`font-mono ${cls}`}>{displayVal}</span>;
   };
 
   return (
@@ -986,6 +1068,26 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           >
             <Edit3 className="w-4 h-4 text-blue-700" />
             Edit
+          </button>
+          <button
+            type="button"
+            disabled={undoStackRef.current.length === 0 && histTick >= 0}
+            onClick={handleUndo}
+            className="flex flex-col items-center justify-center px-2 py-1 bg-white hover:bg-amber-50 disabled:opacity-40 border border-slate-400 rounded text-xs font-bold shadow-sm min-w-[46px]"
+            title="Undo last change (Ctrl+Z)"
+          >
+            <Undo2 className="w-4 h-4 text-amber-700" />
+            Undo
+          </button>
+          <button
+            type="button"
+            disabled={redoStackRef.current.length === 0 && histTick >= 0}
+            onClick={handleRedo}
+            className="flex flex-col items-center justify-center px-2 py-1 bg-white hover:bg-indigo-50 disabled:opacity-40 border border-slate-400 rounded text-xs font-bold shadow-sm min-w-[46px]"
+            title="Redo change (Ctrl+Y)"
+          >
+            <Redo2 className="w-4 h-4 text-indigo-700" />
+            Redo
           </button>
           <button
             onClick={() => setIsEditing((v) => !v)}
@@ -1348,26 +1450,26 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   >
                     {numInput(r, 'late_fee_fine', r.late_fee_fine)}
                   </td>
-                  <td onClick={() => setActiveCellCol('payable_before')} className={cellCls('payable_before', `text-right font-mono font-bold ${isSel ? '' : 'text-blue-900 bg-blue-50/60'}`)}>{r.payable_before}</td>
-                  <td onClick={() => setActiveCellCol('payable_after')} className={cellCls('payable_after', `text-right font-mono font-bold ${isSel ? '' : 'text-emerald-900 bg-emerald-50/60'}`)}>{r.payable_after}</td>
+                  <td onClick={() => setActiveCellCol('payable_before')} onDoubleClick={() => openEditBillModal(r)} title="Double-click to edit fee breakdown" className={cellCls('payable_before', `text-right font-mono font-bold ${isSel ? '' : 'text-blue-900 bg-blue-50/60'}`)}>{r.payable_before}</td>
+                  <td onClick={() => setActiveCellCol('payable_after')} onDoubleClick={() => openEditBillModal(r)} title="Double-click to edit fee breakdown" className={cellCls('payable_after', `text-right font-mono font-bold ${isSel ? '' : 'text-emerald-900 bg-emerald-50/60'}`)}>{r.payable_after}</td>
                   <td onClick={() => setActiveCellCol('issued_date')} className={cellCls('issued_date', 'text-center px-1.5 py-0.5')}>
                     {(isEditing || (isSel && activeCellCol === 'issued_date')) ? (
-                      <input value={r.issued_date} onChange={(e) => updateCell(r.admission_no, 'issued_date', e.target.value)} className="w-20 px-1 border rounded text-center font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
+                      <input autoFocus={isSel && !isEditing && activeCellCol === 'issued_date'} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.issued_date} onChange={(e) => updateCell(r.admission_no, 'issued_date', e.target.value)} className="w-20 px-1 border rounded text-center font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
                     ) : r.issued_date}
                   </td>
                   <td onClick={() => setActiveCellCol('due_date')} className={cellCls('due_date', 'text-center px-1.5 py-0.5')}>
                     {(isEditing || (isSel && activeCellCol === 'due_date')) ? (
-                      <input value={r.due_date} onChange={(e) => updateCell(r.admission_no, 'due_date', e.target.value)} className="w-20 px-1 border rounded text-center font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
+                      <input autoFocus={isSel && !isEditing && activeCellCol === 'due_date'} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.due_date} onChange={(e) => updateCell(r.admission_no, 'due_date', e.target.value)} className="w-20 px-1 border rounded text-center font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
                     ) : r.due_date}
                   </td>
                   <td onClick={() => setActiveCellCol('bill_no')} className={cellCls('bill_no', 'text-right font-mono px-1.5 py-0.5')}>
                     {(isEditing || (isSel && activeCellCol === 'bill_no')) ? (
-                      <input value={r.bill_no} onChange={(e) => updateCell(r.admission_no, 'bill_no', e.target.value)} className="w-16 px-1 border rounded text-right font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
+                      <input autoFocus={isSel && !isEditing && activeCellCol === 'bill_no'} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.bill_no} onChange={(e) => updateCell(r.admission_no, 'bill_no', e.target.value)} className="w-16 px-1 border rounded text-right font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
                     ) : r.bill_no}
                   </td>
                   <td onClick={() => setActiveCellCol('fee_status')} className={cellCls('fee_status', 'px-1.5 py-0.5')}>
                     {(isEditing || (isSel && activeCellCol === 'fee_status')) ? (
-                      <select value={r.fee_status} onChange={(e) => updateCell(r.admission_no, 'fee_status', e.target.value)} className="border rounded text-[10px] bg-white text-slate-900 focus:outline-none">
+                      <select autoFocus={isSel && !isEditing && activeCellCol === 'fee_status'} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.fee_status} onChange={(e) => updateCell(r.admission_no, 'fee_status', e.target.value)} className="border rounded text-[10px] bg-white text-slate-900 focus:outline-none">
                         {FEE_STATUS_OPTIONS.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                       </select>
                     ) : r.fee_status}
@@ -1375,7 +1477,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   <td onClick={() => setActiveCellCol('name_ref')} className={cellCls('name_ref')}>{r.name}</td>
                   <td onClick={() => setActiveCellCol('family_no')} className={cellCls('family_no', 'font-mono text-xs px-1.5 py-0.5')}>
                     {(isEditing || (isSel && activeCellCol === 'family_no')) ? (
-                      <input value={r.family_no} onChange={(e) => updateCell(r.admission_no, 'family_no', e.target.value)} className="w-20 px-1 border rounded font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
+                      <input autoFocus={isSel && !isEditing && activeCellCol === 'family_no'} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.family_no} onChange={(e) => updateCell(r.admission_no, 'family_no', e.target.value)} className="w-20 px-1 border rounded font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
                     ) : (
                       <span className={isSel ? 'text-white font-bold' : hasExplicitFamily(r) ? 'text-indigo-700 font-bold' : 'text-slate-400'}>{r.family_no}</span>
                     )}
@@ -1407,37 +1509,38 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
               </tr>
             )}
           </tbody>
+          <tfoot className="sticky bottom-0 z-10 bg-slate-200 border-t-2 border-slate-500 text-[11px] font-extrabold text-slate-900 shadow-[0_-1px_0_rgba(100,116,139,0.5)]">
+            <tr>
+              <td colSpan={4} className="border-r border-slate-400 px-2 py-1.5 text-right uppercase tracking-wide">
+                Net Total
+              </td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-white">{netTotals.tuition.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-white text-red-700">{Math.abs(netTotals.discount).toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-white">{netTotals.other.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-white">{netTotals.adm.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-white">{netTotals.exam.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-white">{netTotals.sci.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-white">{netTotals.arrears.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-white">{netTotals.fine.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-blue-50 text-blue-900">{netTotals.before.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-1.5 py-1.5 text-right font-mono bg-emerald-50 text-emerald-900">{netTotals.after.toLocaleString()}</td>
+              <td colSpan={20} className="px-2 py-1.5 text-left text-[10px] font-semibold text-slate-600">
+                {filtered.length} Student{filtered.length === 1 ? '' : 's'}
+              </td>
+            </tr>
+          </tfoot>
         </table>
       </div>
 
-      {/* Net Total + Expiry Date Row */}
-      <div className="flex flex-wrap items-center gap-1.5 px-1 text-xs font-bold shrink-0">
-        <span className="mr-0.5">Net Total</span>
-        {[
-          ['Tuition', netTotals.tuition],
-          ['Disc', netTotals.discount],
-          ['Other', netTotals.other],
-          ['Adm', netTotals.adm],
-          ['Exam', netTotals.exam],
-          ['Sci', netTotals.sci],
-          ['Arrears', netTotals.arrears],
-          ['Fine', netTotals.fine],
-          ['Before Due', netTotals.before],
-          ['After Due', netTotals.after],
-        ].map(([label, val]) => (
-          <div key={label as string} className="bg-white border border-slate-400 rounded px-2 py-1 min-w-[66px] text-right font-mono text-xs" title={label as string}>
-            {Number(val).toLocaleString()}
-          </div>
-        ))}
-        <div className="ml-auto flex items-center gap-1.5">
-          <span className="font-extrabold">Expiry Date</span>
-          <input
-            type="date"
-            value={billSettings.expiry_date}
-            onChange={(e) => updateSettings({ expiry_date: e.target.value })}
-            className="bg-white border border-slate-400 rounded px-2 py-1 font-mono text-xs"
-          />
-        </div>
+      {/* Expiry Date Row */}
+      <div className="flex flex-wrap items-center justify-end gap-1.5 px-1 text-xs font-bold shrink-0">
+        <span className="font-extrabold">Expiry Date</span>
+        <input
+          type="date"
+          value={billSettings.expiry_date}
+          onChange={(e) => updateSettings({ expiry_date: e.target.value })}
+          className="bg-white border border-slate-400 rounded px-2 py-1 font-mono text-xs"
+        />
       </div>
 
       {/* Middle + Bottom Button Dock (responsive flex-wrap, larger readable buttons) */}
@@ -1491,55 +1594,55 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
         </div>
       </div>
 
-      {/* Bottom Action Bar (responsive flex-wrap, larger readable buttons) */}
-      <div className="bg-[#cfd96b] border border-[#9ea846] rounded-lg p-2 shrink-0">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
-          <button onClick={() => exportCsv('fee_bill')} className="px-2.5 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <Download className="w-3.5 h-3.5 text-emerald-700" /> Excel
+      {/* Bottom Action Bar (compact single-row layout with Back aligned right) */}
+      <div className="bg-[#cfd96b] border border-[#9ea846] rounded-lg px-1.5 py-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 text-[11px] font-bold">
+          <button onClick={() => exportCsv('fee_bill')} className="px-2 py-1 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <Download className="w-3 h-3 text-emerald-700" /> Excel
           </button>
-          <button onClick={() => exportPortalJson('voucher')} className="px-2.5 py-1.5 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <Upload className="w-3.5 h-3.5 text-sky-600" /> Upload Voucher
+          <button onClick={() => exportPortalJson('voucher')} className="px-2 py-1 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <Upload className="w-3 h-3 text-sky-600" /> Upload Voucher
           </button>
-          <button onClick={() => exportPortalJson('detail')} className="px-2.5 py-1.5 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <Globe className="w-3.5 h-3.5 text-sky-600" /> Upload Detail
+          <button onClick={() => exportPortalJson('detail')} className="px-2 py-1 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <Globe className="w-3 h-3 text-sky-600" /> Upload Detail
           </button>
-          <button onClick={() => portalFileRef.current?.click()} className="px-2.5 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <Download className="w-3.5 h-3.5 text-emerald-600" /> Download Portal
+          <button onClick={() => portalFileRef.current?.click()} className="px-2 py-1 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <Download className="w-3 h-3 text-emerald-600" /> Portal
           </button>
-          <button onClick={() => { setSmsText(selectedRow ? formatFeeMessage(selectedRow) : ''); setActiveModal('sms'); }} className="px-2.5 py-1.5 bg-white hover:bg-amber-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <MessageSquare className="w-3.5 h-3.5 text-red-600" /> SIM/App SMS
+          <button onClick={() => { setSmsText(selectedRow ? formatFeeMessage(selectedRow) : ''); setActiveModal('sms'); }} className="px-2 py-1 bg-white hover:bg-amber-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <MessageSquare className="w-3 h-3 text-red-600" /> SMS
           </button>
-          <button onClick={() => openWhatsApp(selectedRow)} className="px-2.5 py-1.5 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <MessageCircle className="w-3.5 h-3.5 text-green-600" /> WA Voucher
+          <button onClick={() => openWhatsApp(selectedRow)} className="px-2 py-1 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <MessageCircle className="w-3 h-3 text-green-600" /> WA Voucher
           </button>
-          <button onClick={() => { setSmsText(selectedRow ? formatFeeMessage(selectedRow) : ''); setActiveModal('whatsapp'); }} className="px-2.5 py-1.5 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <MessageCircle className="w-3.5 h-3.5 text-green-600" /> WA SMS
+          <button onClick={() => { setSmsText(selectedRow ? formatFeeMessage(selectedRow) : ''); setActiveModal('whatsapp'); }} className="px-2 py-1 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <MessageCircle className="w-3 h-3 text-green-600" /> WA SMS
           </button>
-          <button onClick={() => setActiveModal('calc')} className="px-2.5 py-1.5 bg-white hover:bg-amber-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <Calculator className="w-3.5 h-3.5 text-amber-700" /> Calculation...
+          <button onClick={() => setActiveModal('calc')} className="px-2 py-1 bg-white hover:bg-amber-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <Calculator className="w-3 h-3 text-amber-700" /> Calc...
           </button>
-          <button onClick={handleSaveAll} className="px-2.5 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1.5">
-            <Save className="w-3.5 h-3.5 text-emerald-700" /> Save
+          <button onClick={handleSaveAll} className="px-2 py-1 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+            <Save className="w-3 h-3 text-emerald-700" /> Save
           </button>
-          <button onClick={() => setIsEditing((v) => !v)} className={`px-2.5 py-1.5 border border-slate-400 rounded flex items-center gap-1.5 ${isEditing ? 'bg-amber-400' : 'bg-white hover:bg-blue-50'}`}>
-            <Edit3 className="w-3.5 h-3.5 text-blue-700" /> Edit
+          <button onClick={() => setIsEditing((v) => !v)} className={`px-2 py-1 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap ${isEditing ? 'bg-amber-400' : 'bg-white hover:bg-blue-50'}`}>
+            <Edit3 className="w-3 h-3 text-blue-700" /> Edit
           </button>
-          <select value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)} className="px-2 py-1.5 bg-white border border-slate-400 rounded text-xs" title="Level">
+          <select value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)} className="px-1.5 py-1 bg-white border border-slate-400 rounded text-[11px]" title="Level">
             <option value="All">Level</option>
             <option value="Montessori">Montessori</option>
             <option value="Primary">Primary</option>
             <option value="Elementary">Elementary</option>
             <option value="Secondary">Secondary</option>
           </select>
-          <div className="flex items-center gap-2 px-2 py-1.5 bg-[#e8eeaa] border border-[#b4be6a] rounded text-xs">
+          <div className="flex items-center gap-1.5 px-1.5 py-1 bg-[#e8eeaa] border border-[#b4be6a] rounded text-[11px] shrink-0">
             {[1, 2, 3].map((n) => (
-              <label key={n} className="flex items-center gap-1 cursor-pointer">
+              <label key={n} className="flex items-center gap-0.5 cursor-pointer whitespace-nowrap">
                 <input type="radio" name="uploadCopies" checked={billSettings.upload_copies === n} onChange={() => updateSettings({ upload_copies: n })} />
                 {n} {n === 1 ? 'Copy' : 'Copies'}
               </label>
             ))}
           </div>
-          <button onClick={onBack} className="ml-auto px-3.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-400 rounded flex items-center gap-1.5 font-extrabold text-xs">
+          <button onClick={onBack} className="ml-auto px-3 py-1 bg-white hover:bg-slate-100 border border-slate-400 rounded flex items-center gap-1 font-extrabold text-[11px] whitespace-nowrap">
             <ArrowLeft className="w-3.5 h-3.5 text-amber-600" /> Back
           </button>
         </div>
@@ -2144,7 +2247,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
               const computed = calcRow(editBill);
               const feeFields: { key: keyof FeeBillDetailedRow; label: string; red?: boolean }[] = [
                 { key: 'tuition_fee', label: 'Tuition Fee' },
-                { key: 'discount', label: 'Discount/Subsidy' },
+                { key: 'discount', label: 'Discount/Subsidy', red: true },
                 { key: 'other_charges', label: 'Other Charges' },
                 { key: 'admission_fee', label: 'Admission Fee' },
                 { key: 'annual_exam_charges', label: 'Annual Exam Charges' },
@@ -2216,13 +2319,16 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                         </div>
                         <input
                           type="number"
-                          value={Number(editBill[f.key] ?? 0)}
-                          onChange={(e) =>
+                          value={f.key === 'discount' ? Math.abs(Number(editBill[f.key] ?? 0)) : Number(editBill[f.key] ?? 0)}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => {
+                            const raw = Number(e.target.value) || 0;
+                            const nextVal = f.key === 'discount' ? (raw === 0 ? 0 : -Math.abs(raw)) : raw;
                             setEditBill({
                               ...editBill,
-                              [f.key]: Number(e.target.value) || 0,
-                            })
-                          }
+                              [f.key]: nextVal,
+                            });
+                          }}
                           className={`px-2 py-1 bg-white border border-slate-400 text-right font-mono font-semibold ${f.red ? 'text-red-600' : 'text-slate-900'}`}
                         />
                         <label className="flex items-center gap-1.5 font-bold text-slate-900 cursor-pointer select-none">

@@ -1487,10 +1487,16 @@ function getDashboardStats(db) {
   const totalStaff = db.queryOne("SELECT COUNT(*) as c FROM staff WHERE status = 'Active'")?.c || 0;
   const totalClasses = db.queryOne("SELECT COUNT(DISTINCT class_name) as c FROM classes")?.c || 0;
   const totalCollected = ledger.toInt(db.queryOne("SELECT COALESCE(SUM(amount), 0) as s FROM fee_transactions")?.s || 0);
-  // Exclude CARRIED_FORWARD_OUT, SETTLED_LATER, and Paid bills so carried-over/settled arrears are never double-counted in pendingDues
+  // Exclude CARRIED_FORWARD_OUT, SETTLED_LATER, Paid bills, and Left students so only Active pending dues are counted
   const pendingDues = ledger.toInt(
     db.queryOne(
-      "SELECT COALESCE(SUM(balance), 0) as s FROM fee_bills WHERE balance > 0 AND COALESCE(settlement_state, '') NOT IN ('CARRIED_FORWARD_OUT', 'SETTLED_LATER') AND COALESCE(status, '') != 'Paid'"
+      `SELECT COALESCE(SUM(fb.balance), 0) as s
+       FROM fee_bills fb
+       JOIN students s ON s.admission_no = fb.admission_no
+       WHERE s.status = 'Active'
+         AND fb.balance > 0
+         AND COALESCE(fb.settlement_state, '') NOT IN ('CARRIED_FORWARD_OUT', 'SETTLED_LATER')
+         AND COALESCE(fb.status, '') != 'Paid'`
     )?.s || 0
   );
   const pendingDueRows = db.queryAll(
@@ -1501,8 +1507,9 @@ function getDashboardStats(db) {
             COALESCE(NULLIF(TRIM(s.section), ''), fb.section) as section,
             fb.month_name, fb.session, fb.total_amount, fb.paid_amount, fb.balance, fb.status
      FROM fee_bills fb
-     LEFT JOIN students s ON s.admission_no = fb.admission_no
-     WHERE fb.balance > 0
+     JOIN students s ON s.admission_no = fb.admission_no
+     WHERE s.status = 'Active'
+       AND fb.balance > 0
        AND COALESCE(fb.settlement_state, '') NOT IN ('CARRIED_FORWARD_OUT', 'SETTLED_LATER')
        AND COALESCE(fb.status, '') != 'Paid'
      ORDER BY class_name, section, fb.admission_no`
@@ -1598,6 +1605,7 @@ function getFamilyFeeReport(db, { family_no, father_nic, admission_no, session }
   if (!resolvedFamilyNo && siblings.length > 0) {
     resolvedFamilyNo = String(siblings[0].family_no || siblings[0].admission_no);
   }
+  siblings = siblings.filter((st) => String(st.status || 'Active') === 'Active');
 
   const siblingReports = siblings.map((s) => {
     const adm = Number(s.admission_no);

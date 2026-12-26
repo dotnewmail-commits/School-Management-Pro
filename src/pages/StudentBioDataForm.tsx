@@ -5,6 +5,7 @@ import { buildStudentDocTitle, printWithTitle } from '../utils/printTitle';
 import { clearDraft, loadDraft, saveDraft, useEscapeHandler } from '../utils/shortcuts';
 import { SiblingCandidate, SiblingLinkerModal } from '../components/SiblingLinkerModal';
 import { useSchoolBranding } from '../components/OfficialSignature';
+import { PrintableAdmissionForm } from './PrintableAdmissionForm';
 
 const ADD_STUDENT_DRAFT_KEY = 'smp_draft_add_student';
 
@@ -73,6 +74,7 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
   const [searchField, setSearchField] = useState('Admission No.');
   const [searchValue, setSearchValue] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [printStudent, setPrintStudent] = useState<any>(null);
 
   const [form, setForm] = useState<any>({
     admission_no: 1,
@@ -390,6 +392,22 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
     else setMsg('No student matched that search.');
   };
 
+  const handleSaveAndPrintEdit = async () => {
+    if (!form.name || !form.admission_no || !form.id) return;
+    const payload = {
+      ...form,
+      net_tuition_fee: netTuition,
+      prev_institutions_json: JSON.stringify(prevInsts),
+      siblings_json: JSON.stringify(siblings),
+    };
+    await window.api.updateStudent(payload);
+    if (photoBase64) {
+      await window.api.saveStudentPhoto({ admission_no: form.admission_no, dataUrl: photoBase64 });
+    }
+    setMsg(`Updated record for ${form.name} (Adm #${form.admission_no}).`);
+    setPrintStudent({ ...payload, photo_path: photoPreview || payload.photo_path || '' });
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name || !form.admission_no) return;
@@ -427,11 +445,13 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
       setMsg(`Saved new admission #${form.admission_no} (${form.name}).`);
       clearDraft(ADD_STUDENT_DRAFT_KEY);
       setDraftRestoredAt(null);
+      const savedForPrint = { ...payload, photo_path: photoPreview || payload.photo_path || '' };
       const nextAdm = await window.api.nextAdmNo();
       const m = await window.api.getStudentMeta();
       setMeta(m);
       setPhotoPreview('');
       setPhotoBase64('');
+      setPrintStudent(savedForPrint);
       setForm((prev: any) => ({
         ...prev,
         admission_no: nextAdm,
@@ -470,6 +490,16 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
   const setSiblingField = (idx: number, key: string, val: string) => {
     setSiblings((prev) => prev.map((row, i) => (i === idx ? { ...row, [key]: val } : row)));
   };
+
+  if (printStudent) {
+    return (
+      <PrintableAdmissionForm
+        mode="filled"
+        initialStudent={printStudent}
+        onBack={() => setPrintStudent(null)}
+      />
+    );
+  }
 
   return (
     <form onSubmit={handleSave} className="space-y-4 pb-8">
@@ -557,6 +587,13 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
                 {form.id && (
                   <>
                     <button type="submit" className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold">Save Changes</button>
+                    <button
+                      type="button"
+                      onClick={handleSaveAndPrintEdit}
+                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Save &amp; Print Form
+                    </button>
                     <button type="button" onClick={handleDelete} className="px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 rounded-xl text-xs font-semibold flex items-center gap-1"><Trash2 className="w-3.5 h-3.5" /> Delete</button>
                   </>
                 )}

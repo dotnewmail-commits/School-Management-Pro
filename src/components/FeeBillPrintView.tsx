@@ -496,7 +496,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
               <table className="w-full border-collapse relative z-10">
                 <tbody>
                   <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Tuition Fee</td><td className={`${cellPad} text-right font-mono w-[28%]`}>{numZero(r.tuition_fee)}</td></tr>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Discount/Subsidy</td><td className={`${cellPad} text-right font-mono`}>{numZero(r.discount)}</td></tr>
+                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Discount/Subsidy</td><td className={`${cellPad} text-right font-mono text-red-700`}>{isEmpty ? '' : String(Math.abs(Number(r.discount) || 0))}</td></tr>
                   <tr className="border-b border-black bg-slate-50 font-bold">
                     <td className={`${cellPad} border-r border-black font-bold`}>Fee After Subsidy</td>
                     <td className={`${cellPad} text-right font-mono font-bold`}>
@@ -842,8 +842,8 @@ export const FeeBillPrintView: React.FC<Props> = ({
           return (
             <div
               key={`${r.admission_no}-${keyIdx}`}
-              className="bg-white text-black mx-auto p-2.5 border border-dashed border-slate-400 print:border-0 font-mono text-[10px] leading-snug"
-              style={{ width: '74mm' }}
+              className="pos80-slip bg-white text-black p-2 border border-dashed border-black font-mono text-[10px] leading-snug box-border"
+              style={{ width: '74mm', margin: 0 }}
             >
               <div className="text-center border-b border-dashed border-black pb-1.5 mb-1.5">
                 {settings.print_picture && (
@@ -886,7 +886,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 <div className="flex justify-between"><span>Tuition Fee</span><span>{tuition.toLocaleString()}</span></div>
                 {discount !== 0 && (
                   <>
-                    <div className="flex justify-between"><span>Discount / Subsidy</span><span>{discount.toLocaleString()}</span></div>
+                    <div className="flex justify-between"><span>Discount / Subsidy</span><span className="text-red-700">{Math.abs(discount).toLocaleString()}</span></div>
                     <div className="flex justify-between font-bold border-t border-dotted border-black pt-0.5">
                       <span>Fee After Subsidy</span>
                       <span>{afterSubsidy.toLocaleString()}</span>
@@ -934,11 +934,14 @@ export const FeeBillPrintView: React.FC<Props> = ({
           );
         };
         return (
-          <div className="pos80-wrap space-y-4 print:space-y-0">
+          <div className="pos80-wrap space-y-4 print:space-y-0 flex flex-col items-start">
             <style>{`
               @media print {
-                @page { size: 80mm auto; margin: 2mm; }
-                .pos80-cut { border-top: 1px dashed #000; margin: 4mm 0; text-align: center; font-size: 7px; }
+                @page { size: 80mm auto; margin: 0mm; }
+                html, body { margin: 0 !important; padding: 0 !important; }
+                .pos80-wrap { margin: 0 !important; padding: 0 !important; align-items: flex-start !important; }
+                .pos80-slip { margin: 0 !important; padding: 2mm !important; width: 76mm !important; border: 1px dashed #000 !important; box-sizing: border-box !important; }
+                .pos80-cut { border-top: 1px dashed #000; margin: 3mm 0; text-align: center; font-size: 7px; width: 76mm; }
               }
             `}</style>
             {challanList.map((r) => (
@@ -1230,7 +1233,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                           </td>
                           {isFamilyReport && <td className="border border-black p-0.5 text-center">{r.class_name} {r.section}</td>}
                           <td className="border border-black p-0.5 text-right font-mono">{r.tuition_fee}</td>
-                          <td className="border border-black p-0.5 text-right font-mono">{r.discount}</td>
+                          <td className="border border-black p-0.5 text-right font-mono text-red-700">{Math.abs(Number(r.discount) || 0)}</td>
                           <td className="border border-black p-0.5 text-right font-mono">{r.other_charges || ''}</td>
                           <td className="border border-black p-0.5 text-right font-mono">{r.admission_fee || ''}</td>
                           <td className="border border-black p-0.5 text-right font-mono">{r.annual_exam_charges || ''}</td>
@@ -1263,7 +1266,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                     <tr className="bg-slate-200 font-bold">
                       <td colSpan={isFamilyReport ? 4 : 3} className="border border-black p-0.5 text-center">Total</td>
                       <td className="border border-black p-0.5 text-right font-mono">{sub.tuition}</td>
-                      <td className="border border-black p-0.5 text-right font-mono">{sub.discount}</td>
+                      <td className="border border-black p-0.5 text-right font-mono text-red-700">{Math.abs(Number(sub.discount) || 0)}</td>
                       <td className="border border-black p-0.5 text-right font-mono">{sub.other || ''}</td>
                       <td className="border border-black p-0.5 text-right font-mono">{sub.adm || ''}</td>
                       <td className="border border-black p-0.5 text-right font-mono">{sub.exam || ''}</td>
@@ -1296,7 +1299,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
               <tr className="bg-slate-400/70 font-extrabold">
                 <td colSpan={isFamilyReport ? 4 : 3} className="border border-black p-1 text-center">Net Total</td>
                 <td className="border border-black p-1 text-right font-mono">{grandTotals.tuition}</td>
-                <td className="border border-black p-1 text-right font-mono">{grandTotals.discount}</td>
+                <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(Number(grandTotals.discount) || 0)}</td>
                 <td className="border border-black p-1 text-right font-mono">{grandTotals.other || ''}</td>
                 <td className="border border-black p-1 text-right font-mono">{grandTotals.adm || ''}</td>
                 <td className="border border-black p-1 text-right font-mono">{grandTotals.exam || ''}</td>

@@ -192,18 +192,20 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
     return false;
   }, [printMode, editingTx, confirmDeleteTx, lastReceipt]);
 
-  const openEditTx = () => {
-    if (!selectedTx) { showToast('Select a receipt row first.', 'err'); return; }
-    if (Number((selectedTx as any).is_reversed) === 1 || (selectedTx as any).entry_type === 'REVERSAL') {
+  const openEditTx = (txOverride?: FeeTransaction) => {
+    const target = txOverride || selectedTx;
+    if (!target) { showToast('Select a receipt row first.', 'err'); return; }
+    if (Number((target as any).is_reversed) === 1 || (target as any).entry_type === 'REVERSAL') {
       showToast('Reversed receipts cannot be edited.', 'err');
       return;
     }
-    setEditingTx(selectedTx);
+    setSelectedTxId(target.id);
+    setEditingTx(target);
     setEditTxForm({
-      amount: String(selectedTx.amount ?? ''),
-      payment_method: selectedTx.payment_method || 'Cash',
-      pay_date: (selectedTx.pay_date || '').slice(0, 10),
-      note: selectedTx.note || '',
+      amount: String(target.amount ?? ''),
+      payment_method: target.payment_method || 'Cash',
+      pay_date: (target.pay_date || '').slice(0, 10),
+      note: target.note || '',
       reason: '',
     });
   };
@@ -957,7 +959,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                     <tr key={c.m}>
                       <td className="border border-black px-1.5 py-1 font-bold">{c.m}</td>
                       <td className="border border-black px-1 py-1 text-right font-mono">{c.tFee || ''}</td>
-                      <td className="border border-black px-1 py-1 text-right font-mono">{c.disc || ''}</td>
+                      <td className="border border-black px-1 py-1 text-right font-mono text-red-700">{c.disc ? Math.abs(c.disc) : ''}</td>
                       <td className="border border-black px-1 py-1"></td>
                       <td className="border border-black px-1 py-1 text-right font-mono">{c.adm || ''}</td>
                       <td className="border border-black px-1 py-1 text-right font-mono">{c.exam || ''}</td>
@@ -975,7 +977,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                   <tr className="font-bold bg-slate-50">
                     <td className="border border-black px-1.5 py-1 text-center">Net Total</td>
                     <td className="border border-black px-1 py-1 text-right font-mono">{netTuition}</td>
-                    <td className="border border-black px-1 py-1 text-right font-mono">{netDisc}</td>
+                    <td className="border border-black px-1 py-1 text-right font-mono text-red-700">{Math.abs(netDisc)}</td>
                     <td className="border border-black px-1 py-1"></td>
                     <td className="border border-black px-1 py-1"></td>
                     <td className="border border-black px-1 py-1 text-right font-mono">{netExam || ''}</td>
@@ -1524,7 +1526,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
               <div className="border border-slate-400 rounded divide-y divide-slate-200 text-slate-700 bg-slate-50/70">
                 <div className="grid grid-cols-2 divide-x divide-slate-200">
                   <div className="px-1.5 py-0.5">Tuition Fee: {selectedDue?.tuition_fee ?? 0}</div>
-                  <div className="px-1.5 py-0.5">Discount/Subsidy: {selectedDue?.discount ?? 0}</div>
+                  <div className="px-1.5 py-0.5">Discount/Subsidy: <span className="font-mono font-bold text-red-700">{Math.abs(Number(selectedDue?.discount ?? 0))}</span></div>
                 </div>
                 <div className="grid grid-cols-2 divide-x divide-slate-200">
                   <div className="px-1.5 py-0.5">Other Charges: {selectedDue?.other_charges ?? 0}</div>
@@ -1693,6 +1695,8 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                     <tr
                       key={tx.id}
                       onClick={() => setSelectedTxId(tx.id)}
+                      onDoubleClick={() => openEditTx(tx)}
+                      title="Double-click to edit receipt amount, method, date, or note"
                       className={`cursor-pointer ${selectedTxId === tx.id ? 'bg-blue-100' : 'hover:bg-slate-50'}`}
                     >
                       <td className="border-r border-slate-200 px-1.5 py-1 text-center">{idx + 1}</td>
@@ -1721,7 +1725,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs font-bold shrink-0">
               <div className="flex items-center gap-1.5">
                 <button
-                  onClick={openEditTx}
+                  onClick={() => openEditTx()}
                   disabled={!selectedTx}
                   className="px-3 py-1 bg-white hover:bg-amber-50 disabled:opacity-40 border border-slate-400 rounded flex items-center gap-1 text-amber-800"
                 >

@@ -1,17 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Edit3,
   FileSpreadsheet,
   Globe,
   MessageCircle,
   MessageSquare,
   Printer,
+  Save,
   Upload,
+  X,
 } from 'lucide-react';
 import { FeeBillDetailedRow, FeeBillSettings, FeeTransaction } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView';
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
+import { showToast } from '../utils/toast';
 
 const MONTHS = [
   'March', 'April', 'May', 'June', 'July', 'August',
@@ -63,6 +67,41 @@ function calcAfter(r: FeeBillDetailedRow) {
   return Math.max(0, calcBefore(r) + (Number(r.late_fee_fine) || 0));
 }
 
+function amountToWords(num: number): string {
+  const n = Math.max(0, Math.round(Number(num) || 0));
+  if (n === 0) return 'No Rs.';
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+    'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const under1000 = (x: number): string => {
+    let out = '';
+    if (x >= 100) {
+      out += `${ones[Math.floor(x / 100)]} Hundred`;
+      x %= 100;
+      if (x > 0) out += ' ';
+    }
+    if (x >= 20) {
+      out += tens[Math.floor(x / 10)];
+      if (x % 10 > 0) out += ` ${ones[x % 10]}`;
+    } else if (x > 0) {
+      out += ones[x];
+    }
+    return out;
+  };
+  const parts: string[] = [];
+  let rem = n;
+  if (rem >= 10000000) { parts.push(`${under1000(Math.floor(rem / 10000000))} Crore`); rem %= 10000000; }
+  if (rem >= 100000) { parts.push(`${under1000(Math.floor(rem / 100000))} Lac`); rem %= 100000; }
+  if (rem >= 1000) { parts.push(`${under1000(Math.floor(rem / 1000))} Thousand`); rem %= 1000; }
+  if (rem > 0) parts.push(under1000(rem));
+  return `${parts.join(' ')} Rs.`;
+}
+
+function hasExplicitFamily(r: FeeBillDetailedRow): boolean {
+  const f = String(r.family_no || '').trim();
+  return f !== '' && f !== '0' && !f.toUpperCase().startsWith('ADM-');
+}
+
 const DEFAULT_BILL_SETTINGS: FeeBillSettings = {
   bill_heading: 'Fee Bill',
   secondary_bank_text: '',
@@ -112,6 +151,56 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
   const [rows, setRows] = useState<FeeBillDetailedRow[]>([]);
   const [transactions, setTransactions] = useState<FeeTransaction[]>([]);
   const [selectedAdm, setSelectedAdm] = useState<number | null>(null);
+  const [isEditingCells, setIsEditingCells] = useState(false);
+  const [editedAdms, setEditedAdms] = useState<Record<number, boolean>>({});
+  const [savingEdits, setSavingEdits] = useState(false);
+
+  const updateRegCell = (admNo: number, field: keyof FeeBillDetailedRow, rawVal: any) => {
+    const normalizedVal =
+      field === 'discount'
+        ? (Number(rawVal) === 0 || Number.isNaN(Number(rawVal)) ? 0 : -Math.abs(Number(rawVal)))
+        : rawVal;
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.admission_no !== admNo) return r;
+        const next: FeeBillDetailedRow = { ...r, [field]: normalizedVal };
+        const before = calcBefore(next);
+        const after = Math.max(0, before + (Number(next.late_fee_fine) || 0));
+        const bal = Math.max(0, before - (Number(next.paid_amount) || 0));
+        return { ...next, payable_before: before, payable_after: after, balance: bal };
+      })
+    );
+    setEditedAdms((prev) => (prev[admNo] ? prev : { ...prev, [admNo]: true }));
+  };
+
+  const handleSaveRegEdits = async () => {
+    const changed = rows.filter((r) => editedAdms[r.admission_no]);
+    if (changed.length === 0) {
+      setIsEditingCells(false);
+      return;
+    }
+    setSavingEdits(true);
+    try {
+      const targetM = month === 'Summary' ? 'December' : month;
+      await window.api.saveFeeBillsBatch({ month_name: targetM, session, rows: changed });
+      setEditedAdms({});
+      setIsEditingCells(false);
+      showToast(`Saved ${changed.length} updated row(s) in Fee Register.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save cell edits.', 'error');
+    } finally {
+      setSavingEdits(false);
+    }
+  };
+
+  const handleCancelRegEdits = () => {
+    setEditedAdms({});
+    setIsEditingCells(false);
+    const targetM = month === 'Summary' ? 'December' : month;
+    window.api.listFeeBillsDetailed({ month_name: targetM, session, include_left: false }).then((list) => {
+      setRows(list);
+    });
+  };
 
   // Filters matching FEE REGISTER screenshot
   const [activeFilter, setActiveFilter] = useState<'active' | 'inactive' | 'all'>('active');
@@ -169,13 +258,13 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         : [targetMonth];
 
     if (spanMonths.length === 1) {
-      window.api.listFeeBillsDetailed({ month_name: spanMonths[0], session, include_left: true }).then((list) => {
+      window.api.listFeeBillsDetailed({ month_name: spanMonths[0], session, include_left: false }).then((list) => {
         setRows(list);
         if (list.length > 0 && selectedAdm === null) setSelectedAdm(list[0].admission_no);
       });
     } else {
       Promise.all(
-        spanMonths.map((mName) => window.api.listFeeBillsDetailed({ month_name: mName, session, include_left: true }))
+        spanMonths.map((mName) => window.api.listFeeBillsDetailed({ month_name: mName, session, include_left: false }))
       ).then((lists) => {
         const mergedMap = new Map<number, FeeBillDetailedRow>();
         for (const list of lists) {
@@ -305,6 +394,32 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
     });
   }, [transactions, dateFrom, dateTo, rangeFromMonth, rangeToMonth, billSettings.custom_months, classFilter, sectionFilter, receivedByFilter, admFilter, fatherFilter, nameMobileFilter]);
 
+  const txByAdmMonth = useMemo(() => {
+    const map = new Map<string, FeeTransaction[]>();
+    for (const tx of transactions) {
+      const key = `${tx.admission_no}__${tx.month_name}`;
+      let list = map.get(key);
+      if (!list) {
+        list = [];
+        map.set(key, list);
+      }
+      list.push(tx);
+    }
+    return map;
+  }, [transactions]);
+
+  const familyHeadMap = useMemo(() => {
+    const map = new Map<string, FeeBillDetailedRow>();
+    for (const r of rows) {
+      const famKey = hasExplicitFamily(r) ? String(r.family_no).trim() : String(r.admission_no);
+      const existing = map.get(famKey);
+      if (!existing || r.admission_no < existing.admission_no) {
+        map.set(famKey, r);
+      }
+    }
+    return map;
+  }, [rows]);
+
   const exportExcel = () => {
     const headers = [
       'Sr.#', 'Admission No.', 'Student Name', 'Class', 'Tuition Fee', 'Discount',
@@ -318,7 +433,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
       const bal = Math.max(0, b - p);
       lines.push([
         idx + 1, r.admission_no, r.name, `${r.class_name} ${r.section}`,
-        r.tuition_fee, r.discount, r.other_charges, r.admission_fee,
+        r.tuition_fee, Math.abs(Number(r.discount) || 0), r.other_charges, r.admission_fee,
         r.annual_exam_charges, r.annual_science_charges, r.arrears, r.late_fee_fine,
         p, bal, r.fee_status, r.family_no,
       ].map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','));
@@ -338,7 +453,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
     setPrintKind({ kind: 'fee_card' });
     try {
       const lists = await Promise.all(
-        MONTHS.map((mName) => window.api.listFeeBillsDetailed({ month_name: mName, session, include_left: true }))
+        MONTHS.map((mName) => window.api.listFeeBillsDetailed({ month_name: mName, session, include_left: false }))
       );
       const map: Record<string, FeeBillDetailedRow[]> = {};
       MONTHS.forEach((mName, idx) => {
@@ -474,7 +589,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                           const bal = Math.max(0, tot - rec);
                           ft += t; fd += d; fo += o; fa += a; fe += ex; fs += sc; farr += arr; ff += f; ftot += tot; frec += rec; fbal += bal;
 
-                          const stuTxs = transactions.filter((tx) => tx.admission_no === r.admission_no && tx.month_name === activeMonth);
+                          const stuTxs = txByAdmMonth.get(`${r.admission_no}__${activeMonth}`) || [];
                           const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
                           const slipNo = lastTx?.invoice_id || '';
                           const pDate = lastTx?.pay_date ? (() => {
@@ -494,7 +609,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                               <td className="border border-black p-1 font-semibold">{r.name}</td>
                               <td className="border border-black p-1">{r.class_name} {r.section}</td>
                               <td className="border border-black p-1 text-right font-mono">{t || ''}</td>
-                              <td className="border border-black p-1 text-right font-mono">{d || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono text-red-700">{d ? Math.abs(d) : ''}</td>
                               <td className="border border-black p-1 text-right font-mono">{o || ''}</td>
                               <td className="border border-black p-1 text-right font-mono">{a || ''}</td>
                               <td className="border border-black p-1 text-right font-mono">{ex || ''}</td>
@@ -514,7 +629,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                         <tr className="font-bold bg-slate-200">
                           <td colSpan={4} className="border border-black p-1 text-center">Total</td>
                           <td className="border border-black p-1 text-right font-mono">{ft || ''}</td>
-                          <td className="border border-black p-1 text-right font-mono">{fd || ''}</td>
+                          <td className="border border-black p-1 text-right font-mono text-red-700">{fd ? Math.abs(fd) : ''}</td>
                           <td className="border border-black p-1 text-right font-mono">{fo || ''}</td>
                           <td className="border border-black p-1 text-right font-mono">{fa || ''}</td>
                           <td className="border border-black p-1 text-right font-mono">{fe || ''}</td>
@@ -613,7 +728,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                             const p = Number(r.paid_amount) || 0;
                             st += t; sd += d; so += o; sa += a; se += ex; ss += sc; sarr += arr; sf += f; sb += bef; saft += aft; sp += p;
 
-                            const stuTxs = transactions.filter((tx) => tx.admission_no === r.admission_no && tx.month_name === activeMonth);
+                            const stuTxs = txByAdmMonth.get(`${r.admission_no}__${activeMonth}`) || [];
                             const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
                             const pDate = lastTx?.pay_date ? (() => {
                               const iso = toIsoDate(lastTx.pay_date);
@@ -629,7 +744,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                                   {r.name} {r.father_name ? `S/D/O ${r.father_name}` : ''}
                                 </td>
                                 <td className="border border-black p-1 text-right font-mono">{t || ''}</td>
-                                <td className="border border-black p-1 text-right font-mono">{d || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono text-red-700">{d ? Math.abs(d) : ''}</td>
                                 <td className="border border-black p-1 text-right font-mono">{o || ''}</td>
                                 <td className="border border-black p-1 text-right font-mono">{a || ''}</td>
                                 <td className="border border-black p-1 text-right font-mono">{ex || ''}</td>
@@ -647,7 +762,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                           <tr className="font-bold bg-slate-200">
                             <td colSpan={3} className="border border-black p-1 text-center">Total</td>
                             <td className="border border-black p-1 text-right font-mono">{st || ''}</td>
-                            <td className="border border-black p-1 text-right font-mono">{sd || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono text-red-700">{sd ? Math.abs(sd) : ''}</td>
                             <td className="border border-black p-1 text-right font-mono">{so || ''}</td>
                             <td className="border border-black p-1 text-right font-mono">{sa || ''}</td>
                             <td className="border border-black p-1 text-right font-mono">{se || ''}</td>
@@ -715,7 +830,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                   const due = row ? Math.max(0, t + d + o + a + ex + sc + arr) : 0;
                   const paid = row ? Number(row.paid_amount) || 0 : 0;
                   const bal = row ? Math.max(0, due - paid) : 0;
-                  const stuTxs = transactions.filter((tx) => tx.admission_no === stu.admission_no && tx.month_name === mName);
+                  const stuTxs = txByAdmMonth.get(`${stu.admission_no}__${mName}`) || [];
                   const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
                   const recDate = lastTx?.pay_date ? (() => {
                     const iso = toIsoDate(lastTx.pay_date);
@@ -807,7 +922,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                             <tr key={mr.mName}>
                               <td className="border border-black p-1 font-bold">{mr.mName}</td>
                               <td className="border border-black p-1 text-right font-mono">{mr.t || ''}</td>
-                              <td className="border border-black p-1 text-right font-mono">{mr.d || ''}</td>
+                              <td className="border border-black p-1 text-right font-mono text-red-700">{mr.d ? Math.abs(mr.d) : ''}</td>
                               <td className="border border-black p-1 text-right font-mono">{mr.o || ''}</td>
                               <td className="border border-black p-1 text-right font-mono">{mr.a || ''}</td>
                               <td className="border border-black p-1 text-right font-mono">{mr.ex || ''}</td>
@@ -825,7 +940,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                           <tr className="font-extrabold bg-slate-100">
                             <td className="border border-black p-1 text-center">Net Total</td>
                             <td className="border border-black p-1 text-right font-mono">{sumTuition || ''}</td>
-                            <td className="border border-black p-1 text-right font-mono">{sumDisc || ''}</td>
+                            <td className="border border-black p-1 text-right font-mono text-red-700">{sumDisc ? Math.abs(sumDisc) : ''}</td>
                             <td className="border border-black p-1 text-right font-mono">{sumOther || ''}</td>
                             <td className="border border-black p-1 text-right font-mono">{sumAdm || ''}</td>
                             <td className="border border-black p-1 text-right font-mono">{sumExam || ''}</td>
@@ -1017,7 +1132,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                                 <td className="border border-black p-1 text-right font-mono">{r.admission_no}</td>
                                 <td className="border border-black p-1 font-semibold uppercase">{r.name}</td>
                                 <td className="border border-black p-1 text-right font-mono">{r.tuition_fee || ''}</td>
-                                <td className="border border-black p-1 text-right font-mono">{r.discount || ''}</td>
+                                <td className="border border-black p-1 text-right font-mono text-red-700">{r.discount ? Math.abs(Number(r.discount)) : ''}</td>
                                 <td className="border border-black p-1 text-right font-mono">{r.admission_fee || ''}</td>
                                 <td className="border border-black p-1 text-right font-mono">{r.annual_exam_charges || ''}</td>
                                 <td className="border border-black p-1 text-right font-mono">{r.annual_science_charges || ''}</td>
@@ -1033,7 +1148,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                           <tr className="font-bold bg-slate-200">
                             <td colSpan={3} className="border border-black p-1 text-center">Total</td>
                             <td className="border border-black p-1 text-right font-mono">{st}</td>
-                            <td className="border border-black p-1 text-right font-mono">{sd}</td>
+                            <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(sd)}</td>
                             <td className="border border-black p-1 text-right font-mono">{sa || ''}</td>
                             <td className="border border-black p-1 text-right font-mono">{se || ''}</td>
                             <td className="border border-black p-1 text-right font-mono">{ss || ''}</td>
@@ -1053,7 +1168,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                     <tr>
                       <td className="border border-black p-1 w-[26%] text-center">Net Total</td>
                       <td className="border border-black p-1 text-right font-mono">{netTotals.tuition}</td>
-                      <td className="border border-black p-1 text-right font-mono">{netTotals.discount}</td>
+                      <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(netTotals.discount)}</td>
                       <td className="border border-black p-1 text-right font-mono">{netTotals.adm || ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{netTotals.exam || ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{netTotals.sci || ''}</td>
@@ -1132,7 +1247,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                       <tr key={dKey}>
                         <td className="border border-black p-1 font-semibold">{fmtLongDate(dKey)}</td>
                         <td className="border border-black p-1 text-right font-mono">{dt || ''}</td>
-                        <td className="border border-black p-1 text-right font-mono">{dd || ''}</td>
+                        <td className="border border-black p-1 text-right font-mono text-red-700">{dd ? Math.abs(dd) : ''}</td>
                         <td className="border border-black p-1 text-right font-mono">{da || ''}</td>
                         <td className="border border-black p-1 text-right font-mono">{de || ''}</td>
                         <td className="border border-black p-1 text-right font-mono">{ds || ''}</td>
@@ -1146,7 +1261,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                   <tr className="font-extrabold bg-slate-300">
                     <td className="border border-black p-1 text-center">Net Total</td>
                     <td className="border border-black p-1 text-right font-mono">{nt}</td>
-                    <td className="border border-black p-1 text-right font-mono">{nd}</td>
+                    <td className="border border-black p-1 text-right font-mono">{Math.abs(nd)}</td>
                     <td className="border border-black p-1 text-right font-mono">{na || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{ne || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{ns || ''}</td>
@@ -1222,7 +1337,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                     <tr key={cls}>
                       <td className="border border-black p-1 font-bold bg-slate-200">{cls}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.t}</td>
-                      <td className="border border-black p-1 text-right font-mono">{c.d}</td>
+                      <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(c.d)}</td>
                       <td className="border border-black p-1 text-right font-mono"></td>
                       <td className="border border-black p-1 text-right font-mono">{c.a || ''}</td>
                       <td className="border border-black p-1 text-right font-mono">{c.e || ''}</td>
@@ -1238,7 +1353,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                   <tr className="font-extrabold bg-[#7f1d1d] text-white">
                     <td className="border border-black p-1 text-center">Net Total</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.tuition}</td>
-                    <td className="border border-black p-1 text-right font-mono">{netTotals.discount}</td>
+                    <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(netTotals.discount)}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.other || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.adm || ''}</td>
                     <td className="border border-black p-1 text-right font-mono">{netTotals.exam || ''}</td>
@@ -1307,7 +1422,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                                 <td className="border border-black p-1 font-semibold uppercase">{r.name}</td>
                                 <td className="border border-black p-1 uppercase">{r.father_name}</td>
                                 <td className="border border-black p-1 text-right font-mono">{tf}</td>
-                                <td className="border border-black p-1 text-right font-mono">{dc}</td>
+                                <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(dc)}</td>
                                 <td className="border border-black p-1 text-right font-mono font-bold">{pay}</td>
                               </tr>
                             );
@@ -1315,7 +1430,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                           <tr className="font-bold bg-slate-200">
                             <td colSpan={4} className="border border-black p-1 text-center">Total</td>
                             <td className="border border-black p-1 text-right font-mono">{st}</td>
-                            <td className="border border-black p-1 text-right font-mono">{sd}</td>
+                            <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(sd)}</td>
                             <td className="border border-black p-1 text-right font-mono">{sp}</td>
                           </tr>
                         </tbody>
@@ -1361,6 +1476,34 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
               </label>
             ))}
           </div>
+          {!isEditingCells ? (
+            <button
+              type="button"
+              onClick={() => { setEditedAdms({}); setIsEditingCells(true); }}
+              className="px-3 py-1.5 bg-white hover:bg-amber-50 border border-amber-500 text-amber-900 rounded font-bold flex items-center gap-1 shadow-sm"
+              title="Enable manual inline editing for all cells in Fee Register"
+            >
+              <Edit3 className="w-4 h-4" /> Edit
+            </button>
+          ) : (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={savingEdits}
+                onClick={handleSaveRegEdits}
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded font-bold flex items-center gap-1 shadow-sm"
+              >
+                <Save className="w-4 h-4" /> {savingEdits ? 'Saving...' : `Save (${Object.keys(editedAdms).length})`}
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelRegEdits}
+                className="px-2.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-400 rounded font-bold flex items-center gap-1 shadow-sm"
+              >
+                <X className="w-4 h-4" /> Cancel
+              </button>
+            </div>
+          )}
           <button onClick={exportExcel} className="px-3 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded font-bold flex items-center gap-1 shadow-sm">
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" /> Export to Excel
           </button>
@@ -1480,7 +1623,16 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
               <th className="border-r border-slate-300 px-2 py-1.5 text-right">Total Received</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-right">Balance</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-center">Fee Status</th>
-              <th className="px-2 py-1.5 text-center">Family No.</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Family No.</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-left">Head Student's Name</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-left">Head's Student Class</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Mobile No.</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-left">Fee Months</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Active/Inactive</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-left">Amount in Words</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Fee for one Month</th>
+              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Session</th>
+              <th className="px-2 py-1.5 text-left">Fee Received By</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
@@ -1489,49 +1641,107 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
               const p = Number(r.paid_amount) || 0;
               const bal = Math.max(0, b - p);
               const isSel = selectedRow?.admission_no === r.admission_no;
+              const famKey = hasExplicitFamily(r) ? String(r.family_no).trim() : String(r.admission_no);
+              const headStu = familyHeadMap.get(famKey) || r;
+              const mName = r.month_name || (month === 'Summary' ? 'December' : month);
+              const stuTxs = txByAdmMonth.get(`${r.admission_no}__${mName}`) || [];
+              const lastTx = stuTxs.length > 0 ? stuTxs[stuTxs.length - 1] : null;
               return (
                 <tr key={r.admission_no} onClick={() => setSelectedAdm(r.admission_no)} className={`cursor-pointer ${isSel ? 'bg-blue-100' : 'hover:bg-slate-50'}`}>
                   <td className="border-r border-slate-200 px-2 py-1 text-center">{idx + 1}</td>
                   <td className="border-r border-slate-200 px-2 py-1 text-center font-mono font-bold">{r.admission_no}</td>
                   <td className="border-r border-slate-200 px-2 py-1 font-semibold">{r.name}</td>
                   <td className="border-r border-slate-200 px-2 py-1">{r.class_name} {r.section}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.tuition_fee}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.discount}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.admission_fee}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.annual_exam_charges}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.annual_science_charges}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.arrears}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.late_fee_fine}</td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
+                    {isEditingCells ? (
+                      <input type="number" value={r.tuition_fee} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'tuition_fee', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                    ) : r.tuition_fee}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono text-red-700 font-semibold">
+                    {isEditingCells ? (
+                      <input type="number" value={Math.abs(Number(r.discount) || 0)} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'discount', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white text-red-700" />
+                    ) : Math.abs(Number(r.discount) || 0)}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
+                    {isEditingCells ? (
+                      <input type="number" value={r.admission_fee} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'admission_fee', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                    ) : r.admission_fee}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
+                    {isEditingCells ? (
+                      <input type="number" value={r.annual_exam_charges} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'annual_exam_charges', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                    ) : r.annual_exam_charges}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
+                    {isEditingCells ? (
+                      <input type="number" value={r.annual_science_charges} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'annual_science_charges', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                    ) : r.annual_science_charges}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
+                    {isEditingCells ? (
+                      <input type="number" value={r.arrears} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'arrears', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                    ) : r.arrears}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
+                    {isEditingCells ? (
+                      <input type="number" value={r.late_fee_fine} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'late_fee_fine', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                    ) : r.late_fee_fine}
+                  </td>
                   <td className="border-r border-slate-200 px-2 py-1 text-right font-mono font-bold text-emerald-700">{p}</td>
                   <td className="border-r border-slate-200 px-2 py-1 text-right font-mono font-bold text-red-700">{bal}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-center">{r.fee_status}</td>
-                  <td className="px-2 py-1 text-center font-mono">{r.family_no}</td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-center">
+                    {isEditingCells ? (
+                      <select value={r.fee_status} onChange={(e) => updateRegCell(r.admission_no, 'fee_status', e.target.value)} className="px-1 py-0.5 border border-amber-400 rounded text-[10.5px] bg-white">
+                        {['Full', 'Paid', 'Partial', 'Free', 'Scholar', 'Staff Child', 'Half'].map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    ) : r.fee_status}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-center font-mono">
+                    {isEditingCells ? (
+                      <input value={r.family_no} onFocus={(e) => e.target.select()} onChange={(e) => updateRegCell(r.admission_no, 'family_no', e.target.value)} className="w-20 px-1 py-0.5 border border-amber-400 rounded text-center font-mono text-[11px] bg-white" />
+                    ) : r.family_no}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 py-1">{headStu.name}</td>
+                  <td className="border-r border-slate-200 px-2 py-1">{headStu.class_name}</td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-center font-mono">{r.mobile || ''}</td>
+                  <td className="border-r border-slate-200 px-2 py-1">{mName}</td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-center">{r.student_status || 'Active'}</td>
+                  <td className="border-r border-slate-200 px-2 py-1">{amountToWords(b)}</td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.tuition_fee}</td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-center font-mono">{r.session || session}</td>
+                  <td className="px-2 py-1">{lastTx?.received_by || ''}</td>
                 </tr>
               );
             })}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={15} className="py-10 text-center text-slate-400">No students match the selected Fee Register filter.</td>
+                <td colSpan={24} className="py-10 text-center text-slate-400">No students match the selected Fee Register filter.</td>
               </tr>
             )}
           </tbody>
+          <tfoot className="sticky bottom-0 z-10 bg-slate-200 border-t-2 border-slate-500 text-[11px] font-extrabold text-slate-900 shadow-[0_-1px_0_rgba(100,116,139,0.5)]">
+            <tr>
+              <td colSpan={4} className="border-r border-slate-400 px-2 py-1.5 text-right uppercase tracking-wide">
+                Net Total
+              </td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.tuition.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white text-red-700">{Math.abs(netTotals.discount).toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.adm.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.exam.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.sci.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.arrears.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.fine.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white text-emerald-700">{netTotals.paid.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white text-red-700">{netTotals.bal.toLocaleString()}</td>
+              <td colSpan={11} className="px-2 py-1.5 text-left whitespace-nowrap">
+                <span className="mr-1">Fee Received:</span>
+                <span className="bg-white border border-slate-400 px-1.5 py-0.5 font-mono text-emerald-800">{recoveryPct} %</span>
+              </td>
+            </tr>
+          </tfoot>
         </table>
-      </div>
-
-      {/* Net Total + Recovery % */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs font-extrabold shrink-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <span>Net Total</span>
-          <span className="bg-white border border-slate-400 px-2 py-0.5 font-mono">Tuition: {netTotals.tuition.toLocaleString()}</span>
-          <span className="bg-white border border-slate-400 px-2 py-0.5 font-mono">Disc: {netTotals.discount.toLocaleString()}</span>
-          <span className="bg-white border border-slate-400 px-2 py-0.5 font-mono">Arrears: {netTotals.arrears.toLocaleString()}</span>
-          <span className="bg-white border border-slate-400 px-2 py-0.5 font-mono text-emerald-700">Received: {netTotals.paid.toLocaleString()}</span>
-          <span className="bg-white border border-slate-400 px-2 py-0.5 font-mono text-red-700">Balance: {netTotals.bal.toLocaleString()}</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span>Fee Received:</span>
-          <span className="bg-white border border-slate-400 px-2.5 py-0.5 font-mono text-emerald-800">{recoveryPct} %</span>
-        </div>
       </div>
 
       {/* Bottom Action Bar Row 1: Date Range, Custom Month Range & Reports */}
@@ -1588,15 +1798,15 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
       </div>
 
       {/* Bottom Action Bar Row 2: Vouchers, Portal, Monthly Detail, Back */}
-      <div className="bg-[#cfd96b] border border-[#9ea846] rounded-lg p-2 flex flex-wrap items-center gap-2 text-xs font-bold shrink-0">
-        <div className="flex flex-wrap items-center gap-2 bg-[#e8eeaa] border border-[#b4be6a] rounded px-2.5 py-1">
+      <div className="bg-[#cfd96b] border border-[#9ea846] rounded-lg px-1.5 py-1 flex flex-wrap items-center gap-1 text-[11px] font-bold shrink-0">
+        <div className="flex items-center gap-1.5 bg-[#e8eeaa] border border-[#b4be6a] rounded px-1.5 py-1 shrink-0">
           {[
-            [1, 'Print One Copy'],
-            [2, 'Print Two Copies'],
-            [3, 'Print Three Copies'],
-            [4, 'Print Four Copies'],
+            [1, '1 Copy'],
+            [2, '2 Copies'],
+            [3, '3 Copies'],
+            [4, '4 Copies'],
           ].map(([n, lbl]) => (
-            <label key={n} className="flex items-center gap-1 cursor-pointer">
+            <label key={n} className="flex items-center gap-0.5 cursor-pointer whitespace-nowrap">
               <input type="radio" name="regCopyChoice" checked={copyChoice === n} onChange={() => setCopyChoice(n as 1 | 2 | 3 | 4)} />
               {lbl}
             </label>
@@ -1607,12 +1817,12 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             const typeMap: Record<number, BillPrintType> = { 1: 'single', 2: 'two', 3: 'bank3', 4: 'bank4' };
             setPrintKind({ kind: 'voucher', copyType: typeMap[copyChoice] });
           }}
-          className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1"
+          className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap"
         >
-          <Printer className="w-3.5 h-3.5" /> Print Fee Bill
+          <Printer className="w-3 h-3" /> Print Fee Bill
         </button>
-        <button onClick={exportExcel} className="px-3 py-1.5 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1">
-          <Upload className="w-3.5 h-3.5 text-sky-600" /> Fee Voucher Upload
+        <button onClick={exportExcel} className="px-2 py-1 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <Upload className="w-3 h-3 text-sky-600" /> Voucher Upload
         </button>
         <button
           onClick={() => {
@@ -1621,24 +1831,24 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             const intl = clean.startsWith('0') ? `92${clean.slice(1)}` : clean;
             window.open(`https://wa.me/${intl}?text=${encodeURIComponent(`${schoolInfo.school_name}: Fee Bill for ${month} ${session} — Total Due: Rs. ${calcBefore(selectedRow)}`)}`, '_blank');
           }}
-          className="px-3 py-1.5 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1"
+          className="px-2 py-1 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap"
         >
-          <MessageCircle className="w-3.5 h-3.5 text-emerald-700" /> WhatsApp Fee Voucher
+          <MessageCircle className="w-3 h-3 text-emerald-700" /> WhatsApp
         </button>
-        <button onClick={() => alert('SIM/App SMS queue prepared for filtered students.')} className="px-3 py-1.5 bg-white hover:bg-amber-50 border border-slate-400 rounded flex items-center gap-1">
-          <MessageSquare className="w-3.5 h-3.5 text-red-600" /> App SMS
+        <button onClick={() => alert('SIM/App SMS queue prepared for filtered students.')} className="px-2 py-1 bg-white hover:bg-amber-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <MessageSquare className="w-3 h-3 text-red-600" /> App SMS
         </button>
-        <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'monthly_fee_compact' }); }} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1">
-          <Printer className="w-3.5 h-3.5" /> Print Monthly Fee
+        <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'monthly_fee_compact' }); }} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <Printer className="w-3 h-3" /> Monthly Fee
         </button>
-        <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'monthly_fee_detail' }); }} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1">
-          <Printer className="w-3.5 h-3.5" /> Print Monthly Fee Detail
+        <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'monthly_fee_detail' }); }} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <Printer className="w-3 h-3" /> Monthly Detail
         </button>
-        <button onClick={exportExcel} className="px-3 py-1.5 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1">
-          <Globe className="w-3.5 h-3.5 text-sky-600" /> Upload Fee Cards
+        <button onClick={exportExcel} className="px-2 py-1 bg-white hover:bg-sky-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <Globe className="w-3 h-3 text-sky-600" /> Upload Cards
         </button>
-        <button onClick={onBack} className="ml-auto px-4 py-1.5 bg-white hover:bg-slate-100 border border-slate-400 rounded flex items-center gap-1 font-extrabold">
-          <ArrowLeft className="w-4 h-4 text-amber-600" /> Back
+        <button onClick={onBack} className="ml-auto px-3 py-1 bg-white hover:bg-slate-100 border border-slate-400 rounded flex items-center gap-1 font-extrabold whitespace-nowrap">
+          <ArrowLeft className="w-3.5 h-3.5 text-amber-600" /> Back
         </button>
       </div>
     </div>

@@ -63,14 +63,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
           style={{ background: 'radial-gradient(circle, #34d399 0%, transparent 70%)' }}
         />
 
-        {/* Top-left Logo */}
+        {/* Top-left Logo (School logo shown only after login) */}
         <div className="relative z-10 flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center shadow-md overflow-hidden">
-            {branding?.logo_data ? (
-              <img src={branding.logo_data} alt="Logo" className="w-full h-full object-contain p-1 bg-white" />
-            ) : (
-              <Shield className="w-5 h-5 text-cyan-300" />
-            )}
+            <Shield className="w-5 h-5 text-cyan-300" />
           </div>
           <span className="text-lg font-bold tracking-tight text-white">School Management Pro</span>
         </div>

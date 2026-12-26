@@ -191,7 +191,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
       const p = Number(r.paid_amount) || 0;
       const bal = Math.max(0, b - p);
       const rowVals = allHeads
-        ? [r.admission_no, r.name, r.father_name, r.class_name, r.section, r.tuition_fee, r.discount, r.admission_fee, r.annual_exam_charges, r.annual_science_charges, r.arrears, r.late_fee_fine, b, a, p, bal, r.mobile, r.family_no]
+        ? [r.admission_no, r.name, r.father_name, r.class_name, r.section, r.tuition_fee, Math.abs(Number(r.discount) || 0), r.admission_fee, r.annual_exam_charges, r.annual_science_charges, r.arrears, r.late_fee_fine, b, a, p, bal, r.mobile, r.family_no]
         : [r.admission_no, r.name, r.father_name, `${r.class_name} ${r.section}`, r.arrears, r.late_fee_fine, b, a, p, bal, r.mobile, r.family_no];
       lines.push(rowVals.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','));
     }
@@ -539,27 +539,32 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
               </tr>
             )}
           </tbody>
+          <tfoot className="sticky bottom-0 z-10 bg-slate-200 border-t-2 border-slate-500 text-[11px] font-extrabold text-slate-900 shadow-[0_-1px_0_rgba(100,116,139,0.5)]">
+            <tr>
+              <td colSpan={2} className="border-r border-slate-400 px-2 py-1.5 text-right uppercase tracking-wide">
+                Net Total
+              </td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.arrears.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.fine.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.before.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white">{netTotals.after.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white text-emerald-700">{netTotals.paid.toLocaleString()}</td>
+              <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono bg-white text-red-700">{netTotals.bal.toLocaleString()}</td>
+              <td colSpan={4} className="px-2 py-1.5 text-center text-[10.5px] font-semibold text-slate-700">
+                {filtered.length} Defaulter{filtered.length === 1 ? '' : 's'}
+              </td>
+            </tr>
+          </tfoot>
         </table>
       </div>
 
-      {/* Net Total Row */}
-      <div className="flex flex-wrap items-center gap-2 px-1 text-xs font-extrabold shrink-0">
-        <span>Net Total</span>
-        <span className="bg-white border border-slate-400 px-2.5 py-0.5 font-mono">Arrears: {netTotals.arrears.toLocaleString()}</span>
-        <span className="bg-white border border-slate-400 px-2.5 py-0.5 font-mono">Fine: {netTotals.fine.toLocaleString()}</span>
-        <span className="bg-white border border-slate-400 px-2.5 py-0.5 font-mono">Before Due: {netTotals.before.toLocaleString()}</span>
-        <span className="bg-white border border-slate-400 px-2.5 py-0.5 font-mono">After Due: {netTotals.after.toLocaleString()}</span>
-        <span className="bg-white border border-slate-400 px-2.5 py-0.5 font-mono text-emerald-700">Paid: {netTotals.paid.toLocaleString()}</span>
-        <span className="bg-white border border-slate-400 px-2.5 py-0.5 font-mono text-red-700">Balance: {netTotals.bal.toLocaleString()}</span>
-      </div>
-
-      {/* Bottom Action Bar (big, responsive, all options visible) */}
-      <div className="bg-[#cfd96b] border border-[#9ea846] rounded-lg p-2 flex flex-wrap items-center gap-1.5 text-xs font-bold shrink-0">
-        <button onClick={() => exportFile(false, 'xls')} className="px-3 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1">
-          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" /> Export to Excel
+      {/* Bottom Action Bar (compact layout with Back aligned right) */}
+      <div className="bg-[#cfd96b] border border-[#9ea846] rounded-lg px-1.5 py-1 flex flex-wrap items-center gap-1 text-[11px] font-bold shrink-0">
+        <button onClick={() => exportFile(false, 'xls')} className="px-2 py-1 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <FileSpreadsheet className="w-3 h-3 text-emerald-700" /> Excel
         </button>
-        <button onClick={() => exportFile(true, 'xls')} className="px-3 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded">
-          Export to Excel all head
+        <button onClick={() => exportFile(true, 'xls')} className="px-2 py-1 bg-white hover:bg-emerald-50 border border-slate-400 rounded whitespace-nowrap">
+          Excel All Heads
         </button>
         <button
           onClick={() => exportFile(false, 'csv')}
@@ -570,44 +575,44 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
             filterMode === 'all' ? 'All Students' :
             'Not Paid Students'
           }`}
-          className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded"
+          className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded whitespace-nowrap"
         >
           {filterMode === 'paid' ? 'Paid Students' :
-           filterMode === 'part_paid' ? 'Part Paid Students' :
-           filterMode === 'not_and_part' ? 'Not and Part Paid' :
+           filterMode === 'part_paid' ? 'Part Paid' :
+           filterMode === 'not_and_part' ? 'Not/Part Paid' :
            filterMode === 'all' ? 'All Students' :
-           'Not Paid Students'}
+           'Not Paid'}
         </button>
-        <button onClick={() => setPrintKind({ kind: 'reminder_one' })} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded">
-          One Copy Reminder
+        <button onClick={() => setPrintKind({ kind: 'reminder_one' })} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded whitespace-nowrap">
+          1 Copy Rem.
         </button>
-        <button onClick={() => setPrintKind({ kind: 'reminder_two' })} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded">
-          Two Copy Reminder
+        <button onClick={() => setPrintKind({ kind: 'reminder_two' })} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded whitespace-nowrap">
+          2 Copy Rem.
         </button>
-        <button onClick={() => setPrintKind({ kind: 'reminder_bank' })} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded">
-          Bank Fee Reminder
+        <button onClick={() => setPrintKind({ kind: 'reminder_bank' })} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded whitespace-nowrap">
+          Bank Rem.
         </button>
-        <button onClick={() => setPrintKind({ kind: 'family_wise' })} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded">
-          Print Family No. Wise
+        <button onClick={() => setPrintKind({ kind: 'family_wise' })} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded whitespace-nowrap">
+          Family Wise
         </button>
-        <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'defaulter_list', withDailyFine: false }); }} className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1">
-          <Printer className="w-3.5 h-3.5" /> Print
+        <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'defaulter_list', withDailyFine: false }); }} className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <Printer className="w-3 h-3" /> Print
         </button>
-        <div className="flex items-center gap-1 bg-white border border-slate-400 rounded px-2 py-1">
-          <span className="text-[11px]">Fine/day:</span>
-          <input type="number" value={dailyFineRate} onChange={(e) => setDailyFineRate(e.target.value)} className="w-12 text-right font-mono border-b border-slate-300 focus:outline-none" />
-          <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'defaulter_list', withDailyFine: true }); }} className="px-2 py-0.5 bg-blue-50 hover:bg-blue-100 rounded flex items-center gap-1">
-            <Printer className="w-3.5 h-3.5" /> Print with daily fine
+        <div className="flex items-center gap-1 bg-white border border-slate-400 rounded px-1.5 py-0.5 shrink-0">
+          <span className="text-[10.5px]">Fine/d:</span>
+          <input type="number" value={dailyFineRate} onChange={(e) => setDailyFineRate(e.target.value)} className="w-10 text-right font-mono border-b border-slate-300 focus:outline-none text-[10.5px]" />
+          <button onClick={() => { setPaperSize('A4 portrait'); setPrintKind({ kind: 'defaulter_list', withDailyFine: true }); }} className="px-1.5 py-0.5 bg-blue-50 hover:bg-blue-100 rounded flex items-center gap-1 whitespace-nowrap">
+            <Printer className="w-3 h-3" /> Daily Fine
           </button>
         </div>
-        <button onClick={sendSmsReminder} className="px-3 py-1.5 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1">
-          <MessageCircle className="w-3.5 h-3.5 text-emerald-700" /> Send SMS
+        <button onClick={sendSmsReminder} className="px-2 py-1 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <MessageCircle className="w-3 h-3 text-emerald-700" /> SMS
         </button>
-        <button onClick={() => exportFile(true, 'csv')} className="px-3 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1">
-          <Download className="w-3.5 h-3.5 text-emerald-700" /> Export to CSV
+        <button onClick={() => exportFile(true, 'csv')} className="px-2 py-1 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
+          <Download className="w-3 h-3 text-emerald-700" /> CSV
         </button>
-        <button onClick={onBack} className="ml-auto px-4 py-1.5 bg-white hover:bg-slate-100 border border-slate-400 rounded flex items-center gap-1 font-extrabold">
-          <ArrowLeft className="w-4 h-4 text-amber-600" /> Back
+        <button onClick={onBack} className="ml-auto px-3 py-1 bg-white hover:bg-slate-100 border border-slate-400 rounded flex items-center gap-1 font-extrabold whitespace-nowrap">
+          <ArrowLeft className="w-3.5 h-3.5 text-amber-600" /> Back
         </button>
       </div>
     </div>

@@ -6,13 +6,14 @@ import { buildStudentDocTitle, printWithTitle } from '../utils/printTitle';
 
 interface PrintableAdmissionFormProps {
   mode: 'empty' | 'filled';
+  initialStudent?: any;
   onBack: () => void;
 }
 
-export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ mode, onBack }) => {
+export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ mode, initialStudent = null, onBack }) => {
   const branding = useSchoolBranding();
   const [search, setSearch] = useState('');
-  const [student, setStudent] = useState<any>(null);
+  const [student, setStudent] = useState<any>(initialStudent);
   const [matches, setMatches] = useState<Student[]>([]);
 
   useEffect(() => {
