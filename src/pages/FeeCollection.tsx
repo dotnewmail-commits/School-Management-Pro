@@ -1757,6 +1757,28 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                 <button
                   onClick={() => {
                     if (!selectedTx) { showToast('Select a receipt row first.', 'err'); return; }
+                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'pos80_1');
+                  }}
+                  disabled={!selectedTx}
+                  className="px-2.5 py-1 bg-white hover:bg-amber-50 disabled:opacity-40 border border-amber-500 rounded flex items-center gap-1 text-amber-900"
+                  title="Print 80mm thermal POS receipt (1 copy)"
+                >
+                  <Printer className="w-3.5 h-3.5" /> POS 80mm (1)
+                </button>
+                <button
+                  onClick={() => {
+                    if (!selectedTx) { showToast('Select a receipt row first.', 'err'); return; }
+                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'pos80_2');
+                  }}
+                  disabled={!selectedTx}
+                  className="px-2.5 py-1 bg-white hover:bg-amber-50 disabled:opacity-40 border border-amber-500 rounded flex items-center gap-1 text-amber-900"
+                  title="Print 80mm thermal POS receipt (2 copies: School + Student)"
+                >
+                  <Printer className="w-3.5 h-3.5" /> POS 80mm (2)
+                </button>
+                <button
+                  onClick={() => {
+                    if (!selectedTx) { showToast('Select a receipt row first.', 'err'); return; }
                     setPrintMode({ kind: 'payment_history', admission_no: selectedTx.admission_no });
                   }}
                   disabled={!selectedTx}
@@ -1956,6 +1978,26 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
             >
               <Printer className="w-4 h-4" /> Fee Receipt (3x8 inches)
             </button>
+            <button
+              onClick={() => {
+                if (!selectedDue) { showToast('Select a student first.', 'err'); return; }
+                openVoucher(selectedDue.admission_no, month, 'pos80_1');
+              }}
+              className="px-2.5 py-1.5 bg-white hover:bg-amber-50 border border-amber-500 text-amber-900 rounded flex items-center gap-1 shadow-sm"
+              title="Print 80mm thermal POS receipt (1 copy)"
+            >
+              <Printer className="w-3.5 h-3.5" /> POS 80mm (1)
+            </button>
+            <button
+              onClick={() => {
+                if (!selectedDue) { showToast('Select a student first.', 'err'); return; }
+                openVoucher(selectedDue.admission_no, month, 'pos80_2');
+              }}
+              className="px-2.5 py-1.5 bg-white hover:bg-amber-50 border border-amber-500 text-amber-900 rounded flex items-center gap-1 shadow-sm"
+              title="Print 80mm thermal POS receipt (2 copies)"
+            >
+              <Printer className="w-3.5 h-3.5" /> POS 80mm (2)
+            </button>
           </>
         )}
 
@@ -2019,6 +2061,26 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                 className="col-span-2 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded flex items-center justify-center gap-1"
               >
                 <Printer className="w-3.5 h-3.5" /> Received Voucher (3 Copy Bank)
+              </button>
+              <button
+                onClick={() => {
+                  const r = lastReceipt;
+                  setLastReceipt(null);
+                  openVoucher(r.admission_no, r.month_name, 'pos80_1');
+                }}
+                className="py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded flex items-center justify-center gap-1"
+              >
+                <Printer className="w-3.5 h-3.5" /> POS 80mm (1 Copy)
+              </button>
+              <button
+                onClick={() => {
+                  const r = lastReceipt;
+                  setLastReceipt(null);
+                  openVoucher(r.admission_no, r.month_name, 'pos80_2');
+                }}
+                className="py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded flex items-center justify-center gap-1"
+              >
+                <Printer className="w-3.5 h-3.5" /> POS 80mm (2 Copies)
               </button>
               <button
                 onClick={() => sendWhatsAppReceipt(lastReceipt.mobile, lastReceipt.student_name, lastReceipt.amount_paid, lastReceipt.pay_date, lastReceipt.balance_after, lastReceipt.month_name)}

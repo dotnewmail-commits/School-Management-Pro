@@ -11,6 +11,8 @@ export type BillPrintType =
   | 'bank4'
   | 'single'
   | 'two'
+  | 'pos80_1'
+  | 'pos80_2'
   | 'a4_single'
   | 'empty_bill'
   | 'master_all'
@@ -99,6 +101,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
     Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string; pay_date?: string }[]>
   >({});
 
+  const isPos80 = printType === 'pos80_1' || printType === 'pos80_2';
   const isChallan = ['bank3', 'bank4', 'single', 'two', 'a4_single', 'empty_bill'].includes(printType);
   const challanList = bulkRows && bulkRows.length > 0 ? bulkRows : (activeRow ? [activeRow] : []);
   const isFamilyReport = ['family_detail', 'family_portrait', 'master_family'].includes(printType);
@@ -248,36 +251,40 @@ export const FeeBillPrintView: React.FC<Props> = ({
       >
         <div className="flex flex-col flex-1">
           {/* Copy Label */}
-          <div className="h-4 flex items-center justify-between mb-0.5">
+          <div className="min-h-[16px] flex items-center justify-between gap-1 mb-0.5 whitespace-nowrap">
             {copyLabel ? (
               isModernTpl ? (
                 <span
-                  className="font-bold px-2 py-[1px] rounded text-[8.5px] uppercase tracking-wide"
+                  className="font-bold px-1.5 py-[1px] rounded text-[8px] uppercase tracking-tight shrink-0 whitespace-nowrap leading-none"
                   style={{ backgroundColor: tpl.badgeBg, color: tpl.badgeText }}
                 >
                   {copyLabel}
                 </span>
               ) : (
-                <span className="font-bold underline text-[9.5px]">{copyLabel}</span>
+                <span className="font-bold underline text-[8.5px] shrink-0 whitespace-nowrap leading-none">{copyLabel}</span>
               )
             ) : (
               <span />
             )}
-            <span className="flex items-center gap-1.5">
+            <span className="flex items-center gap-1 shrink-0 whitespace-nowrap">
               {issuedMeta?.is_revised ? (
-                <span className="px-1.5 py-[1px] rounded bg-amber-100 border border-amber-600 text-amber-900 font-extrabold text-[8px] uppercase">
+                <span className="px-1 py-[1px] rounded bg-amber-100 border border-amber-600 text-amber-900 font-extrabold text-[7.5px] uppercase leading-none whitespace-nowrap">
                   REVISED (v{issuedMeta.version || 2})
                 </span>
-              ) : issuedMeta?.is_reprint ? (
-                <span className="px-1.5 py-[1px] rounded bg-slate-100 border border-slate-600 text-slate-800 font-extrabold text-[8px] uppercase">
-                  REPRINT (v{issuedMeta.version || 2})
+              ) : (issuedMeta?.version && issuedMeta.version > 1) ? (
+                <span className="px-1 py-[1px] rounded bg-slate-100 border border-slate-600 text-slate-800 font-extrabold text-[7.5px] uppercase leading-none whitespace-nowrap">
+                  REPRINT (v{issuedMeta.version})
+                </span>
+              ) : issuedMeta ? (
+                <span className="px-1 py-[1px] rounded bg-slate-100 border border-slate-400 text-slate-700 font-bold text-[7.5px] uppercase leading-none whitespace-nowrap">
+                  v1
                 </span>
               ) : null}
               {reminderTag && (
-                <span className="font-bold underline text-[9px]">{reminderTag}</span>
+                <span className="font-bold underline text-[8px] leading-none whitespace-nowrap">{reminderTag}</span>
               )}
               {settings.print_family_no && !isEmpty && !isBank && (
-                <span className="text-[8.5px] font-bold">Family No.: {r.family_no}</span>
+                <span className="text-[8px] font-bold leading-none whitespace-nowrap">Family No.: {r.family_no}</span>
               )}
             </span>
           </div>
@@ -490,6 +497,12 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 <tbody>
                   <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Tuition Fee</td><td className={`${cellPad} text-right font-mono w-[28%]`}>{numZero(r.tuition_fee)}</td></tr>
                   <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Discount/Subsidy</td><td className={`${cellPad} text-right font-mono`}>{numZero(r.discount)}</td></tr>
+                  <tr className="border-b border-black bg-slate-50 font-bold">
+                    <td className={`${cellPad} border-r border-black font-bold`}>Fee After Subsidy</td>
+                    <td className={`${cellPad} text-right font-mono font-bold`}>
+                      {isEmpty ? '' : Math.max(0, (Number(r.tuition_fee) || 0) + (Number(r.discount) || 0))}
+                    </td>
+                  </tr>
                   <tr className="border-b border-black"><td className={`${cellPad} border-r border-black h-3.5`}>{r.other_charges ? 'Other Charges' : '\u00A0'}</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.other_charges)}</td></tr>
                   <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Admission Fee</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.admission_fee)}</td></tr>
                   <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Annual Exam Charges</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.annual_exam_charges)}</td></tr>
@@ -813,6 +826,139 @@ export const FeeBillPrintView: React.FC<Props> = ({
         </div>
       )}
 
+      {/* 80mm POS THERMAL RECEIPT (1 Copy or 2 Copies) */}
+      {isPos80 && challanList.length > 0 && (() => {
+        const copies = printType === 'pos80_2' ? ["School's Copy", "Student's Copy"] : ["Student's Copy"];
+        const renderPosSlip = (r: FeeBillDetailedRow, copyLabel: string, keyIdx: number) => {
+          const tuition = Number(r.tuition_fee) || 0;
+          const discount = Number(r.discount) || 0;
+          const afterSubsidy = Math.max(0, tuition + discount);
+          const before = calcBefore(r);
+          const after = calcAfter(r);
+          const paid = Number(r.paid_amount) || 0;
+          const bal = Math.max(0, before - paid);
+          const credit = Number(r.credit_balance) || 0;
+          const voucherNo = r.bill_no || (r.bill_id ? String(r.bill_id) : '');
+          return (
+            <div
+              key={`${r.admission_no}-${keyIdx}`}
+              className="bg-white text-black mx-auto p-2.5 border border-dashed border-slate-400 print:border-0 font-mono text-[10px] leading-snug"
+              style={{ width: '74mm' }}
+            >
+              <div className="text-center border-b border-dashed border-black pb-1.5 mb-1.5">
+                {settings.print_picture && (
+                  <img
+                    src="/api/asset/mono.jpg"
+                    alt=""
+                    className="w-9 h-9 object-contain mx-auto mb-1"
+                    onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                  />
+                )}
+                <div className="font-extrabold text-[12px] uppercase leading-tight">{schoolName}</div>
+                {schoolAddress && <div className="text-[9px] leading-tight">{schoolAddress}</div>}
+                {schoolPhone && <div className="text-[9px] leading-tight">Tel: {schoolPhone}</div>}
+                <div className="mt-1 inline-block px-2 py-0.5 bg-black text-white font-bold text-[9.5px] uppercase tracking-wide">
+                  {isReceipt ? 'FEE RECEIPT' : 'FEE VOUCHER'} (80mm)
+                </div>
+                <div className="flex items-center justify-between text-[8.5px] font-bold mt-1">
+                  <span>{copyLabel}</span>
+                  <span>
+                    {issuedMeta?.is_revised
+                      ? `REVISED (v${issuedMeta.version || 2})`
+                      : issuedMeta?.version && issuedMeta.version > 1
+                      ? `REPRINT (v${issuedMeta.version})`
+                      : 'v1'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-0.5 border-b border-dashed border-black pb-1.5 mb-1.5 text-[9.5px]">
+                <div className="flex justify-between"><span>Bill / Rcpt #:</span><strong>{voucherNo || '-'}</strong></div>
+                <div className="flex justify-between"><span>Month / Term:</span><strong>{month} {session}</strong></div>
+                <div className="flex justify-between"><span>Adm # / Fam #:</span><strong>{r.admission_no} / {r.family_no || r.admission_no}</strong></div>
+                <div className="flex justify-between"><span>Student:</span><strong className="text-right">{r.name}</strong></div>
+                <div className="flex justify-between"><span>Father:</span><span className="text-right">{r.father_name}</span></div>
+                <div className="flex justify-between"><span>Class / Sec:</span><strong>{r.class_name} {r.section}</strong></div>
+                {r.due_date && <div className="flex justify-between"><span>Due Date:</span><strong>{r.due_date}</strong></div>}
+              </div>
+
+              <div className="space-y-0.5 border-b border-dashed border-black pb-1.5 mb-1.5 text-[9.5px]">
+                <div className="flex justify-between"><span>Tuition Fee</span><span>{tuition.toLocaleString()}</span></div>
+                {discount !== 0 && (
+                  <>
+                    <div className="flex justify-between"><span>Discount / Subsidy</span><span>{discount.toLocaleString()}</span></div>
+                    <div className="flex justify-between font-bold border-t border-dotted border-black pt-0.5">
+                      <span>Fee After Subsidy</span>
+                      <span>{afterSubsidy.toLocaleString()}</span>
+                    </div>
+                  </>
+                )}
+                {Number(r.other_charges) > 0 && (
+                  <div className="flex justify-between"><span>Other Charges</span><span>{Number(r.other_charges).toLocaleString()}</span></div>
+                )}
+                {Number(r.admission_fee) > 0 && (
+                  <div className="flex justify-between"><span>Admission Fee</span><span>{Number(r.admission_fee).toLocaleString()}</span></div>
+                )}
+                {Number(r.annual_exam_charges) > 0 && (
+                  <div className="flex justify-between"><span>Annual Exam Charges</span><span>{Number(r.annual_exam_charges).toLocaleString()}</span></div>
+                )}
+                {Number(r.annual_science_charges) > 0 && (
+                  <div className="flex justify-between"><span>Annual Science Charges</span><span>{Number(r.annual_science_charges).toLocaleString()}</span></div>
+                )}
+                {Number(r.arrears) > 0 && (
+                  <div className="flex justify-between"><span>Arrears</span><span>{Number(r.arrears).toLocaleString()}</span></div>
+                )}
+                {Number(r.late_fee_fine) > 0 && (
+                  <div className="flex justify-between"><span>Late Fee Fine</span><span>{Number(r.late_fee_fine).toLocaleString()}</span></div>
+                )}
+              </div>
+
+              <div className="space-y-0.5 border-b border-dashed border-black pb-1.5 mb-1.5 text-[10px]">
+                <div className="flex justify-between font-bold"><span>Payable (Before Due)</span><span>Rs. {before.toLocaleString()}</span></div>
+                {after !== before && (
+                  <div className="flex justify-between font-bold"><span>Payable (After Due)</span><span>Rs. {after.toLocaleString()}</span></div>
+                )}
+                <div className="flex justify-between font-extrabold text-[11px] pt-0.5"><span>Paid / Received</span><span>Rs. {paid.toLocaleString()}</span></div>
+                {credit > 0 && (
+                  <div className="flex justify-between font-bold"><span>Credit Left</span><span>Rs. {credit.toLocaleString()}</span></div>
+                )}
+                <div className="flex justify-between font-extrabold text-[11px] border-t border-black pt-0.5"><span>Balance Due</span><span>Rs. {bal.toLocaleString()}</span></div>
+              </div>
+
+              <div className="text-center text-[8.5px] space-y-0.5">
+                <div>Issued: {new Date().toLocaleString('en-GB')}</div>
+                <div className="font-bold pt-1">Thank you! Please keep this receipt safe.</div>
+                <div className="text-[8px] text-slate-600 print:text-black">School Management Pro</div>
+              </div>
+            </div>
+          );
+        };
+        return (
+          <div className="pos80-wrap space-y-4 print:space-y-0">
+            <style>{`
+              @media print {
+                @page { size: 80mm auto; margin: 2mm; }
+                .pos80-cut { border-top: 1px dashed #000; margin: 4mm 0; text-align: center; font-size: 7px; }
+              }
+            `}</style>
+            {challanList.map((r) => (
+              <div key={r.admission_no} className="space-y-4 print:space-y-0">
+                {copies.map((lbl, ci) => (
+                  <React.Fragment key={lbl}>
+                    {ci > 0 && (
+                      <div className="pos80-cut text-center text-[9px] font-mono text-slate-500 print:text-black my-2">
+                        ✂ - - - - - - - - CUT HERE - - - - - - - -
+                      </div>
+                    )}
+                    {renderPosSlip(r, lbl, ci)}
+                  </React.Fragment>
+                ))}
+              </div>
+            ))}
+          </div>
+        );
+      })()}
+
       {/* CHALLAN / VOUCHER SHEETS — unified 76mm actual slip size, top-left aligned, NEVER stretched */}
       {isChallan && challanList.length > 0 && (() => {
         const isLandscape = paperSize.includes('landscape');
@@ -960,7 +1106,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
       })()}
 
       {/* CLASS / MASTER / FAMILY / STATUS REPORTS (matching PDF 1 & PDF 5 1:1) */}
-      {!isChallan && (
+      {!isChallan && !isPos80 && (
         <div
           className="print-sheet bg-white mx-auto p-4 border border-slate-300 shadow-sm text-black text-[9.5px] w-full box-border"
           style={{ maxWidth: paperSize.includes('landscape') ? '1140px' : '820px' }}

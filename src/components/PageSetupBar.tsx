@@ -44,7 +44,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   useEffect(() => {
     if (!pdfMeta) return;
     let active = true;
-    window.api.issuePdfDocument(pdfMeta)
+    window.api.issuePdfDocument({ ...pdfMeta, preview_only: true })
       .then((res) => {
         if (active) {
           setIssuedDoc(res);
@@ -54,6 +54,18 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
       .catch(() => {});
     return () => { active = false; };
   }, [pdfMeta?.doc_type, pdfMeta?.admission_no, pdfMeta?.month_name, pdfMeta?.session]);
+
+  const bumpPrintVersion = async (eventType: 'PRINT' | 'PDF_EXPORT' | 'WHATSAPP_PDF') => {
+    if (!pdfMeta) return;
+    try {
+      const res = await window.api.issuePdfDocument({ ...pdfMeta, preview_only: false });
+      setIssuedDoc(res);
+      onDocIssued?.(res);
+      if (res?.doc_id) {
+        window.api.logPdfCirculation({ doc_id: res.doc_id, event_type: eventType }).catch(() => {});
+      }
+    } catch {}
+  };
 
   const handleChange = (val: PrintPaperSize) => {
     setPaperSize(val);
@@ -95,9 +107,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             onClick={async () => {
               setSavingPdf(true);
               try {
-                if (issuedDoc?.doc_id) {
-                  window.api.logPdfCirculation({ doc_id: issuedDoc.doc_id, event_type: 'PDF_EXPORT' }).catch(() => {});
-                }
+                await bumpPrintVersion('PDF_EXPORT');
                 const res = await window.api.savePdf({ title: documentTitle || title, paperSize });
                 if (res?.browserPrint) {
                   showToast('Select "Save as PDF" as the destination in the print dialog.', 'info');
@@ -120,9 +130,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             onClick={async () => {
               setSavingPdf(true);
               try {
-                if (issuedDoc?.doc_id) {
-                  window.api.logPdfCirculation({ doc_id: issuedDoc.doc_id, event_type: 'WHATSAPP_PDF' }).catch(() => {});
-                }
+                await bumpPrintVersion('WHATSAPP_PDF');
                 const res = await window.api.exportPdfForWhatsApp({
                   title: documentTitle || title,
                   paperSize,
@@ -151,10 +159,8 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             <MessageCircle className="w-3.5 h-3.5" /> WhatsApp PDF
           </button>
           <button
-            onClick={() => {
-              if (issuedDoc?.doc_id) {
-                window.api.logPdfCirculation({ doc_id: issuedDoc.doc_id, event_type: 'PRINT' }).catch(() => {});
-              }
+            onClick={async () => {
+              await bumpPrintVersion('PRINT');
               printWithTitle(documentTitle);
             }}
             className="px-4 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold flex items-center gap-1.5"

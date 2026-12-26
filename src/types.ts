@@ -382,7 +382,7 @@ declare global {
       editReceipt: (payload: { id: number; amount: number; payment_method?: string; pay_date?: string; note?: string; reason?: string; actor_id?: string }) => Promise<{ edited: number; transaction: any; balance: number }>;
       getReconciliationSummary: (payload?: { session?: string; month_name?: string }) => Promise<any>;
       getStudentKhata: (payload: { admission_no: number; session?: string }) => Promise<any>;
-      issuePdfDocument: (payload: { doc_type: string; admission_no?: number; month_name?: string; session?: string; payload?: any; actor_id?: string }) => Promise<{ doc_id: string; version: number; status: string; verification_hash: string; generated_at: string; superseded_previous_id: string | null }>;
+      issuePdfDocument: (payload: { doc_type: string; admission_no?: number; month_name?: string; session?: string; payload?: any; actor_id?: string; preview_only?: boolean }) => Promise<{ doc_id: string; version: number; status: string; verification_hash: string; generated_at: string; superseded_previous_id: string | null; is_reprint?: boolean; is_revised?: boolean; revision_note?: string }>;
       logPdfCirculation: (payload: { doc_id: string; event_type: string; actor_id?: string }) => Promise<{ ok: boolean }>;
       getSscRegistration: (admNo: number) => Promise<any>;
       saveSscRegistration: (data: any) => Promise<any>;

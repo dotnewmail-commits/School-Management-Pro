@@ -41,6 +41,7 @@ export const Attendance: React.FC = () => {
   const [admSearch, setAdmSearch] = useState('0');
   const [quickStatus, setQuickStatus] = useState<'P' | 'A' | 'L'>('P');
   const [selectDay, setSelectDay] = useState(new Date().getDate());
+  const [attendanceFilter, setAttendanceFilter] = useState<'All' | 'P' | 'A' | 'L'>('All');
   const [students, setStudents] = useState<any[]>([]);
   const [stuMarks, setStuMarks] = useState<Record<number, Record<number, string>>>({});
   const [selectedAdm, setSelectedAdm] = useState<number | null>(null);
@@ -116,9 +117,13 @@ export const Attendance: React.FC = () => {
     return students.filter((s) => {
       if (admSearch.trim() && admSearch.trim() !== '0' && String(s.admission_no) !== admSearch.trim()) return false;
       if (nameSearch.trim() && !String(s.name || '').toLowerCase().includes(nameSearch.trim().toLowerCase())) return false;
+      if (attendanceFilter !== 'All') {
+        const mark = stuMarks[s.admission_no]?.[selectDay] || '';
+        if (mark !== attendanceFilter) return false;
+      }
       return true;
     });
-  }, [students, admSearch, nameSearch]);
+  }, [students, admSearch, nameSearch, stuMarks, selectDay, attendanceFilter]);
 
   const toggleStudentDay = (adm: number, day: number) => {
     setStuMarks((prev) => {
@@ -502,6 +507,20 @@ export const Attendance: React.FC = () => {
             <option value="C">C</option>
           </select>
         </div>
+        <div>
+          Attendance:
+          <select
+            value={attendanceFilter}
+            onChange={(e) => setAttendanceFilter(e.target.value as 'All' | 'P' | 'A' | 'L')}
+            title={`Filter students by attendance on Day ${selectDay}`}
+            className="ml-1 px-2 py-1 bg-white border border-slate-400 rounded"
+          >
+            <option value="All">All</option>
+            <option value="P">Present</option>
+            <option value="A">Absent</option>
+            <option value="L">Leave</option>
+          </select>
+        </div>
         <div className="flex items-center gap-1 bg-white border border-slate-400 rounded px-2 py-1">
           <span>Click =</span>
           {(['P', 'A', 'L'] as const).map((st) => (
@@ -529,7 +548,7 @@ export const Attendance: React.FC = () => {
                   key={d}
                   onClick={() => markColumnDay(d)}
                   title={`Click to mark all students "${quickStatus}" for Day ${d}`}
-                  className="border-r border-slate-300 px-1 py-1 text-center w-7 cursor-pointer hover:bg-blue-100"
+                  className={`border-r border-slate-300 px-1 py-1 text-center w-7 cursor-pointer hover:bg-blue-100 ${d === selectDay ? 'bg-amber-100 text-amber-900' : ''}`}
                 >
                   {d}
                 </th>

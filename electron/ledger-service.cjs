@@ -663,7 +663,7 @@ function editReceiptTransaction(db, { id, amount, payment_method, pay_date, note
   });
 }
 
-function issuePdfDocument(db, { doc_type, admission_no = 0, month_name = '', session = '2026-2027', payload = {}, actor_id = 'Admin' }) {
+function issuePdfDocument(db, { doc_type, admission_no = 0, month_name = '', session = '2026-2027', payload = {}, actor_id = 'Admin', preview_only = false }) {
   ensureLedgerTables(db);
   return db.runBatch(() => {
     const adm = Number(admission_no) || 0;
@@ -674,6 +674,45 @@ function issuePdfDocument(db, { doc_type, admission_no = 0, month_name = '', ses
       'SELECT * FROM pdf_documents WHERE doc_type = ? AND admission_no = ? AND month_name = ? AND session = ? ORDER BY version DESC LIMIT 1',
       [doc_type, adm, mName, sess]
     );
+
+    if (preview_only) {
+      let isRevised = false;
+      let revisionNote = '';
+      if (adm > 0) {
+        try {
+          const editAudit = db.queryOne(
+            "SELECT action, reason, timestamp FROM ledger_audit_logs WHERE action IN ('EDIT_RECEIPT', 'REVERSE_RECEIPT', 'EDIT_PAID_BILL', 'RECEIPT_EDITED', 'RECEIPT_REVERSED') AND (after_snapshot LIKE ? OR before_snapshot LIKE ?) ORDER BY id DESC LIMIT 1",
+            [`%"admission_no":${adm}%`, `%"admission_no":${adm}%`]
+          );
+          if (editAudit) {
+            isRevised = true;
+            const dStr = String(editAudit.timestamp || '').slice(0, 10);
+            revisionNote = editAudit.reason ? `${editAudit.reason}${dStr ? ` (${dStr})` : ''}` : `Modified ${dStr}`;
+          }
+        } catch {}
+      }
+      if (prevLatest) {
+        return {
+          doc_id: prevLatest.doc_id,
+          version: Number(prevLatest.version) || 1,
+          status: prevLatest.status || 'ISSUED',
+          verification_hash: prevLatest.verification_hash || '',
+          is_reprint: Number(prevLatest.version) > 1,
+          is_revised: isRevised,
+          revision_note: revisionNote,
+        };
+      }
+      return {
+        doc_id: '',
+        version: 1,
+        status: 'PREVIEW',
+        verification_hash: 'PENDING',
+        is_reprint: false,
+        is_revised: isRevised,
+        revision_note: revisionNote,
+      };
+    }
+
     const nextVersion = prevLatest ? Number(prevLatest.version) + 1 : 1;
     const docId = `DOC-${doc_type.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}-${adm || 'ALL'}-V${nextVersion}-${Date.now().toString(36).toUpperCase()}`;
     const ts = nowIso();
