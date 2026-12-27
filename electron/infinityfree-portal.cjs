@@ -3,6 +3,7 @@ const path = require('path');
 const { Readable } = require('stream');
 const ftp = require('basic-ftp');
 const attendanceQueries = require('./attendance-queries.cjs');
+const studentQueries = require('./student-queries.cjs');
 
 const DEFAULT_MONTHS = [
   'April', 'May', 'June', 'July', 'August', 'September',
@@ -205,6 +206,11 @@ function buildPortalSnapshot(db, cfg) {
     };
   });
 
+  const allClasses = db.queryAll("SELECT class_name, section FROM classes ORDER BY id ASC") || [];
+  const classNames = Array.from(new Set(allClasses.map((c) => c.class_name).filter(Boolean)));
+  const sectionNames = Array.from(new Set(allClasses.map((c) => c.section).filter(Boolean)));
+  if (sectionNames.length === 0) sectionNames.push('A');
+
   return {
     generated_at: new Date().toISOString(),
     school: {
@@ -215,6 +221,10 @@ function buildPortalSnapshot(db, cfg) {
       currency: settings.currency || 'Rs.',
     },
     teacher_pin: String(cfg?.teacherPin || '4321'),
+    admin_user: String(settings.admin_name || 'Admin'),
+    admin_pin: String(settings.security_pin || '1234'),
+    classes_list: classNames,
+    sections_list: sectionNames,
     students: studentRecords,
   };
 }
@@ -224,6 +234,7 @@ function generatePhpPortalHtml() {
 session_start();
 $dataFile = __DIR__ . '/school_portal_data.json';
 $attFile  = __DIR__ . '/teacher_attendance.json';
+$admFile  = __DIR__ . '/pending_admissions.json';
 $msgFile  = __DIR__ . '/portal_messages.json';
 $voiceDir = __DIR__ . '/portal_voices';
 $data = file_exists($dataFile) ? json_decode(file_get_contents($dataFile), true) : null;
@@ -233,6 +244,10 @@ $address    = $data['school']['address'] ?? '';
 $phone      = $data['school']['phone'] ?? '';
 $currency   = $data['school']['currency'] ?? 'Rs.';
 $teacherPin = $data['teacher_pin'] ?? '4321';
+$adminUser  = $data['admin_user'] ?? 'Admin';
+$adminPin   = $data['admin_pin'] ?? '1234';
+$classesList = $data['classes_list'] ?? [];
+$sectionsList = $data['sections_list'] ?? ['A'];
 $students   = $data['students'] ?? [];
 
 $msg = '';
@@ -274,6 +289,125 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $_SESSION['role'] = 'teacher';
     } else {
       $err = 'Incorrect Teacher PIN.';
+    }
+  } elseif ($action === 'admin_login') {
+    $u = trim($_POST['admin_user'] ?? '');
+    $p = trim($_POST['admin_pin'] ?? '');
+    if (strcasecmp($u, $adminUser) === 0 && $p === $adminPin) {
+      $_SESSION['role'] = 'admin';
+    } elseif ($p === $adminPin && $u === '') {
+      $_SESSION['role'] = 'admin';
+    } else {
+      $err = 'Invalid Admin username or password.';
+    }
+  } elseif ($action === 'add_student_admission' && ($_SESSION['role'] ?? '') === 'admin') {
+    $sName = trim($_POST['name'] ?? '');
+    $fName = trim($_POST['father_name'] ?? '');
+    $cls   = trim($_POST['class_name'] ?? '');
+    if ($sName === '' || $fName === '' || $cls === '') {
+      $err = 'Student Name, Father Name, and Class are required.';
+    } else {
+      $queue = file_exists($admFile) ? json_decode(file_get_contents($admFile), true) : [];
+      if (!is_array($queue)) $queue = [];
+      $reqId = uniqid('adm_');
+      $photoRel = '';
+      if (!empty($_FILES['photo']['tmp_name']) && is_uploaded_file($_FILES['photo']['tmp_name'])) {
+        $photoDir = __DIR__ . '/portal_photos';
+        if (!is_dir($photoDir)) @mkdir($photoDir, 0755, true);
+        $fsize = intval($_FILES['photo']['size'] ?? 0);
+        if ($fsize > 0 && $fsize <= 5 * 1024 * 1024) {
+          $ext = strtolower(pathinfo($_FILES['photo']['name'] ?? 'photo.jpg', PATHINFO_EXTENSION));
+          if (!in_array($ext, ['jpg', 'jpeg', 'png', 'webp'])) $ext = 'jpg';
+          $fname = $reqId . '.' . $ext;
+          if (@move_uploaded_file($_FILES['photo']['tmp_name'], $photoDir . '/' . $fname)) {
+            $photoRel = 'portal_photos/' . $fname;
+          }
+        }
+      }
+      $prevInsts = [];
+      if (trim($_POST['prev_education'] ?? '') !== '' || trim($_POST['prev_board'] ?? '') !== '') {
+        $prevInsts[] = [
+          'education' => trim($_POST['prev_education'] ?? ''),
+          'adm_no' => trim($_POST['prev_adm_no'] ?? ''),
+          'year' => trim($_POST['prev_year'] ?? ''),
+          'board' => trim($_POST['prev_board'] ?? ''),
+          'grade' => trim($_POST['prev_grade'] ?? ''),
+          't_marks' => trim($_POST['prev_t_marks'] ?? ''),
+          'obt_marks' => trim($_POST['prev_obt_marks'] ?? ''),
+          'per' => trim($_POST['prev_per'] ?? ''),
+        ];
+      }
+      $siblingsArr = [];
+      $sibNames = $_POST['sib_name'] ?? [];
+      $sibClasses = $_POST['sib_class'] ?? [];
+      $sibSchools = $_POST['sib_school'] ?? [];
+      if (is_array($sibNames)) {
+        for ($si = 0; $si < count($sibNames); $si++) {
+          $sn = trim($sibNames[$si] ?? '');
+          if ($sn !== '') {
+            $siblingsArr[] = [
+              'name' => $sn,
+              'class_name' => trim($sibClasses[$si] ?? ''),
+              'school' => trim($sibSchools[$si] ?? '') ?: $schoolName,
+            ];
+          }
+        }
+      }
+      $queue[] = [
+        'req_id' => $reqId,
+        'photo_rel' => $photoRel,
+        'adm_date' => trim($_POST['adm_date'] ?? date('Y-m-d')) ?: date('Y-m-d'),
+        'adm_class' => trim($_POST['adm_class'] ?? '') ?: $cls,
+        'class_name' => $cls,
+        'section' => trim($_POST['section'] ?? 'A') ?: 'A',
+        'level' => trim($_POST['level'] ?? ''),
+        'family_no' => trim($_POST['family_no'] ?? ''),
+        'medium' => trim($_POST['medium'] ?? 'English'),
+        'group_name' => trim($_POST['group_name'] ?? ''),
+        'form_no' => trim($_POST['form_no'] ?? ''),
+        'status' => trim($_POST['status'] ?? 'Active') ?: 'Active',
+        'name' => $sName,
+        'dob' => trim($_POST['dob'] ?? ''),
+        'place_of_birth' => trim($_POST['place_of_birth'] ?? ''),
+        'b_form_nic' => trim($_POST['b_form_nic'] ?? ''),
+        'gender' => trim($_POST['gender'] ?? 'Female') ?: 'Female',
+        'blood_group' => trim($_POST['blood_group'] ?? ''),
+        'religion' => trim($_POST['religion'] ?? 'Islam'),
+        'mobile' => trim($_POST['mobile'] ?? ''),
+        'whatsapp_no' => trim($_POST['whatsapp_no'] ?? '') ?: trim($_POST['mobile'] ?? ''),
+        'home_tel' => trim($_POST['home_tel'] ?? ''),
+        'email' => trim($_POST['email'] ?? ''),
+        'address' => trim($_POST['address'] ?? ''),
+        'medical_problem' => trim($_POST['medical_problem'] ?? ''),
+        'reference_by' => trim($_POST['reference_by'] ?? ''),
+        'sponsor_by' => trim($_POST['sponsor_by'] ?? ''),
+        'father_name' => $fName,
+        'father_nic' => trim($_POST['father_nic'] ?? ''),
+        'occupation' => trim($_POST['occupation'] ?? ''),
+        'father_income' => trim($_POST['father_income'] ?? ''),
+        'father_office_tel' => trim($_POST['father_office_tel'] ?? ''),
+        'mother_name' => trim($_POST['mother_name'] ?? ''),
+        'mother_nic' => trim($_POST['mother_nic'] ?? ''),
+        'mother_mobile' => trim($_POST['mother_mobile'] ?? ''),
+        'mother_occ' => trim($_POST['mother_occ'] ?? ''),
+        'mother_income' => trim($_POST['mother_income'] ?? ''),
+        'mother_email' => trim($_POST['mother_email'] ?? ''),
+        'emergency_name' => trim($_POST['emergency_name'] ?? ''),
+        'emergency_mobile' => trim($_POST['emergency_mobile'] ?? ''),
+        'prev_institutions_json' => json_encode($prevInsts),
+        'siblings_json' => json_encode($siblingsArr),
+        'required_docs' => trim($_POST['required_docs'] ?? ''),
+        'tuition_fee' => floatval($_POST['tuition_fee'] ?? 0),
+        'discount' => abs(floatval($_POST['discount'] ?? 0)),
+        'admission_fee' => floatval($_POST['admission_fee'] ?? 0),
+        'annual_exam_charges' => floatval($_POST['annual_exam_charges'] ?? 0),
+        'annual_science_charges' => floatval($_POST['annual_science_charges'] ?? 0),
+        'submitted_at' => date('Y-m-d H:i:s'),
+        'imported' => false,
+        'assigned_adm_no' => null,
+      ];
+      file_put_contents($admFile, json_encode($queue, JSON_PRETTY_PRINT));
+      $msg = 'Student "' . htmlspecialchars($sName) . '" saved! It will sync automatically into School Management Pro.';
     }
   } elseif ($action === 'save_attendance' && ($_SESSION['role'] ?? '') === 'teacher') {
     $attDate = $_POST['att_date'] ?? date('Y-m-d');
@@ -454,6 +588,24 @@ if (!is_array($portalMsgs)) $portalMsgs = [];
           <button type="submit" class="btn btn-green" style="margin-top:14px;width:100%;">Open Teacher Panel</button>
         </form>
       </div>
+    </div>
+    <div class="card" style="margin-top:16px;border-color:#c7d2fe;background:linear-gradient(135deg,#ffffff 0%,#eef2ff 100%);">
+      <h2 style="margin:0 0 4px;font-size:17px;color:#312e81;">Admin Login</h2>
+      <p style="margin:0 0 12px;font-size:12px;color:var(--muted);">Fill out new student admission / entry forms directly from your mobile and save automatically into the school software.</p>
+      <form method="post" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end;">
+        <input type="hidden" name="action" value="admin_login" />
+        <div>
+          <label style="margin-top:0;">Admin Username</label>
+          <input name="admin_user" placeholder="Admin" />
+        </div>
+        <div>
+          <label style="margin-top:0;">Admin Password / PIN</label>
+          <input type="password" name="admin_pin" required placeholder="Enter Admin Password" />
+        </div>
+        <div>
+          <button type="submit" class="btn" style="width:100%;background:#312e81;">Open Admin Login</button>
+        </div>
+      </form>
     </div>
   <?php elseif ($role === 'student'):
     $q = $_SESSION['query'] ?? '';
@@ -813,6 +965,275 @@ if (!is_array($portalMsgs)) $portalMsgs = [];
         <?php endif; ?>
       </div>
     </div>
+  <?php elseif ($role === 'admin'):
+    $admQueue = file_exists($admFile) ? json_decode(file_get_contents($admFile), true) : [];
+    if (!is_array($admQueue)) $admQueue = [];
+    $allClsOpts = !empty($classesList) ? $classesList : array_values(array_unique(array_filter(array_map(fn($s) => $s['class_name'] ?? '', $students))));
+    sort($allClsOpts);
+  ?>
+    <div class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;font-size:18px;color:#312e81;">Admin Login — Mobile Student Entry Form</h2>
+          <div style="font-size:12px;color:#64748b;">Submitted students automatically sync into <b>School Management Pro</b> within seconds.</div>
+        </div>
+        <div class="badge b-blue">Total Enrolled: <?php echo count($students); ?></div>
+      </div>
+
+      <form method="post" enctype="multipart/form-data">
+        <input type="hidden" name="action" value="add_student_admission" />
+
+        <!-- Photo Upload -->
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:12px;border:1px dashed #94a3b8;border-radius:12px;background:#f8fafc;margin-bottom:14px;">
+          <div id="admPhotoPreview" style="width:74px;height:86px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;color:#64748b;overflow:hidden;flex-shrink:0;">Photo</div>
+          <div style="flex:1;min-width:200px;">
+            <label style="margin:0 0 4px;font-weight:700;color:#1e293b;">Student Picture (Camera or Gallery)</label>
+            <input type="file" name="photo" accept="image/*" capture="user" onchange="var f=this.files&&this.files[0];if(f){var r=new FileReader();r.onload=function(e){document.getElementById('admPhotoPreview').innerHTML='<img src=\''+e.target.result+'\' style=\'width:100%;height:100%;object-fit:cover;\' />';};r.readAsDataURL(f);}" style="padding:6px;background:#fff;" />
+            <div style="font-size:11px;color:#64748b;margin-top:3px;">JPG, PNG, or WEBP (max 5 MB). Saved directly with the student's Admission No.</div>
+          </div>
+        </div>
+
+        <div style="background:#0f172a;color:#fff;font-weight:700;font-size:11px;padding:5px 10px;border-radius:6px;margin:10px 0 8px;text-transform:uppercase;letter-spacing:0.5px;">For Office Use Only</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+          <div><label style="margin-top:0;">Admission Date</label><input type="date" name="adm_date" value="<?php echo date('Y-m-d'); ?>" /></div>
+          <div>
+            <label style="margin-top:0;">Current Class *</label>
+            <?php if (!empty($allClsOpts)): ?>
+              <select name="class_name" required>
+                <option value="">Select Class</option>
+                <?php foreach ($allClsOpts as $c): ?>
+                  <option value="<?php echo htmlspecialchars($c); ?>"><?php echo htmlspecialchars($c); ?></option>
+                <?php endforeach; ?>
+              </select>
+            <?php else: ?>
+              <input name="class_name" required placeholder="e.g. Play Group, Nursery" />
+            <?php endif; ?>
+          </div>
+          <div><label style="margin-top:0;">Admitted Class</label><input name="adm_class" placeholder="Same as current if blank" /></div>
+          <div>
+            <label style="margin-top:0;">Section</label>
+            <select name="section">
+              <?php foreach ($sectionsList as $sec): ?>
+                <option value="<?php echo htmlspecialchars($sec); ?>"><?php echo htmlspecialchars($sec); ?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
+          <div><label style="margin-top:0;">Level</label><input name="level" placeholder="Pre-Primary / Primary / High" /></div>
+          <div><label style="margin-top:0;">Family No.</label><input name="family_no" placeholder="For sibling linking" /></div>
+          <div><label style="margin-top:0;">Medium</label><select name="medium"><option value="English">English</option><option value="Urdu">Urdu</option></select></div>
+          <div><label style="margin-top:0;">Group</label><input name="group_name" placeholder="Science / Arts / General" /></div>
+          <div><label style="margin-top:0;">Form No.</label><input name="form_no" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Student Status</label><select name="status"><option value="Active">Active</option><option value="Inactive">Inactive</option></select></div>
+        </div>
+
+        <div style="background:#0f172a;color:#fff;font-weight:700;font-size:11px;padding:5px 10px;border-radius:6px;margin:14px 0 8px;text-transform:uppercase;letter-spacing:0.5px;">Student's Bio Data</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+          <div><label style="margin-top:0;">Student's Name *</label><input name="name" required placeholder="Full Name" /></div>
+          <div><label style="margin-top:0;">Date of Birth</label><input type="date" name="dob" /></div>
+          <div><label style="margin-top:0;">Place of Birth</label><input name="place_of_birth" placeholder="City" /></div>
+          <div><label style="margin-top:0;">B-Form No.</label><input name="b_form_nic" placeholder="35202-1234567-1" /></div>
+          <div><label style="margin-top:0;">Gender</label><select name="gender"><option value="Female">Female</option><option value="Male">Male</option></select></div>
+          <div><label style="margin-top:0;">Blood Group</label><input name="blood_group" placeholder="e.g. B+" /></div>
+          <div><label style="margin-top:0;">Religion</label><input name="religion" value="Islam" /></div>
+          <div><label style="margin-top:0;">Cell # For SMS *</label><input name="mobile" required inputmode="tel" placeholder="0300-1234567" /></div>
+          <div><label style="margin-top:0;">WhatsApp No.</label><input name="whatsapp_no" inputmode="tel" placeholder="Same as mobile if blank" /></div>
+          <div><label style="margin-top:0;">Home Tel #</label><input name="home_tel" inputmode="tel" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Email</label><input type="email" name="email" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Medical Problem</label><input name="medical_problem" placeholder="None" /></div>
+          <div><label style="margin-top:0;">Reference By</label><input name="reference_by" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Sponsor By</label><input name="sponsor_by" placeholder="Optional" /></div>
+          <div style="grid-column:1 / -1;"><label style="margin-top:0;">Home Address</label><input name="address" placeholder="House, Street, Area, City" /></div>
+        </div>
+
+        <div style="background:#0f172a;color:#fff;font-weight:700;font-size:11px;padding:5px 10px;border-radius:6px;margin:14px 0 8px;text-transform:uppercase;letter-spacing:0.5px;">Father's Information</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+          <div><label style="margin-top:0;">Father's Name *</label><input name="father_name" required placeholder="Father's Full Name" /></div>
+          <div><label style="margin-top:0;">Father's NIC</label><input name="father_nic" placeholder="35202-1234567-1" /></div>
+          <div><label style="margin-top:0;">Occupation</label><input name="occupation" placeholder="Business / Job" /></div>
+          <div><label style="margin-top:0;">Monthly Income</label><input name="father_income" inputmode="numeric" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Office / Res. Tel</label><input name="father_office_tel" inputmode="tel" placeholder="Optional" /></div>
+        </div>
+
+        <div style="background:#0f172a;color:#fff;font-weight:700;font-size:11px;padding:5px 10px;border-radius:6px;margin:14px 0 8px;text-transform:uppercase;letter-spacing:0.5px;">Mother's Information</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+          <div><label style="margin-top:0;">Mother's Name</label><input name="mother_name" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Mother's NIC</label><input name="mother_nic" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Mother's Cell #</label><input name="mother_mobile" inputmode="tel" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Occupation</label><input name="mother_occ" placeholder="Housewife / Job" /></div>
+          <div><label style="margin-top:0;">Monthly Income</label><input name="mother_income" inputmode="numeric" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Email</label><input type="email" name="mother_email" placeholder="Optional" /></div>
+        </div>
+
+        <div style="background:#0f172a;color:#fff;font-weight:700;font-size:11px;padding:5px 10px;border-radius:6px;margin:14px 0 8px;text-transform:uppercase;letter-spacing:0.5px;">Emergency Contact &amp; Previous Institution</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+          <div><label style="margin-top:0;">Emergency Contact Name</label><input name="emergency_name" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Emergency Mobile No.</label><input name="emergency_mobile" inputmode="tel" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Prev. Education / Class</label><input name="prev_education" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Prev. Admission No.</label><input name="prev_adm_no" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Prev. Year</label><input name="prev_year" placeholder="e.g. 2025" /></div>
+          <div><label style="margin-top:0;">Board / Institution</label><input name="prev_board" placeholder="Previous School" /></div>
+          <div><label style="margin-top:0;">Grade</label><input name="prev_grade" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Total Marks</label><input name="prev_t_marks" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Obtained Marks</label><input name="prev_obt_marks" placeholder="Optional" /></div>
+          <div><label style="margin-top:0;">Percentage %</label><input name="prev_per" placeholder="Optional" /></div>
+        </div>
+
+        <div style="background:#0f172a;color:#fff;font-weight:700;font-size:11px;padding:5px 10px;border-radius:6px;margin:14px 0 8px;text-transform:uppercase;letter-spacing:0.5px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+          <span>Brother / Sister Studying (Link Sibling)</span>
+          <button type="button" onclick="toggleSibLinker()" style="background:#38bdf8;color:#0f172a;border:none;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:800;cursor:pointer;">
+            + Link Existing Sibling
+          </button>
+        </div>
+
+        <div id="sibLinkerBox" style="display:none;padding:10px;border:1px solid #93c5fd;background:#eff6ff;border-radius:10px;margin-bottom:10px;">
+          <label style="margin:0 0 4px;font-weight:700;color:#1e3a8a;">Search by Admission No., Family No., Student Name, Father's Name, CNIC or Mobile</label>
+          <input type="text" id="sibSearchInput" oninput="filterSiblings(this.value)" placeholder="e.g. Ali, 0437, 35202, 0300..." style="background:#fff;" />
+          <div id="sibResults" style="margin-top:8px;max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr;gap:6px;margin-bottom:8px;">
+          <?php for ($si = 0; $si < 4; $si++): ?>
+            <div style="display:grid;grid-template-columns:2fr 1fr 2fr;gap:6px;">
+              <input name="sib_name[]" id="sib_name_<?php echo $si; ?>" placeholder="Sibling <?php echo $si + 1; ?> Name" />
+              <input name="sib_class[]" id="sib_class_<?php echo $si; ?>" placeholder="Class" />
+              <input name="sib_school[]" id="sib_school_<?php echo $si; ?>" placeholder="School Name" />
+            </div>
+          <?php endfor; ?>
+        </div>
+
+        <script>
+        var _portalStudents = <?php echo json_encode(array_map(function($st) {
+          return [
+            'adm' => intval($st['admission_no'] ?? 0),
+            'name' => $st['name'] ?? '',
+            'father' => $st['father_name'] ?? '',
+            'cls' => trim(($st['class_name'] ?? '') . ' ' . ($st['section'] ?? '')),
+            'fam' => $st['family_no'] ?? '',
+            'mobile' => $st['mobile'] ?? '',
+            'wa' => $st['whatsapp_no'] ?? '',
+            'nic' => $st['father_nic'] ?? ($st['b_form_nic'] ?? ''),
+            'addr' => $st['address'] ?? '',
+          ];
+        }, $students)); ?>;
+        var _schoolTitle = <?php echo json_encode($schoolName); ?>;
+
+        function toggleSibLinker() {
+          var box = document.getElementById('sibLinkerBox');
+          box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+          if (box.style.display === 'block') {
+            var inp = document.getElementById('sibSearchInput');
+            inp.focus();
+            filterSiblings(inp.value);
+          }
+        }
+
+        function filterSiblings(q) {
+          var wrap = document.getElementById('sibResults');
+          q = (q || '').trim().toLowerCase();
+          var hits = _portalStudents.filter(function(s) {
+            if (!q) return true;
+            return (String(s.adm) + ' ' + s.name + ' ' + s.father + ' ' + s.fam + ' ' + s.mobile + ' ' + s.nic).toLowerCase().indexOf(q) !== -1;
+          }).slice(0, 15);
+          if (!hits.length) {
+            wrap.innerHTML = '<div style="font-size:12px;color:#64748b;padding:4px;">No matching student found.</div>';
+            return;
+          }
+          wrap.innerHTML = hits.map(function(s, idx) {
+            return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;font-size:12px;">'
+              + '<div><b>#' + s.adm + ' ' + s.name.replace(/</g,'&lt;') + '</b> <span style="color:#475569;">(' + s.cls.replace(/</g,'&lt;') + ')</span>'
+              + '<div style="font-size:11px;color:#64748b;">Father: ' + (s.father || '—').replace(/</g,'&lt;') + ' &bull; Family: <b>' + (s.fam || 'None').replace(/</g,'&lt;') + '</b> &bull; ' + (s.mobile || '').replace(/</g,'&lt;') + '</div></div>'
+              + '<button type="button" onclick="linkSiblingByAdm(' + s.adm + ')" style="background:#059669;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;">Link</button>'
+              + '</div>';
+          }).join('');
+        }
+
+        function linkSiblingByAdm(adm) {
+          var s = _portalStudents.find(function(x) { return x.adm === adm; });
+          if (!s) return;
+          var famCode = (s.fam && s.fam.trim()) ? s.fam.trim() : ('ADM-' + s.adm);
+          var setIf = function(name, val) {
+            if (!val) return;
+            var el = document.querySelector('[name="' + name + '"]');
+            if (el && (!el.value || name === 'family_no')) el.value = val;
+          };
+          setIf('family_no', famCode);
+          setIf('father_name', s.father);
+          setIf('father_nic', s.nic);
+          setIf('mobile', s.mobile);
+          setIf('whatsapp_no', s.wa || s.mobile);
+          setIf('address', s.addr);
+          for (var i = 0; i < 4; i++) {
+            var nEl = document.getElementById('sib_name_' + i);
+            if (!nEl) continue;
+            if (nEl.value.trim() === s.name.trim()) break;
+            if (!nEl.value.trim()) {
+              nEl.value = s.name;
+              document.getElementById('sib_class_' + i).value = s.cls;
+              document.getElementById('sib_school_' + i).value = _schoolTitle;
+              break;
+            }
+          }
+          var box = document.getElementById('sibLinkerBox');
+          if (box) box.style.display = 'none';
+          alert('Linked with #' + s.adm + ' ' + s.name + ' (Family No: ' + famCode + ').');
+        }
+        </script>
+
+        <div style="background:#0f172a;color:#fff;font-weight:700;font-size:11px;padding:5px 10px;border-radius:6px;margin:14px 0 8px;text-transform:uppercase;letter-spacing:0.5px;">Fee Details &amp; Required Documents</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+          <div><label style="margin-top:0;">Monthly Tuition Fee</label><input type="number" name="tuition_fee" min="0" step="1" placeholder="0" /></div>
+          <div><label style="margin-top:0;">Discount / Subsidy</label><input type="number" name="discount" min="0" step="1" placeholder="0" /></div>
+          <div><label style="margin-top:0;">Admission Fee</label><input type="number" name="admission_fee" min="0" step="1" placeholder="0" /></div>
+          <div><label style="margin-top:0;">Annual Exam Charges</label><input type="number" name="annual_exam_charges" min="0" step="1" placeholder="0" /></div>
+          <div><label style="margin-top:0;">Annual Science Charges</label><input type="number" name="annual_science_charges" min="0" step="1" placeholder="0" /></div>
+          <div style="grid-column:1 / -1;"><label style="margin-top:0;">Required Documents / Notes</label><input name="required_docs" placeholder="1. Photos  2. B-Form copy  3. Father CNIC copy  4. Leaving Certificate" /></div>
+        </div>
+
+        <button type="submit" class="btn btn-green" style="margin-top:16px;width:100%;font-size:15px;padding:12px;">
+          + Save Full Student Entry to Software
+        </button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:16px;color:#312e81;">Recent Mobile Submissions (<?php echo count($admQueue); ?>)</h3>
+      <?php if (empty($admQueue)): ?>
+        <div style="font-size:13px;color:#64748b;">No mobile student entries submitted yet.</div>
+      <?php else: ?>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Submitted</th>
+                <th>Student Name</th>
+                <th>Father's Name</th>
+                <th>Class</th>
+                <th>Mobile</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach (array_reverse($admQueue) as $aq): ?>
+                <tr>
+                  <td style="font-size:11px;color:#64748b;"><?php echo htmlspecialchars($aq['submitted_at'] ?? ''); ?></td>
+                  <td><b><?php echo htmlspecialchars($aq['name'] ?? ''); ?></b></td>
+                  <td><?php echo htmlspecialchars($aq['father_name'] ?? ''); ?></td>
+                  <td><?php echo htmlspecialchars(($aq['class_name'] ?? '') . ' ' . ($aq['section'] ?? '')); ?></td>
+                  <td><?php echo htmlspecialchars($aq['mobile'] ?? ''); ?></td>
+                  <td>
+                    <?php if (!empty($aq['imported'])): ?>
+                      <span class="badge b-green">Saved (Adm #<?php echo intval($aq['assigned_adm_no'] ?? 0); ?>)</span>
+                    <?php else: ?>
+                      <span class="badge b-amber">Pending Sync</span>
+                    <?php endif; ?>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
+    </div>
   <?php endif; ?>
 </div>
 </body>
@@ -912,7 +1333,113 @@ async function pullTeacherAttendance(db, userDataDir, cfgInput) {
       });
       imported += Number(res?.saved || 0);
     }
-    return { ok: true, imported, message: `Imported ${imported} attendance record(s) from ${cfg.portalUrl}.` };
+
+    // Also pull pending mobile student entries submitted via Admin Login
+    let admissionsImported = 0;
+    const tmpAdmFile = path.join(userDataDir, 'tmp_pending_admissions.json');
+    try {
+      await client.downloadTo(tmpAdmFile, 'pending_admissions.json');
+      const admRaw = fs.readFileSync(tmpAdmFile, 'utf8');
+      try { fs.unlinkSync(tmpAdmFile); } catch {}
+      const admQueue = JSON.parse(admRaw || '[]');
+      if (Array.isArray(admQueue)) {
+        let queueChanged = false;
+        for (const req of admQueue) {
+          if (!req || req.imported) continue;
+          const sName = String(req.name || '').trim();
+          const fName = String(req.father_name || '').trim();
+          const cls = String(req.class_name || '').trim();
+          if (!sName || !fName || !cls) continue;
+
+          const maxRow = db.queryOne('SELECT COALESCE(MAX(CAST(admission_no AS INTEGER)), 0) as maxNo FROM students');
+          const nextAdm = (Number(maxRow?.maxNo) || 0) + 1;
+          const discVal = Math.abs(Number(req.discount) || 0);
+          let localPhotoPath = '';
+          if (req.photo_rel) {
+            try {
+              const photosDir = path.join(path.dirname(db.getDbPath()), 'photos');
+              fs.mkdirSync(photosDir, { recursive: true });
+              const ext = path.extname(String(req.photo_rel)) || '.jpg';
+              const destPhoto = path.join(photosDir, `${nextAdm}${ext}`);
+              await client.downloadTo(destPhoto, String(req.photo_rel));
+              localPhotoPath = destPhoto;
+            } catch {}
+          }
+          studentQueries.createStudent(db, {
+            admission_no: nextAdm,
+            sr_no: nextAdm,
+            adm_date: String(req.adm_date || new Date().toISOString().slice(0, 10)).trim(),
+            adm_class: String(req.adm_class || cls).trim() || cls,
+            class_name: cls,
+            section: String(req.section || 'A').trim() || 'A',
+            level: String(req.level || '').trim(),
+            family_no: String(req.family_no || '').trim(),
+            medium: String(req.medium || 'English').trim(),
+            group_name: String(req.group_name || '').trim(),
+            form_no: String(req.form_no || '').trim(),
+            status: String(req.status || 'Active').trim() || 'Active',
+            name: sName,
+            dob: String(req.dob || '').trim(),
+            place_of_birth: String(req.place_of_birth || '').trim(),
+            b_form_nic: String(req.b_form_nic || req.father_nic || '').trim(),
+            gender: String(req.gender || 'Female').trim() || 'Female',
+            blood_group: String(req.blood_group || '').trim(),
+            religion: String(req.religion || 'Islam').trim(),
+            mobile: String(req.mobile || '').trim(),
+            whatsapp_no: String(req.whatsapp_no || req.mobile || '').trim(),
+            home_tel: String(req.home_tel || '').trim(),
+            email: String(req.email || '').trim(),
+            address: String(req.address || '').trim(),
+            medical_problem: String(req.medical_problem || '').trim(),
+            reference_by: String(req.reference_by || '').trim(),
+            sponsor_by: String(req.sponsor_by || '').trim(),
+            father_name: fName,
+            father_nic: String(req.father_nic || '').trim(),
+            occupation: String(req.occupation || '').trim(),
+            father_income: String(req.father_income || '').trim(),
+            father_office_tel: String(req.father_office_tel || '').trim(),
+            mother_name: String(req.mother_name || '').trim(),
+            mother_nic: String(req.mother_nic || '').trim(),
+            mother_mobile: String(req.mother_mobile || '').trim(),
+            mother_occ: String(req.mother_occ || '').trim(),
+            mother_income: String(req.mother_income || '').trim(),
+            mother_email: String(req.mother_email || '').trim(),
+            emergency_name: String(req.emergency_name || '').trim(),
+            emergency_mobile: String(req.emergency_mobile || '').trim(),
+            prev_institutions_json: String(req.prev_institutions_json || '[]'),
+            siblings_json: String(req.siblings_json || '[]'),
+            required_docs: String(req.required_docs || '').trim(),
+            photo_path: localPhotoPath,
+            tuition_fee: Number(req.tuition_fee) || 0,
+            discount: discVal > 0 ? -discVal : 0,
+            admission_fee: Number(req.admission_fee) || 0,
+            annual_exam_charges: Number(req.annual_exam_charges) || 0,
+            annual_science_charges: Number(req.annual_science_charges) || 0,
+            session,
+          });
+          req.imported = true;
+          req.assigned_adm_no = nextAdm;
+          req.imported_at = new Date().toISOString();
+          admissionsImported++;
+          queueChanged = true;
+        }
+        if (queueChanged) {
+          const outStream = Readable.from([JSON.stringify(admQueue, null, 2)]);
+          await client.uploadFrom(outStream, 'pending_admissions.json');
+          schedulePortalSync(db, userDataDir, 3000);
+        }
+      }
+    } catch {
+      try { if (fs.existsSync(tmpAdmFile)) fs.unlinkSync(tmpAdmFile); } catch {}
+    }
+
+    const parts = [];
+    if (imported > 0) parts.push(`${imported} attendance record(s)`);
+    if (admissionsImported > 0) parts.push(`${admissionsImported} new student(s)`);
+    const summary = parts.length > 0
+      ? `Imported ${parts.join(' and ')} from ${cfg.portalUrl}.`
+      : `Synced with ${cfg.portalUrl} (no new records).`;
+    return { ok: true, imported, admissionsImported, message: summary };
   } finally {
     client.close();
   }

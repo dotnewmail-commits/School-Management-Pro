@@ -283,8 +283,8 @@ function listFeeBillsDetailed(db, payload = {}) {
   const includeLeft = !!payload.include_left;
 
   const studentSql = includeLeft
-    ? 'SELECT * FROM students ORDER BY admission_no DESC'
-    : "SELECT * FROM students WHERE LOWER(COALESCE(status, 'Active')) = 'active' ORDER BY admission_no DESC";
+    ? 'SELECT * FROM students ORDER BY CAST(admission_no AS INTEGER) ASC'
+    : "SELECT * FROM students WHERE LOWER(COALESCE(status, 'Active')) = 'active' ORDER BY CAST(admission_no AS INTEGER) ASC";
   const students = db.queryAll(studentSql);
   const bills = db.queryAll('SELECT * FROM fee_bills WHERE month_name = ? AND session = ?', [monthName, session]);
   if (bills.length === 0) {

@@ -40,7 +40,7 @@ function handleChannel(channel, arg) {
       if (filters.class_name && filters.class_name !== 'All') { sql += " AND class_name = ?"; params.push(filters.class_name); }
       if (filters.section && filters.section !== 'All') { sql += " AND section = ?"; params.push(filters.section); }
       if (filters.status && filters.status !== 'All') { sql += " AND status = ?"; params.push(filters.status); }
-      sql += " ORDER BY admission_no DESC";
+      sql += " ORDER BY CAST(admission_no AS INTEGER) ASC";
       return db.queryAll(sql, params);
     }
     case 'students:nextAdmNo': {
@@ -524,6 +524,7 @@ async function start() {
   });
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`Preview SQLite API server listening on http://127.0.0.1:${PORT}`);
+    infinityFree.startAutoAttendancePull(db, appRoot, 20000);
   });
 }
 

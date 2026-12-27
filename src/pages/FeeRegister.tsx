@@ -18,6 +18,7 @@ import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView';
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
 import { showToast } from '../utils/toast';
+import { buildStudentDocTitle } from '../utils/printTitle';
 
 const MONTHS = [
   'March', 'April', 'May', 'June', 'July', 'August',
@@ -153,6 +154,17 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
   const [rows, setRows] = useState<FeeBillDetailedRow[]>([]);
   const [transactions, setTransactions] = useState<FeeTransaction[]>([]);
   const [selectedAdm, setSelectedAdm] = useState<number | null>(null);
+  const [sortCol, setSortCol] = useState<string>('admission_no');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const toggleSort = (col: string) => {
+    if (sortCol === col) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortCol(col);
+      setSortDir('asc');
+    }
+  };
+  const sortIcon = (col: string) => (sortCol === col ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
   const [isEditingCells, setIsEditingCells] = useState(false);
   const [editedAdms, setEditedAdms] = useState<Record<number, boolean>>({});
   const [savingEdits, setSavingEdits] = useState(false);
@@ -428,8 +440,39 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         if (!hasOp) return false;
       }
       return true;
+    }).sort((a, b) => {
+      const mul = sortDir === 'asc' ? 1 : -1;
+      const getNum = (r: FeeBillDetailedRow, col: string) => {
+        if (col === 'admission_no') return Number(r.admission_no) || 0;
+        if (col === 'tuition_fee') return Number(r.tuition_fee) || 0;
+        if (col === 'discount') return Math.abs(Number(r.discount) || 0);
+        if (col === 'admission_fee') return Number(r.admission_fee) || 0;
+        if (col === 'annual_exam_charges') return Number(r.annual_exam_charges) || 0;
+        if (col === 'annual_science_charges') return Number(r.annual_science_charges) || 0;
+        if (col === 'arrears') return Number(r.arrears) || 0;
+        if (col === 'late_fee_fine') return Number(r.late_fee_fine) || 0;
+        if (col === 'paid_amount') return Number(r.paid_amount) || 0;
+        if (col === 'balance') return Math.max(0, calcBefore(r) - (Number(r.paid_amount) || 0));
+        return NaN;
+      };
+      const na = getNum(a, sortCol);
+      const nb = getNum(b, sortCol);
+      if (!Number.isNaN(na) && !Number.isNaN(nb)) {
+        return (na - nb) * mul || (Number(a.admission_no) - Number(b.admission_no));
+      }
+      const getStr = (r: FeeBillDetailedRow, col: string) => {
+        if (col === 'name') return String(r.name || '');
+        if (col === 'class_name') return `${r.class_name || ''} ${r.section || ''}`.trim();
+        if (col === 'fee_status') return String(r.fee_status || '');
+        if (col === 'family_no') return String(r.family_no || '');
+        if (col === 'mobile') return String(r.mobile || r.whatsapp_no || '');
+        if (col === 'student_status') return String(r.student_status || 'Active');
+        return String(r.admission_no || '');
+      };
+      const cmp = getStr(a, sortCol).localeCompare(getStr(b, sortCol), undefined, { numeric: true, sensitivity: 'base' });
+      return cmp * mul || (Number(a.admission_no) - Number(b.admission_no));
     });
-  }, [rows, activeFilter, nicFamilyFilter, fatherFilter, nameMobileFilter, admFilter, classFilter, sectionFilter, feeStatusFilter, levelFilter, freeOnly, receivedByFilter, transactions]);
+  }, [rows, activeFilter, nicFamilyFilter, fatherFilter, nameMobileFilter, admFilter, classFilter, sectionFilter, feeStatusFilter, levelFilter, freeOnly, receivedByFilter, transactions, sortCol, sortDir]);
 
   const netTotals = useMemo(
     () =>
@@ -589,11 +632,33 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
 
   if (printKind) {
     const activeMonth = month === 'Summary' ? 'December' : month;
+    const kindLabels: Record<string, string> = {
+      family_wise: 'Family-Wise Fee Report',
+      head_wise: 'Head-Wise Fee Register',
+      fee_card: 'Fee Card',
+      daywise: 'Day-Wise Fee Collection',
+      register_full: 'Fee Register',
+      income_report: 'Income Report',
+      monthly_fee_detail: 'Monthly Fee Detail',
+      classwise_summary: 'Class-Wise Fee Summary',
+      monthly_fee_compact: 'Compact Fee Register',
+    };
+    const kindLabel = kindLabels[printKind.kind] || 'Fee Register';
+    const classLabel =
+      classFilter && classFilter !== 'All'
+        ? `${classFilter}${sectionFilter && sectionFilter !== 'All' ? ` ${sectionFilter}` : ''}`
+        : 'All Classes';
+    const pdfDocTitle =
+      printKind.kind === 'fee_card' && selectedRow
+        ? buildStudentDocTitle(selectedRow, `${kindLabel} (${activeMonth} ${session})`)
+        : filtered.length === 1
+          ? buildStudentDocTitle(filtered[0], `${kindLabel} (${activeMonth} ${session})`)
+          : `${classLabel} - ${kindLabel} (${activeMonth} ${session})`;
     return (
       <div className="space-y-3 p-3 bg-slate-100 h-full overflow-y-auto print:h-auto print:overflow-visible print:p-0 print:bg-white">
         <PageSetupBar
-          title={`Fee Register — ${activeMonth} ${session}`}
-          documentTitle={`Fee Register - ${classFilter || 'All'} - ${activeMonth} ${session}`}
+          title={`${kindLabel} — ${classLabel} — ${activeMonth} ${session}`}
+          documentTitle={pdfDocTitle}
           defaultSize={paperSize}
           onSizeChange={setPaperSize}
           onClose={() => setPrintKind(null)}
@@ -607,7 +672,9 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             if (!byFamily.has(fk)) byFamily.set(fk, []);
             byFamily.get(fk)!.push(r);
           }
-          const famGroups = Array.from(byFamily.entries()).sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+          const famGroups = Array.from(byFamily.entries())
+            .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+            .map(([k, arr]) => [k, [...arr].sort((a, b) => Number(a.admission_no) - Number(b.admission_no))] as [string, FeeBillDetailedRow[]]);
           const issuedStr = new Date().toLocaleString('en-US', {
             weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
             hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true,
@@ -759,7 +826,9 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             if (!byClass.has(k)) byClass.set(k, []);
             byClass.get(k)!.push(r);
           }
-          const classGroups = Array.from(byClass.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+          const classGroups = Array.from(byClass.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([k, arr]) => [k, [...arr].sort((a, b) => Number(a.admission_no) - Number(b.admission_no))] as [string, FeeBillDetailedRow[]]);
           const issuedStr = new Date().toLocaleString('en-US', {
             weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
             hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true,
@@ -1177,7 +1246,9 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             if (!grouped.has(k)) grouped.set(k, []);
             grouped.get(k)!.push(r);
           }
-          const entries = Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+          const entries = Array.from(grouped.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([k, arr]) => [k, [...arr].sort((a, b) => Number(a.admission_no) - Number(b.admission_no))] as [string, FeeBillDetailedRow[]]);
 
           return (
             <div className="print-sheet bg-white mx-auto p-4 border border-slate-300 shadow-sm text-black text-[10px]" style={{ maxWidth: '1050px' }}>
@@ -1528,7 +1599,8 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                 <div className="text-[10px] font-bold shrink-0">Page 1</div>
               </div>
               <div className="space-y-3">
-                {Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([cls, list]) => {
+                {Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([cls, rawList]) => {
+                  const list = [...rawList].sort((a, b) => Number(a.admission_no) - Number(b.admission_no));
                   let st = 0, sd = 0, sp = 0;
                   return (
                     <div key={cls} className="break-inside-avoid">
@@ -1778,25 +1850,25 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
           <thead className="bg-slate-100 sticky top-0 border-b border-slate-400 font-bold text-slate-900">
             <tr>
               <th className="border-r border-slate-300 px-2 py-1.5 text-center">Sr. #</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Admission No.</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-left">Student's Name</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-left">Class</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Tuition Fee</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Discount/Subsidy</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Admission Fee</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Annual Exam</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Annual Science</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Arrears</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Late Fine</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Total Received</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Balance</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Fee Status</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Family No.</th>
+              <th onClick={() => toggleSort('admission_no')} className="border-r border-slate-300 px-2 py-1.5 text-center cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Admission No.{sortIcon('admission_no')}</th>
+              <th onClick={() => toggleSort('name')} className="border-r border-slate-300 px-2 py-1.5 text-left cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Student's Name{sortIcon('name')}</th>
+              <th onClick={() => toggleSort('class_name')} className="border-r border-slate-300 px-2 py-1.5 text-left cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Class{sortIcon('class_name')}</th>
+              <th onClick={() => toggleSort('tuition_fee')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Tuition Fee{sortIcon('tuition_fee')}</th>
+              <th onClick={() => toggleSort('discount')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Discount/Subsidy{sortIcon('discount')}</th>
+              <th onClick={() => toggleSort('admission_fee')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Admission Fee{sortIcon('admission_fee')}</th>
+              <th onClick={() => toggleSort('annual_exam_charges')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Annual Exam{sortIcon('annual_exam_charges')}</th>
+              <th onClick={() => toggleSort('annual_science_charges')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Annual Science{sortIcon('annual_science_charges')}</th>
+              <th onClick={() => toggleSort('arrears')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Arrears{sortIcon('arrears')}</th>
+              <th onClick={() => toggleSort('late_fee_fine')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Late Fine{sortIcon('late_fee_fine')}</th>
+              <th onClick={() => toggleSort('paid_amount')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Total Received{sortIcon('paid_amount')}</th>
+              <th onClick={() => toggleSort('balance')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Balance{sortIcon('balance')}</th>
+              <th onClick={() => toggleSort('fee_status')} className="border-r border-slate-300 px-2 py-1.5 text-center cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Fee Status{sortIcon('fee_status')}</th>
+              <th onClick={() => toggleSort('family_no')} className="border-r border-slate-300 px-2 py-1.5 text-center cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Family No.{sortIcon('family_no')}</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-left">Head Student's Name</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-left">Head's Student Class</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Mobile No.</th>
+              <th onClick={() => toggleSort('mobile')} className="border-r border-slate-300 px-2 py-1.5 text-center cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Mobile No.{sortIcon('mobile')}</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-left">Fee Months</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Active/Inactive</th>
+              <th onClick={() => toggleSort('student_status')} className="border-r border-slate-300 px-2 py-1.5 text-center cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Active/Inactive{sortIcon('student_status')}</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-left">Amount in Words</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-right">Fee for one Month</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-center">Session</th>

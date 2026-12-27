@@ -799,7 +799,9 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
             if (!grouped.has(key)) grouped.set(key, []);
             grouped.get(key)!.push(r);
           }
-          const entries = Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+          const entries = Array.from(grouped.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([k, arr]) => [k, [...arr].sort((a, b) => Number(a.admission_no) - Number(b.admission_no))] as [string, any[]]);
 
           return (
             <div className="print-sheet bg-white mx-auto p-4 border border-slate-300 shadow-sm text-black text-[10px]" style={{ maxWidth: paperSize.includes('landscape') ? '1050px' : '780px' }}>

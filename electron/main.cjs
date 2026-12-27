@@ -335,19 +335,19 @@ function broadcastUpdateState() {
   } catch {}
 }
 
-function triggerAutoUpdateCheck(force = false) {
+function triggerAutoUpdateCheck(_force = false) {
   if (!app.isPackaged || !autoUpdater || process.argv.includes('--screenshot')) return;
-  if (!force && !updateState.autoUpdateEnabled) return;
   if (updateState.status === 'checking' || updateState.status === 'downloading' || updateState.status === 'downloaded') return;
-  autoUpdater.autoDownload = !!updateState.autoUpdateEnabled || force;
+  // Mandatory updates: whenever online and a new release exists, download automatically
+  autoUpdater.autoDownload = true;
   autoUpdater.checkForUpdates().catch(() => {});
 }
 
 function setupAutoUpdater() {
   updateState.version = app.getVersion();
-  updateState.autoUpdateEnabled = loadAutoUpdateEnabled();
+  updateState.autoUpdateEnabled = true;
   if (!app.isPackaged || !autoUpdater || process.argv.includes('--screenshot')) return;
-  autoUpdater.autoDownload = updateState.autoUpdateEnabled;
+  autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('checking-for-update', () => {
     updateState = { ...updateState, status: 'checking', message: 'Checking GitHub Releases...' };
@@ -415,16 +415,14 @@ function setupAutoUpdater() {
     const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     dialog.showMessageBox(win, {
       type: 'info',
-      title: 'Update Ready',
-      message: `School Management Pro v${info?.version || 'new'} has been downloaded.`,
-      detail: 'Restart the application now to install the update?',
-      buttons: ['Restart & Update', 'Later'],
+      title: 'Required Update Ready',
+      message: `School Management Pro v${info?.version || 'new'} is ready to install.`,
+      detail: 'Please restart the application now to install this required update and continue working.',
+      buttons: ['Restart & Install Now'],
       defaultId: 0,
-      cancelId: 1,
-    }).then((res) => {
-      if (res.response === 0) {
-        autoUpdater.quitAndInstall();
-      }
+      noLink: true,
+    }).then(() => {
+      autoUpdater.quitAndInstall();
     }).catch(() => {});
   });
   setTimeout(() => {
@@ -859,7 +857,7 @@ function registerIpcHandlers() {
       sql += " AND status = ?";
       params.push(filters.status);
     }
-    sql += " ORDER BY admission_no DESC";
+    sql += " ORDER BY CAST(admission_no AS INTEGER) ASC";
     return db.queryAll(sql, params);
   });
 

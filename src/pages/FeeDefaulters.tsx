@@ -78,6 +78,13 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
   const [rows, setRows] = useState<FeeBillDetailedRow[]>([]);
   const [transactions, setTransactions] = useState<FeeTransaction[]>([]);
   const [selectedAdm, setSelectedAdm] = useState<number | null>(null);
+  const [sortCol, setSortCol] = useState<string>('admission_no');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const toggleSort = (col: string) => {
+    if (sortCol === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else { setSortCol(col); setSortDir('asc'); }
+  };
+  const sortIcon = (col: string) => (sortCol === col ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
 
   // Filters matching original FEE DEFAULTERS screen
   const [filterMode, setFilterMode] = useState<DefaulterFilterMode>('not_paid');
@@ -179,8 +186,34 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
       if (statusFilter !== 'All' && r.fee_status !== statusFilter) return false;
 
       return true;
+    }).sort((a, b) => {
+      const mul = sortDir === 'asc' ? 1 : -1;
+      const getNum = (r: FeeBillDetailedRow, col: string) => {
+        if (col === 'admission_no') return Number(r.admission_no) || 0;
+        if (col === 'arrears') return Number(r.arrears) || 0;
+        if (col === 'late_fee_fine') return Number(r.late_fee_fine) || 0;
+        if (col === 'before') return calcBefore(r);
+        if (col === 'after') return calcAfter(r);
+        if (col === 'paid_amount') return Number(r.paid_amount) || 0;
+        if (col === 'balance') return Math.max(0, calcBefore(r) - (Number(r.paid_amount) || 0));
+        return NaN;
+      };
+      const na = getNum(a, sortCol);
+      const nb = getNum(b, sortCol);
+      if (!Number.isNaN(na) && !Number.isNaN(nb)) {
+        return (na - nb) * mul || (Number(a.admission_no) - Number(b.admission_no));
+      }
+      const getStr = (r: FeeBillDetailedRow, col: string) => {
+        if (col === 'name') return String(r.name || '');
+        if (col === 'class_name') return `${r.class_name || ''} ${r.section || ''}`.trim();
+        if (col === 'fee_status') return String(r.fee_status || '');
+        if (col === 'family_no') return String(r.family_no || '');
+        return String(r.admission_no || '');
+      };
+      const cmp = getStr(a, sortCol).localeCompare(getStr(b, sortCol), undefined, { numeric: true, sensitivity: 'base' });
+      return cmp * mul || (Number(a.admission_no) - Number(b.admission_no));
     });
-  }, [rows, filterMode, familyFilter, fatherFilter, nameMobileFilter, admFilter, classFilter, sectionFilter, statusFilter, balanceGreater]);
+  }, [rows, filterMode, familyFilter, fatherFilter, nameMobileFilter, admFilter, classFilter, sectionFilter, statusFilter, balanceGreater, sortCol, sortDir]);
 
   const netTotals = useMemo(
     () =>
@@ -282,7 +315,9 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
       if (!grouped.has(k)) grouped.set(k, []);
       grouped.get(k)!.push(r);
     }
-    const entries = Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    const entries = Array.from(grouped.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([k, arr]) => [k, [...arr].sort((a, b) => Number(a.admission_no) - Number(b.admission_no))] as [string, FeeBillDetailedRow[]]);
     const perDay = Number(dailyFineRate) || 0;
 
     return (
@@ -524,18 +559,18 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
         <table className="w-full min-h-full text-xs border-collapse whitespace-nowrap">
           <thead className="bg-slate-100 sticky top-0 border-b border-slate-400 font-bold text-slate-900">
             <tr>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Admission No.</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-left">Student's Name</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Arrears</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Late Fee Fine</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Payable before Due</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Payable after Due</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Total Paid</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Balance</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-left">Class</th>
+              <th onClick={() => toggleSort('admission_no')} className="border-r border-slate-300 px-2 py-1.5 text-center cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Admission No.{sortIcon('admission_no')}</th>
+              <th onClick={() => toggleSort('name')} className="border-r border-slate-300 px-2 py-1.5 text-left cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Student's Name{sortIcon('name')}</th>
+              <th onClick={() => toggleSort('arrears')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Arrears{sortIcon('arrears')}</th>
+              <th onClick={() => toggleSort('late_fee_fine')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Late Fee Fine{sortIcon('late_fee_fine')}</th>
+              <th onClick={() => toggleSort('before')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Payable before Due{sortIcon('before')}</th>
+              <th onClick={() => toggleSort('after')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Payable after Due{sortIcon('after')}</th>
+              <th onClick={() => toggleSort('paid_amount')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Total Paid{sortIcon('paid_amount')}</th>
+              <th onClick={() => toggleSort('balance')} className="border-r border-slate-300 px-2 py-1.5 text-right cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Balance{sortIcon('balance')}</th>
+              <th onClick={() => toggleSort('class_name')} className="border-r border-slate-300 px-2 py-1.5 text-left cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Class{sortIcon('class_name')}</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-center">Fee Month</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Fee Status</th>
-              <th className="px-2 py-1.5 text-center">Family No.</th>
+              <th onClick={() => toggleSort('fee_status')} className="border-r border-slate-300 px-2 py-1.5 text-center cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Fee Status{sortIcon('fee_status')}</th>
+              <th onClick={() => toggleSort('family_no')} className="px-2 py-1.5 text-center cursor-pointer hover:bg-slate-200 select-none" title="Click to sort">Family No.{sortIcon('family_no')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
