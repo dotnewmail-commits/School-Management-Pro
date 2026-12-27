@@ -18,6 +18,7 @@ import {
 import { FeeBillDetailedRow, FeeBillSettings, FeeTransaction } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView';
+import { loadBankStore, postBankTransactionFromFee, SchoolBankAccount } from '../utils/bankAccountsStore';
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
 import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
 import { FamilyFeeReportPrintView } from '../components/FamilyFeeReportPrintView';
@@ -160,6 +161,9 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   const [formError, setFormError] = useState('');
   const [payDate, setPayDate] = useState(todayLocalIso());
   const [payMethod, setPayMethod] = useState('Cash');
+  const [bankAccounts, setBankAccounts] = useState<SchoolBankAccount[]>([]);
+  const [selectedBankAccId, setSelectedBankAccId] = useState('');
+  const [bankRefNo, setBankRefNo] = useState('');
   const [bottomDate, setBottomDate] = useState(todayLocalIso());
   const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
   const [showSiblingModal, setShowSiblingModal] = useState(false);
@@ -266,13 +270,18 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   const loadAll = async (keepAdmNo?: number | null) => {
     setLoading(true);
     try {
-      const [bills, txs, sInfo, df, fbs] = await Promise.all([
+      const [bills, txs, sInfo, df, fbs, bankStore] = await Promise.all([
         window.api.listFeeBillsDetailed({ month_name: month, session, include_left: false }),
         window.api.listTransactions({}),
         window.api.getSettings(),
         window.api.getDefineFee(),
         window.api.getFeeBillSettings(),
+        loadBankStore().catch(() => null),
       ]);
+      if (bankStore?.accounts) {
+        setBankAccounts(bankStore.accounts);
+        setSelectedBankAccId((prev) => prev || bankStore.accounts[0]?.id || '');
+      }
       setDueRows(bills);
       setTransactions(txs);
       if (sInfo) {
@@ -513,7 +522,10 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
         payment_method: payMethod,
         pay_date: payDate || todayLocalIso(),
         received_by: branding?.admin_name || 'Admin',
-        note: `${month} ${session} fee collection`,
+        note:
+          payMethod !== 'Cash' && bankRefNo.trim()
+            ? `${month} ${session} fee collection (Ref: ${bankRefNo.trim()})`
+            : `${month} ${session} fee collection`,
         strict_no_overpay: false,
         bill_snapshot: {
           student_name: target.name,
@@ -545,6 +557,21 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
       };
 
       setLastReceipt(receiptObj);
+      if (payMethod === 'Bank' || payMethod === 'Online' || payMethod === 'Cheque') {
+        await postBankTransactionFromFee({
+          accountId: selectedBankAccId || bankAccounts[0]?.id,
+          amount: amt,
+          date: res.pay_date || payDate || todayLocalIso(),
+          reference: bankRefNo.trim() || res.invoice_id || `FEE-${target.admission_no}`,
+          studentName: target.name,
+          admissionNo: target.admission_no,
+          monthName: month,
+          paymentMethod: payMethod,
+          invoiceId: res.invoice_id,
+          receivedBy: branding?.admin_name || 'Admin',
+        }).catch(() => {});
+        setBankRefNo('');
+      }
       const settledList = Array.isArray(res.settled_months) && res.settled_months.length > 0
         ? ` | Auto-settled: ${res.settled_months.map((s: any) => `${s.month} (${s.amount})`).join(', ')}`
         : '';
@@ -1457,6 +1484,33 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                       <option value="Cheque">Cheque</option>
                     </select>
                   </div>
+                  {(payMethod === 'Bank' || payMethod === 'Online' || payMethod === 'Cheque') && (
+                    <>
+                      <div>
+                        <label className="font-extrabold block text-blue-900">School Bank Account:</label>
+                        <select
+                          value={selectedBankAccId}
+                          onChange={(e) => setSelectedBankAccId(e.target.value)}
+                          className="w-full px-2 py-1 border border-blue-400 rounded font-bold bg-blue-50 text-blue-950"
+                        >
+                          {bankAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.nickname} ({acc.bankName})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="font-extrabold block text-blue-900">Bank Reference #:</label>
+                        <input
+                          value={bankRefNo}
+                          onChange={(e) => setBankRefNo(e.target.value)}
+                          placeholder="IBFT / Slip / Cheque #"
+                          className="w-full px-2 py-1 border border-blue-400 rounded font-mono bg-white"
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* Photo box */}

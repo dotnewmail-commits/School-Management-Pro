@@ -57,7 +57,7 @@ export const InstitutionsAccountMenu: React.FC<Props> = ({ onNavigate }) => {
           { label: 'Staff & Payroll Manager', icon: Wallet, target: 'staff' },
         ],
         [
-          { label: 'Bank Account Holder', icon: Landmark, target: 'define-form-fields' },
+          { label: 'School Bank Accounts', icon: Landmark, target: 'school-bank-accounts' },
           { label: 'Pocket Money', icon: Coins, target: 'fee-register' },
         ],
       ],

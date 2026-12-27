@@ -28,6 +28,7 @@ import { Dashboard } from './pages/Dashboard';
 import { StudentsRecordMenu } from './pages/StudentsRecordMenu';
 import { EntryTestModule } from './pages/EntryTestModule';
 import { InstitutionsAccountMenu } from './pages/InstitutionsAccountMenu';
+import { SchoolBankAccounts } from './pages/SchoolBankAccounts';
 import { DefineFee } from './pages/DefineFee';
 import { MakeFeeBill } from './pages/MakeFeeBill';
 import { DefineFormFields } from './pages/DefineFormFields';
@@ -88,7 +89,7 @@ const STUDENT_RECORD_TABS = new Set([
 ]);
 
 const ACCOUNT_TABS = new Set([
-  'define-fee', 'make-fee-bill', 'fee-collection', 'fee-defaulters', 'fee-register',
+  'define-fee', 'make-fee-bill', 'fee-collection', 'fee-defaulters', 'fee-register', 'school-bank-accounts',
 ]);
 
 const NAV_ITEMS = [
@@ -756,6 +757,7 @@ export default function App() {
           {activeTab === 'fee-collection' && <FeeCollection onBack={() => setActiveTab('institutions-account')} />}
           {activeTab === 'fee-defaulters' && <FeeDefaulters onBack={() => setActiveTab('institutions-account')} />}
           {activeTab === 'fee-register' && <FeeRegister onBack={() => setActiveTab('institutions-account')} />}
+          {activeTab === 'school-bank-accounts' && <SchoolBankAccounts onBack={() => setActiveTab('institutions-account')} />}
           {activeTab === 'define-form-fields' && <DefineFormFields onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'define-classes' && <DefineClasses onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'define-section' && <DefineSection onBack={() => setActiveTab('students-record')} />}
