@@ -120,6 +120,8 @@ if (!(window as any).api) {
     getDataFolder: () => callApi('system:getDataFolder'),
     chooseDataFolder: () => callApi('system:chooseDataFolder'),
     backupNow: () => callApi('system:backupNow'),
+    getBackupHealth: () => callApi('system:getBackupHealth'),
+    runSafeRestoreTest: (payload?: any) => callApi('system:runSafeRestoreTest', payload),
     backupToWhatsApp: () => callApi('system:backupToWhatsApp'),
     backupToGmail: () => callApi('system:backupToGmail'),
     getGoogleDriveBackup: () => callApi('system:getGoogleDriveBackup'),

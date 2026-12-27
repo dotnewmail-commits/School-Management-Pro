@@ -661,8 +661,23 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('system:backupNow', () => {
-    const snap = db.backupNow();
-    return { ok: true, ...snap };
+    return db.backupNow();
+  });
+
+  ipcMain.handle('system:getBackupHealth', () => {
+    return {
+      local: db.getBackupHealth(),
+      gdrive: getGDriveConfig(),
+    };
+  });
+
+  ipcMain.handle('system:runSafeRestoreTest', async (_event, payload = {}) => {
+    const result = await db.runSafeRestoreTest(payload || {});
+    return {
+      ok: result.status === 'pass',
+      result,
+      health: db.getBackupHealth(),
+    };
   });
 
   ipcMain.handle('system:backupToWhatsApp', async () => {

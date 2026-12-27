@@ -381,8 +381,32 @@ function handleChannel(channel, arg) {
     case 'system:chooseDataFolder':
       return { canceled: true };
     case 'system:backupNow': {
-      const snap = db.backupNow();
-      return { ok: true, ...snap };
+      return db.backupNow();
+    }
+    case 'system:getBackupHealth': {
+      return {
+        local: db.getBackupHealth(),
+        gdrive: {
+          enabled: false,
+          driveFolderPath: '',
+          branchName: 'Main Branch',
+          autoBackupOnClose: true,
+          keepDays: 30,
+          lastBackupAt: '',
+          lastBackupFile: '',
+          lastBackupSize: 0,
+          lastStatus: '',
+          lastError: '',
+        },
+      };
+    }
+    case 'system:runSafeRestoreTest': {
+      const result = await db.runSafeRestoreTest(arg || {});
+      return {
+        ok: result.status === 'pass',
+        result,
+        health: db.getBackupHealth(),
+      };
     }
     case 'system:backupToWhatsApp': {
       const snap = db.backupNow();

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Cloud, CloudUpload, Database, Download, Eye, EyeOff, FileText, FolderOpen, Globe, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, RotateCcw, Save, ShieldAlert, Trash2, Upload, User, X } from 'lucide-react';
+import { Activity, AlertTriangle, Check, CheckCircle2, Cloud, CloudUpload, Database, Download, Eye, EyeOff, FileText, FolderOpen, Globe, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2, Upload, User, X } from 'lucide-react';
 import { FeeBillSettings, GoogleDriveBackupConfig, SchoolSettings, VoucherTemplateId } from '../types';
 import { useEscapeHandler } from '../utils/shortcuts';
 import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
@@ -30,6 +30,27 @@ export const Settings: React.FC = () => {
   }>({ status: 'idle', autoUpdateEnabled: true });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [dataFolder, setDataFolder] = useState<{ dataRoot: string; dbPath: string; dailyDir: string; isCustom: boolean } | null>(null);
+  const [backupHealth, setBackupHealth] = useState<{
+    lastStatus: 'ok' | 'error' | 'never';
+    lastAttemptAt: string;
+    lastSuccessAt: string;
+    lastError: string;
+    lastBackupFile: string;
+    lastBackupSize: number;
+    lastRestoreTest: {
+      status: 'pass' | 'fail' | 'never';
+      testedAt: string;
+      backupFile: string;
+      backupModifiedAt: string;
+      sizeBytes: number;
+      tableCount: number;
+      integrityOk: boolean;
+      coreTablesFound: string[];
+      rowCounts: Record<string, number>;
+      error: string;
+    };
+  } | null>(null);
+  const [testingRestore, setTestingRestore] = useState(false);
   const [gDriveCfg, setGDriveCfg] = useState<GoogleDriveBackupConfig>({
     enabled: false,
     driveFolderPath: '',
@@ -89,13 +110,14 @@ export const Settings: React.FC = () => {
   }, [wipeModalOpen]);
 
   const loadData = async () => {
-    const [st, bs, ver, dfInfo, infCfg, gdInfo] = await Promise.all([
+    const [st, bs, ver, dfInfo, infCfg, gdInfo, bhInfo] = await Promise.all([
       window.api.getSettings(),
       window.api.getFeeBillSettings(),
       window.api.getAppVersion().catch(() => ({ version: '1.0.0', updateState: { status: 'idle' } })),
       window.api.getDataFolder().catch(() => null),
       window.api.getInfinityConfig?.().catch(() => null),
       window.api.getGoogleDriveBackup?.().catch(() => null),
+      window.api.getBackupHealth?.().catch(() => null),
     ]);
     setSettings(st);
     setNewUsername(st?.admin_name || 'Admin');
@@ -108,6 +130,7 @@ export const Settings: React.FC = () => {
     if (infCfg) setInfinityCfg(infCfg);
     if (gdInfo?.config) setGDriveCfg(gdInfo.config);
     if (Array.isArray(gdInfo?.detectedDrives)) setDetectedDrives(gdInfo.detectedDrives);
+    if (bhInfo?.local) setBackupHealth(bhInfo.local);
   };
 
   const handleCheckForUpdates = async () => {
@@ -440,7 +463,12 @@ export const Settings: React.FC = () => {
               type="button"
               onClick={async () => {
                 const snap = await window.api.backupNow();
-                if (snap?.ok) showToast('Major DB & Daily Backup updated!', 'success');
+                if (snap?.health) setBackupHealth(snap.health);
+                if (snap?.ok) {
+                  showToast('Major DB & Daily Backup updated!', 'success');
+                } else {
+                  showToast(snap?.error || 'Backup failed!', 'error');
+                }
               }}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
             >
@@ -500,6 +528,166 @@ export const Settings: React.FC = () => {
             <div className="truncate"><strong className="font-sans text-slate-700">Daily Backups:</strong> {dataFolder.dailyDir}</div>
           </div>
         )}
+      </div>
+
+      {/* Backup Health & Safe Restore Verification Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+              backupHealth?.lastStatus === 'error'
+                ? 'bg-red-50 border-red-200 text-red-600'
+                : backupHealth?.lastStatus === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
+                : 'bg-amber-50 border-amber-200 text-amber-600'
+            }`}>
+              <Activity className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="font-bold text-slate-800 text-sm">Backup Health</h2>
+                {backupHealth?.lastStatus === 'error' ? (
+                  <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 text-[10px] font-bold">
+                    Backup Failed
+                  </span>
+                ) : backupHealth?.lastStatus === 'ok' ? (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                    Healthy
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">
+                    No Backup Recorded
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500">
+                Tracks actual daily auto-backup &amp; manual backup results and verifies a copy safely in an isolated temporary folder.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={testingRestore}
+            onClick={async () => {
+              setTestingRestore(true);
+              try {
+                const res = await window.api.runSafeRestoreTest();
+                if (res?.health) setBackupHealth(res.health);
+                if (res?.ok) {
+                  showToast('Safe Restore Test PASSED — backup copy verified in isolated temp location.', 'success');
+                } else {
+                  showToast(res?.result?.error || 'Safe Restore Test FAILED.', 'error');
+                }
+              } catch (err: any) {
+                showToast(err?.message || 'Safe Restore Test failed.', 'error');
+              } finally {
+                setTestingRestore(false);
+              }
+            }}
+            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0"
+          >
+            {testingRestore ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+            {testingRestore ? 'Verifying Copy...' : 'Run Safe Restore Test'}
+          </button>
+        </div>
+
+        {/* Clear Failure Alert */}
+        {(backupHealth?.lastStatus === 'error' || gDriveCfg.lastStatus === 'error') && (
+          <div className="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-red-900">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              {backupHealth?.lastStatus === 'error' && (
+                <div>
+                  <strong>Local Daily Backup Alert:</strong> {backupHealth.lastError || 'Last backup attempt failed.'}
+                  {backupHealth.lastAttemptAt && (
+                    <span className="text-red-700 ml-1">({new Date(backupHealth.lastAttemptAt).toLocaleString()})</span>
+                  )}
+                </div>
+              )}
+              {gDriveCfg.lastStatus === 'error' && (
+                <div>
+                  <strong>Google Drive Backup Alert:</strong> {gDriveCfg.lastError || 'Google Drive backup failed.'}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Last Successful Backup + Restore Test Result */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+            <div className="font-bold text-slate-700 flex items-center gap-1.5">
+              <CheckCircle2 className={`w-3.5 h-3.5 ${backupHealth?.lastSuccessAt ? 'text-emerald-600' : 'text-slate-400'}`} />
+              Last Successful Local Backup
+            </div>
+            {backupHealth?.lastSuccessAt ? (
+              <>
+                <div className="font-mono text-[11px] font-bold text-slate-900">
+                  {new Date(backupHealth.lastSuccessAt).toLocaleString()}
+                </div>
+                <div className="text-[11px] text-slate-600 font-mono truncate" title={backupHealth.lastBackupFile}>
+                  {backupHealth.lastBackupFile}
+                  {backupHealth.lastBackupSize ? ` (${Math.round(backupHealth.lastBackupSize / 1024)} KB)` : ''}
+                </div>
+              </>
+            ) : (
+              <div className="text-[11px] text-slate-500">No successful backup recorded yet.</div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+            <div className="font-bold text-slate-700 flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className={`w-3.5 h-3.5 ${
+                  backupHealth?.lastRestoreTest?.status === 'pass'
+                    ? 'text-emerald-600'
+                    : backupHealth?.lastRestoreTest?.status === 'fail'
+                    ? 'text-red-600'
+                    : 'text-slate-400'
+                }`} />
+                Safe Restore Test (Isolated Copy)
+              </span>
+              {backupHealth?.lastRestoreTest?.status === 'pass' && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                  PASS
+                </span>
+              )}
+              {backupHealth?.lastRestoreTest?.status === 'fail' && (
+                <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 text-[10px] font-bold">
+                  FAIL
+                </span>
+              )}
+            </div>
+            {backupHealth?.lastRestoreTest?.status === 'pass' ? (
+              <div className="text-[11px] text-slate-700 space-y-0.5">
+                <div className="font-mono font-semibold text-slate-900">
+                  Tested: {new Date(backupHealth.lastRestoreTest.testedAt).toLocaleString()}
+                </div>
+                <div>
+                  SQLite <code className="bg-white border border-slate-200 px-1 rounded">PRAGMA integrity_check = ok</code> &bull;{' '}
+                  <strong>{backupHealth.lastRestoreTest.tableCount}</strong> tables readable
+                  {backupHealth.lastRestoreTest.rowCounts?.students !== undefined && (
+                    <> &bull; <strong>{backupHealth.lastRestoreTest.rowCounts.students}</strong> students</>
+                  )}
+                </div>
+              </div>
+            ) : backupHealth?.lastRestoreTest?.status === 'fail' ? (
+              <div className="text-[11px] text-red-700 space-y-0.5">
+                <div className="font-mono">Tested: {new Date(backupHealth.lastRestoreTest.testedAt).toLocaleString()}</div>
+                <div className="font-semibold">{backupHealth.lastRestoreTest.error}</div>
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-500">
+                Not tested yet. Click <strong>Run Safe Restore Test</strong> to verify your latest backup copy without touching the live database.
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[11px] text-slate-600">
+          <strong>What this test verifies &amp; limitations:</strong> Copies the latest backup into an isolated OS temp folder, runs SQLite <code className="bg-white border border-slate-200 px-1 rounded">PRAGMA integrity_check</code>, and verifies schema tables and core row counts without modifying <code className="bg-white border border-slate-200 px-1 rounded">school.db</code> or any backup files. It does not test restoring external photo/asset folders or launching a full separate app instance.
+        </div>
       </div>
 
       {/* Google Drive Cloud Backup Card */}

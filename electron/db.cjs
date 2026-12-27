@@ -1,10 +1,105 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const initSqlJs = require('sql.js');
 
 let db = null;
 let dbPath = '';
 let lastDailyWriteMs = 0;
+
+function getBackupHealthPath() {
+  return dbPath ? path.join(path.dirname(dbPath), 'backup-health.json') : '';
+}
+
+function defaultBackupHealth() {
+  return {
+    lastStatus: 'never',
+    lastAttemptAt: '',
+    lastSuccessAt: '',
+    lastError: '',
+    lastBackupFile: '',
+    lastBackupSize: 0,
+    lastRestoreTest: {
+      status: 'never',
+      testedAt: '',
+      backupFile: '',
+      backupModifiedAt: '',
+      sizeBytes: 0,
+      tableCount: 0,
+      integrityOk: false,
+      coreTablesFound: [],
+      rowCounts: {},
+      error: '',
+    },
+  };
+}
+
+function loadBackupHealth() {
+  const defaults = defaultBackupHealth();
+  try {
+    const p = getBackupHealthPath();
+    if (p && fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return {
+        ...defaults,
+        ...parsed,
+        lastRestoreTest: { ...defaults.lastRestoreTest, ...(parsed?.lastRestoreTest || {}) },
+      };
+    }
+  } catch {}
+  return defaults;
+}
+
+function saveBackupHealth(health) {
+  try {
+    const p = getBackupHealthPath();
+    if (!p) return;
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(health, null, 2));
+  } catch {}
+}
+
+function findLatestDailyBackup() {
+  const dailyDir = getDailyDir();
+  if (!dailyDir || !fs.existsSync(dailyDir)) return '';
+  const candidates = fs.readdirSync(dailyDir)
+    .filter((f) => f.endsWith('.db') && !f.endsWith('.tmp'))
+    .map((f) => {
+      const full = path.join(dailyDir, f);
+      let mtimeMs = 0;
+      let size = 0;
+      try {
+        const st = fs.statSync(full);
+        mtimeMs = st.mtimeMs;
+        size = st.size;
+      } catch {}
+      return { full, mtimeMs, size };
+    })
+    .filter((item) => item.size > 0)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates[0]?.full || '';
+}
+
+function getBackupHealth() {
+  const health = loadBackupHealth();
+  if (health.lastStatus === 'never' && !health.lastSuccessAt) {
+    const latest = findLatestDailyBackup();
+    if (latest) {
+      try {
+        const st = fs.statSync(latest);
+        return {
+          ...health,
+          lastStatus: 'ok',
+          lastAttemptAt: st.mtime.toISOString(),
+          lastSuccessAt: st.mtime.toISOString(),
+          lastBackupFile: latest,
+          lastBackupSize: st.size,
+        };
+      } catch {}
+    }
+  }
+  return health;
+}
 
 function todayLocalStamp() {
   const d = new Date();
@@ -87,23 +182,185 @@ function saveDatabase(forceDaily = false) {
   if (forceDaily || now - lastDailyWriteMs >= 2000) {
     const dailyPath = getTodayBackupPath();
     if (dailyPath) {
+      const attemptAt = new Date(now).toISOString();
+      const curHealth = loadBackupHealth();
       try {
         atomicWriteBuffer(dailyPath, buffer);
+        const stat = fs.statSync(dailyPath);
+        if (!stat || stat.size <= 0) {
+          throw new Error('Written daily backup file is empty (0 bytes).');
+        }
         lastDailyWriteMs = now;
+        saveBackupHealth({
+          ...curHealth,
+          lastStatus: 'ok',
+          lastAttemptAt: attemptAt,
+          lastSuccessAt: attemptAt,
+          lastError: '',
+          lastBackupFile: dailyPath,
+          lastBackupSize: stat.size,
+        });
       } catch (err) {
-        console.warn('[DB] Daily backup write warning:', err?.message || err);
+        const msg = String(err?.message || err);
+        console.warn('[DB] Daily backup write warning:', msg);
+        saveBackupHealth({
+          ...curHealth,
+          lastStatus: 'error',
+          lastAttemptAt: attemptAt,
+          lastError: msg,
+        });
       }
     }
   }
 }
 
 function backupNow() {
+  if (!db || !dbPath) {
+    const curHealth = loadBackupHealth();
+    const errHealth = {
+      ...curHealth,
+      lastStatus: 'error',
+      lastAttemptAt: new Date().toISOString(),
+      lastError: 'Database is not initialized.',
+    };
+    saveBackupHealth(errHealth);
+    return {
+      ok: false,
+      error: errHealth.lastError,
+      dbPath,
+      dailyDir: getDailyDir(),
+      dailyPath: getTodayBackupPath(),
+      health: errHealth,
+    };
+  }
   saveDatabase(true);
+  const health = getBackupHealth();
   return {
+    ok: health.lastStatus !== 'error',
+    ...(health.lastStatus === 'error' ? { error: health.lastError } : {}),
     dbPath,
     dailyDir: getDailyDir(),
     dailyPath: getTodayBackupPath(),
+    health,
   };
+}
+
+async function runSafeRestoreTest(options = {}) {
+  const testedAt = new Date().toISOString();
+  const curHealth = loadBackupHealth();
+  const targetBackup = options.backupFilePath || findLatestDailyBackup();
+
+  if (!targetBackup || !fs.existsSync(targetBackup)) {
+    const failResult = {
+      status: 'fail',
+      testedAt,
+      backupFile: targetBackup || '',
+      backupModifiedAt: '',
+      sizeBytes: 0,
+      tableCount: 0,
+      integrityOk: false,
+      coreTablesFound: [],
+      rowCounts: {},
+      error: 'No backup file found to verify.',
+    };
+    saveBackupHealth({ ...curHealth, lastRestoreTest: failResult });
+    return failResult;
+  }
+
+  let tmpDir = '';
+  let testDb = null;
+  let backupModifiedAt = '';
+  try {
+    const srcStat = fs.statSync(targetBackup);
+    backupModifiedAt = srcStat.mtime.toISOString();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smp-restore-test-'));
+    const tmpCopyPath = path.join(tmpDir, 'isolated_restore_check.db');
+    fs.copyFileSync(targetBackup, tmpCopyPath);
+
+    const copiedBuffer = fs.readFileSync(tmpCopyPath);
+    if (!copiedBuffer || copiedBuffer.length === 0) {
+      throw new Error('Copied backup file is empty (0 bytes).');
+    }
+
+    const wasmPath = path.join(path.dirname(require.resolve('sql.js')), 'sql-wasm.wasm');
+    const wasmBinary = fs.readFileSync(wasmPath);
+    const SQL = await initSqlJs({ wasmBinary });
+    testDb = new SQL.Database(copiedBuffer);
+
+    // 1. SQLite PRAGMA integrity_check on the isolated copy
+    const intStmt = testDb.prepare('PRAGMA integrity_check');
+    let integrityVal = '';
+    if (intStmt.step()) {
+      const row = intStmt.getAsObject();
+      integrityVal = String(Object.values(row)[0] || '').toLowerCase();
+    }
+    intStmt.free();
+    if (integrityVal !== 'ok') {
+      throw new Error(`SQLite integrity_check failed: ${integrityVal || 'unknown error'}`);
+    }
+
+    // 2. Verify schema tables exist and are readable
+    const tblStmt = testDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+    const tableNames = [];
+    while (tblStmt.step()) {
+      const obj = tblStmt.getAsObject();
+      if (obj.name) tableNames.push(String(obj.name));
+    }
+    tblStmt.free();
+    if (tableNames.length === 0) {
+      throw new Error('Backup contains no database tables.');
+    }
+
+    const keyTables = ['students', 'fee_bills', 'fee_transactions', 'users', 'app_modules_store'];
+    const coreTablesFound = keyTables.filter((t) => tableNames.includes(t));
+    const rowCounts = {};
+    for (const t of coreTablesFound) {
+      const cStmt = testDb.prepare(`SELECT COUNT(*) AS cnt FROM "${t}"`);
+      if (cStmt.step()) {
+        rowCounts[t] = Number(cStmt.getAsObject().cnt || 0);
+      }
+      cStmt.free();
+    }
+
+    const passResult = {
+      status: 'pass',
+      testedAt,
+      backupFile: targetBackup,
+      backupModifiedAt,
+      sizeBytes: copiedBuffer.length,
+      tableCount: tableNames.length,
+      integrityOk: true,
+      coreTablesFound,
+      rowCounts,
+      error: '',
+    };
+    saveBackupHealth({ ...curHealth, lastRestoreTest: passResult });
+    return passResult;
+  } catch (err) {
+    const failResult = {
+      status: 'fail',
+      testedAt,
+      backupFile: targetBackup,
+      backupModifiedAt,
+      sizeBytes: 0,
+      tableCount: 0,
+      integrityOk: false,
+      coreTablesFound: [],
+      rowCounts: {},
+      error: String(err?.message || err),
+    };
+    saveBackupHealth({ ...curHealth, lastRestoreTest: failResult });
+    return failResult;
+  } finally {
+    try {
+      if (testDb) testDb.close();
+    } catch {}
+    if (tmpDir) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
 }
 
 async function restoreFromBuffer(fileBuffer) {
@@ -211,6 +468,8 @@ module.exports = {
   initDatabase,
   saveDatabase,
   backupNow,
+  getBackupHealth,
+  runSafeRestoreTest,
   restoreFromBuffer,
   queryAll,
   queryOne,

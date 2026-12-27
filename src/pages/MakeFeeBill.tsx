@@ -176,6 +176,77 @@ const DEFAULT_RIGHT_BRANCH = 'Fee may also be deposited at any branch of the des
 const DEFAULT_RIGHT_BANK = 'For the convenience of students, bank representatives are available at the main reception from 1st - 15th of each month.';
 const DEFAULT_RIGHT_CAMPUS = 'After payment, students must submit the original bank receipt or proof of online payment to the Accounts Office or share on WhatsApp number for verification.';
 
+type HoverTipData = { x: number; y: number; row: FeeBillDetailedRow } | null;
+
+const StudentHoverTooltip: React.FC<{
+  hidden: boolean;
+  rowsRef: React.MutableRefObject<FeeBillDetailedRow[]>;
+  bindSetter: (fn: (tip: HoverTipData) => void) => void;
+}> = React.memo(({ hidden, rowsRef, bindSetter }) => {
+  const [tip, setTip] = useState<HoverTipData>(null);
+  useEffect(() => {
+    bindSetter(setTip);
+  }, [bindSetter]);
+
+  if (!tip || hidden) return null;
+  const hr = tip.row;
+  const sibs = rowsRef.current.filter((x) => isSiblingMatch(x, hr));
+  const famBal = sibs.reduce((s, x) => s + (Number(x.balance) || 0), 0);
+  return (
+    <div
+      style={{ left: tip.x, top: tip.y }}
+      className="pointer-events-none fixed z-50 w-72 bg-slate-900 text-white border border-slate-700 rounded-xl shadow-2xl p-3 text-[11px] space-y-2"
+    >
+      <div className="flex items-start justify-between gap-2 border-b border-slate-700 pb-1.5">
+        <div>
+          <div className="font-bold text-xs text-white">#{hr.admission_no} {hr.name}</div>
+          <div className="text-[10px] text-slate-300">{hr.class_name} {hr.section} &bull; Father: {hr.father_name || '--'}</div>
+          {hr.adm_date && (
+            <div className="text-[10px] text-emerald-300 font-medium">Admission Date: {hr.adm_date}</div>
+          )}
+        </div>
+        {hasExplicitFamily(hr) && (
+          <span className="px-1.5 py-0.5 rounded bg-indigo-500/30 border border-indigo-400/50 text-indigo-200 font-mono text-[10px] font-bold shrink-0">
+            {hr.family_no}
+          </span>
+        )}
+      </div>
+      <div className="grid grid-cols-3 gap-1.5 text-center bg-slate-800/80 rounded-lg p-1.5">
+        <div>
+          <div className="text-[9px] text-slate-400 uppercase">Total Due</div>
+          <div className="font-mono font-bold text-slate-100">Rs. {Number(hr.payable_before || 0).toLocaleString()}</div>
+        </div>
+        <div>
+          <div className="text-[9px] text-slate-400 uppercase">Paid</div>
+          <div className="font-mono font-bold text-emerald-400">Rs. {Number(hr.paid_amount || 0).toLocaleString()}</div>
+        </div>
+        <div>
+          <div className="text-[9px] text-slate-400 uppercase">Balance</div>
+          <div className="font-mono font-bold text-amber-300">Rs. {Number(hr.balance || 0).toLocaleString()}</div>
+        </div>
+      </div>
+      {sibs.length > 1 ? (
+        <div className="space-y-1 pt-0.5">
+          <div className="flex items-center justify-between text-[10px] font-bold text-indigo-300">
+            <span>Linked Siblings ({sibs.length})</span>
+            <span className="font-mono text-amber-300">Family Bal: Rs. {famBal.toLocaleString()}</span>
+          </div>
+          <div className="space-y-0.5">
+            {sibs.map((s) => (
+              <div key={s.admission_no} className="flex items-center justify-between text-[10px] text-slate-200">
+                <span className="truncate">#{s.admission_no} {s.name} ({s.class_name})</span>
+                <span className="font-mono font-semibold text-amber-200 shrink-0 ml-2">Rs. {Number(s.balance || 0).toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="text-[10px] text-slate-400 italic">No linked siblings</div>
+      )}
+    </div>
+  );
+});
+
 export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const branding = useSchoolBranding();
   const [month, setMonth] = useState('December');
@@ -270,7 +341,9 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; row: FeeBillDetailedRow } | null>(null);
   const [historyPrintRow, setHistoryPrintRow] = useState<FeeBillDetailedRow | null>(null);
   const [familyPdfRow, setFamilyPdfRow] = useState<FeeBillDetailedRow | null>(null);
-  const [hoverStudentTip, setHoverStudentTip] = useState<{ x: number; y: number; row: FeeBillDetailedRow } | null>(null);
+  const hoverTipSetterRef = useRef<((tip: HoverTipData) => void) | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const rowsRef = useRef<FeeBillDetailedRow[]>([]);
 
   const portalFileRef = useRef<HTMLInputElement>(null);
   const autoSaveTimer = useRef<any>(null);
@@ -914,67 +987,70 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     return map;
   }, [rows]);
 
-  if (historyPrintRow) {
-    return (
-      <StudentPaymentHistoryPrintView
-        admissionNo={historyPrintRow.admission_no}
-        studentInfo={historyPrintRow}
-        session={session}
-        onBack={() => setHistoryPrintRow(null)}
-      />
-    );
-  }
+  const hasPrintOverlay = Boolean(historyPrintRow || familyPdfRow || printType);
 
-  if (familyPdfRow) {
-    return (
-      <FamilyFeeReportPrintView
-        familyNo={familyPdfRow.family_no}
-        fatherNic={familyPdfRow.father_nic}
-        admissionNo={familyPdfRow.admission_no}
-        session={session}
-        onBack={() => setFamilyPdfRow(null)}
-      />
-    );
-  }
-
-  if (printType) {
-    let rowsToPrint = filtered;
-    if (printType === 'master_left' && allRowsWithLeft) {
-      rowsToPrint = allRowsWithLeft;
-    } else if (printType === 'list_of_status' && printListStatus !== 'All') {
-      rowsToPrint = filtered.filter(
-        (r) =>
-          r.fee_status.toLowerCase() === printListStatus.toLowerCase() ||
-          r.payment_status.toLowerCase() === printListStatus.toLowerCase()
+  const renderPrintOverlay = () => {
+    if (historyPrintRow) {
+      return (
+        <StudentPaymentHistoryPrintView
+          admissionNo={historyPrintRow.admission_no}
+          studentInfo={historyPrintRow}
+          session={session}
+          onBack={() => setHistoryPrintRow(null)}
+        />
       );
     }
+    if (familyPdfRow) {
+      return (
+        <FamilyFeeReportPrintView
+          familyNo={familyPdfRow.family_no}
+          fatherNic={familyPdfRow.father_nic}
+          admissionNo={familyPdfRow.admission_no}
+          session={session}
+          onBack={() => setFamilyPdfRow(null)}
+        />
+      );
+    }
+    if (printType) {
+      let rowsToPrint = filtered;
+      if (printType === 'master_left' && allRowsWithLeft) {
+        rowsToPrint = allRowsWithLeft;
+      } else if (printType === 'list_of_status' && printListStatus !== 'All') {
+        rowsToPrint = filtered.filter(
+          (r) =>
+            r.fee_status.toLowerCase() === printListStatus.toLowerCase() ||
+            r.payment_status.toLowerCase() === printListStatus.toLowerCase()
+        );
+      }
 
-    return (
-      <FeeBillPrintView
-        printType={printType}
-        month={bulkPrintMonthLabel || month}
-        session={session}
-        schoolName={schoolInfo.school_name}
-        schoolAddress={schoolInfo.address}
-        schoolPhone={schoolInfo.phone}
-        bankAccountNo={bankAccountNo}
-        secondaryBankText={billSettings.secondary_bank_text}
-        expiryDate={billSettings.expiry_date}
-        settings={billSettings}
-        rows={rowsToPrint}
-        activeRow={selectedRow}
-        bulkRows={bulkPrintRows}
-        bulkMonthFees={bulkMonthFees}
-        statusFilterLabel={printListStatus}
-        onClose={() => {
-          setPrintType(null);
-          setBulkPrintRows(null);
-          setBulkMonthFees(null);
-          setBulkPrintMonthLabel('');
-        }}
-      />
-    );
-  }
+      return (
+        <FeeBillPrintView
+          printType={printType}
+          month={bulkPrintMonthLabel || month}
+          session={session}
+          schoolName={schoolInfo.school_name}
+          schoolAddress={schoolInfo.address}
+          schoolPhone={schoolInfo.phone}
+          bankAccountNo={bankAccountNo}
+          secondaryBankText={billSettings.secondary_bank_text}
+          expiryDate={billSettings.expiry_date}
+          settings={billSettings}
+          rows={rowsToPrint}
+          activeRow={selectedRow}
+          bulkRows={bulkPrintRows}
+          bulkMonthFees={bulkMonthFees}
+          statusFilterLabel={printListStatus}
+          onClose={() => {
+            setPrintType(null);
+            setBulkPrintRows(null);
+            setBulkMonthFees(null);
+            setBulkPrintMonthLabel('');
+          }}
+        />
+      );
+    }
+    return null;
+  };
 
   const numInput = (r: FeeBillDetailedRow, field: keyof FeeBillDetailedRow, val: number, cls = '') => {
     const displayVal = field === 'discount' ? Math.abs(Number(val) || 0) : val;
@@ -1003,7 +1079,12 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   };
 
   return (
-    <div className="bg-[#f1f6bc] border border-[#b5be70] rounded-lg p-1.5 min-h-full lg:h-full lg:max-h-full overflow-y-auto lg:overflow-hidden flex flex-col gap-1 text-slate-900">
+    <>
+    {renderPrintOverlay()}
+    <div
+      style={hasPrintOverlay ? { display: 'none' } : undefined}
+      className="bg-[#f1f6bc] border border-[#b5be70] rounded-lg p-1.5 min-h-full lg:h-full lg:max-h-full overflow-y-auto lg:overflow-hidden flex flex-col gap-1 text-slate-900"
+    >
       <input ref={portalFileRef} type="file" accept=".json" className="hidden" onChange={handlePortalImport} />
 
       {/* Title Strip */}
@@ -1412,25 +1493,21 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   <td onClick={() => setActiveCellCol('admission_no')} className={cellCls('admission_no', 'text-right font-mono font-bold')}>{r.admission_no}</td>
                   <td
                     onClick={() => setActiveCellCol('name')}
-                    onMouseEnter={(e) =>
-                      setHoverStudentTip({
-                        x: Math.min(e.clientX + 14, Math.max(8, window.innerWidth - 290)),
-                        y: Math.min(e.clientY + 14, Math.max(8, window.innerHeight - 210)),
-                        row: r,
-                      })
-                    }
-                    onMouseMove={(e) =>
-                      setHoverStudentTip((prev) =>
-                        prev && prev.row.admission_no === r.admission_no
-                          ? {
-                              ...prev,
-                              x: Math.min(e.clientX + 14, Math.max(8, window.innerWidth - 290)),
-                              y: Math.min(e.clientY + 14, Math.max(8, window.innerHeight - 210)),
-                            }
-                          : prev
-                      )
-                    }
-                    onMouseLeave={() => setHoverStudentTip(null)}
+                    onMouseEnter={(e) => {
+                      const x = Math.min(e.clientX + 14, Math.max(8, window.innerWidth - 290));
+                      const y = Math.min(e.clientY + 14, Math.max(8, window.innerHeight - 210));
+                      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+                      hoverTimerRef.current = window.setTimeout(() => {
+                        hoverTipSetterRef.current?.({ x, y, row: r });
+                      }, 90);
+                    }}
+                    onMouseLeave={() => {
+                      if (hoverTimerRef.current) {
+                        window.clearTimeout(hoverTimerRef.current);
+                        hoverTimerRef.current = null;
+                      }
+                      hoverTipSetterRef.current?.(null);
+                    }}
                     className={cellCls('name', 'font-semibold')}
                   >
                     {r.name}
@@ -2413,65 +2490,13 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
         </div>
       )}
 
-      {/* Student Name Hover Tooltip (Total Balance + Linked Siblings) */}
-      {hoverStudentTip && !contextMenu && (() => {
-        const hr = hoverStudentTip.row;
-        const sibs = rows.filter((x) => isSiblingMatch(x, hr));
-        const famBal = sibs.reduce((s, x) => s + (Number(x.balance) || 0), 0);
-        return (
-          <div
-            style={{ left: hoverStudentTip.x, top: hoverStudentTip.y }}
-            className="pointer-events-none fixed z-50 w-72 bg-slate-900 text-white border border-slate-700 rounded-xl shadow-2xl p-3 text-[11px] space-y-2"
-          >
-            <div className="flex items-start justify-between gap-2 border-b border-slate-700 pb-1.5">
-              <div>
-                <div className="font-bold text-xs text-white">#{hr.admission_no} {hr.name}</div>
-                <div className="text-[10px] text-slate-300">{hr.class_name} {hr.section} &bull; Father: {hr.father_name || '--'}</div>
-                {hr.adm_date && (
-                  <div className="text-[10px] text-emerald-300 font-medium">Admission Date: {hr.adm_date}</div>
-                )}
-              </div>
-              {hasExplicitFamily(hr) && (
-                <span className="px-1.5 py-0.5 rounded bg-indigo-500/30 border border-indigo-400/50 text-indigo-200 font-mono text-[10px] font-bold shrink-0">
-                  {hr.family_no}
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-3 gap-1.5 text-center bg-slate-800/80 rounded-lg p-1.5">
-              <div>
-                <div className="text-[9px] text-slate-400 uppercase">Total Due</div>
-                <div className="font-mono font-bold text-slate-100">Rs. {Number(hr.payable_before || 0).toLocaleString()}</div>
-              </div>
-              <div>
-                <div className="text-[9px] text-slate-400 uppercase">Paid</div>
-                <div className="font-mono font-bold text-emerald-400">Rs. {Number(hr.paid_amount || 0).toLocaleString()}</div>
-              </div>
-              <div>
-                <div className="text-[9px] text-slate-400 uppercase">Balance</div>
-                <div className="font-mono font-bold text-amber-300">Rs. {Number(hr.balance || 0).toLocaleString()}</div>
-              </div>
-            </div>
-            {sibs.length > 1 ? (
-              <div className="space-y-1 pt-0.5">
-                <div className="flex items-center justify-between text-[10px] font-bold text-indigo-300">
-                  <span>Linked Siblings ({sibs.length})</span>
-                  <span className="font-mono text-amber-300">Family Bal: Rs. {famBal.toLocaleString()}</span>
-                </div>
-                <div className="space-y-0.5">
-                  {sibs.map((s) => (
-                    <div key={s.admission_no} className="flex items-center justify-between text-[10px] text-slate-200">
-                      <span className="truncate">#{s.admission_no} {s.name} ({s.class_name})</span>
-                      <span className="font-mono font-semibold text-amber-200 shrink-0 ml-2">Rs. {Number(s.balance || 0).toLocaleString()}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="text-[10px] text-slate-400 italic">No linked siblings</div>
-            )}
-          </div>
-        );
-      })()}
+      {/* Student Name Hover Tooltip (Isolated from table state to prevent re-render lag) */}
+      {(rowsRef.current = rows) && null}
+      <StudentHoverTooltip
+        hidden={Boolean(contextMenu)}
+        rowsRef={rowsRef}
+        bindSetter={(fn) => { hoverTipSetterRef.current = fn; }}
+      />
 
       {/* Right-Click Cell Context Menu */}
       {contextMenu && (() => {
@@ -2542,5 +2567,6 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
         );
       })()}
     </div>
+    </>
   );
 };

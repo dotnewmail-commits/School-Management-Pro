@@ -120,6 +120,8 @@ contextBridge.exposeInMainWorld('api', {
   getDataFolder: () => ipcRenderer.invoke('system:getDataFolder'),
   chooseDataFolder: () => ipcRenderer.invoke('system:chooseDataFolder'),
   backupNow: () => ipcRenderer.invoke('system:backupNow'),
+  getBackupHealth: () => ipcRenderer.invoke('system:getBackupHealth'),
+  runSafeRestoreTest: (payload) => ipcRenderer.invoke('system:runSafeRestoreTest', payload),
   backupToWhatsApp: () => ipcRenderer.invoke('system:backupToWhatsApp'),
   backupToGmail: () => ipcRenderer.invoke('system:backupToGmail'),
   getGoogleDriveBackup: () => ipcRenderer.invoke('system:getGoogleDriveBackup'),

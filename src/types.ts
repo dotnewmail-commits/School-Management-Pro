@@ -414,7 +414,31 @@ declare global {
       pullInfinityAttendance: (cfg?: any) => Promise<{ ok: boolean; imported: number; message: string }>;
       getDataFolder: () => Promise<{ dataRoot: string; dbPath: string; dailyDir: string; isCustom: boolean }>;
       chooseDataFolder: () => Promise<{ canceled?: boolean; dataRoot?: string; dbPath?: string; dailyDir?: string; dailyPath?: string; isCustom?: boolean }>;
-      backupNow: () => Promise<{ ok: boolean; dbPath?: string; dailyDir?: string; dailyPath?: string }>;
+      backupNow: () => Promise<{ ok: boolean; error?: string; dbPath?: string; dailyDir?: string; dailyPath?: string; health?: any }>;
+      getBackupHealth: () => Promise<{
+        local: {
+          lastStatus: 'ok' | 'error' | 'never';
+          lastAttemptAt: string;
+          lastSuccessAt: string;
+          lastError: string;
+          lastBackupFile: string;
+          lastBackupSize: number;
+          lastRestoreTest: {
+            status: 'pass' | 'fail' | 'never';
+            testedAt: string;
+            backupFile: string;
+            backupModifiedAt: string;
+            sizeBytes: number;
+            tableCount: number;
+            integrityOk: boolean;
+            coreTablesFound: string[];
+            rowCounts: Record<string, number>;
+            error: string;
+          };
+        };
+        gdrive: GoogleDriveBackupConfig;
+      }>;
+      runSafeRestoreTest: (payload?: { backupFilePath?: string }) => Promise<{ ok: boolean; result: any; health: any }>;
       backupToWhatsApp: () => Promise<{ ok: boolean; filePath?: string; waWebUrl?: string }>;
       backupToGmail: () => Promise<{ ok: boolean; filePath?: string }>;
       getGoogleDriveBackup: () => Promise<{ config: GoogleDriveBackupConfig; detectedDrives: string[] }>;
