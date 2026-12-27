@@ -98,7 +98,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
   onClose,
 }) => {
   const [historyByAdm, setHistoryByAdm] = useState<
-    Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string; pay_date?: string }[]>
+    Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string; pay_date?: string; payments?: { amount: number; date: string }[] }[]>
   >({});
 
   const isPos80 = printType === 'pos80_1' || printType === 'pos80_2';
@@ -295,14 +295,15 @@ export const FeeBillPrintView: React.FC<Props> = ({
     const isBank4 = variant === 'bank4';
     const isTwo = variant === 'two';
 
-    const compactText = isBank4 ? 'text-[8px]' : isBank3 ? 'text-[8.5px]' : 'text-[9.5px]';
-    const cellPad = isBank4 ? 'px-1 py-[3px]' : isBank3 ? 'px-1 py-[3px]' : 'px-1.5 py-[3.5px]';
+    const compactText = isBank4 ? 'text-[12px]' : isBank3 ? 'text-[12px]' : 'text-[12.5px]';
+    const cellPad = isBank4 ? 'px-1.5 py-[2px]' : isBank3 ? 'px-1.5 py-[2px]' : 'px-2 py-[3px]';
     const studentHistory = historyByAdm[r.admission_no] || [];
     const defaultCols = ['Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb'].map((s) => ({
       short: s,
       paid: 0,
       total: 0,
       pay_date: '',
+      payments: [] as { amount: number; date: string }[],
     }));
     const historyCols = (studentHistory.length ? studentHistory : defaultCols).slice(0, 12);
     const studentBulkFees = bulkMonthFees?.[r.admission_no] || {};
@@ -310,7 +311,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
       .split('+')
       .map((s) => s.trim().slice(0, 3))
       .filter(Boolean);
-    const slipMinH = isBank || isTwo ? 'min-h-[192mm]' : 'min-h-[185mm]';
+    const slipMinH = isBank4 ? 'min-h-[182mm]' : isBank || isTwo ? 'min-h-[186mm]' : 'min-h-[182mm]';
     const tpl = getVoucherTemplate(activeTemplate);
     const isModernTpl = activeTemplate !== 'classic';
 
@@ -323,17 +324,17 @@ export const FeeBillPrintView: React.FC<Props> = ({
       >
         <div className="flex flex-col flex-1">
           {/* Copy Label */}
-          <div className="min-h-[16px] flex items-center justify-between gap-1 mb-0.5 whitespace-nowrap">
+          <div className="h-[18px] flex items-center justify-between gap-1 mb-0.5 whitespace-nowrap">
             {copyLabel ? (
               isModernTpl ? (
                 <span
-                  className="font-bold px-1.5 py-[1px] rounded text-[8px] uppercase tracking-tight shrink-0 whitespace-nowrap leading-none"
+                  className="font-bold px-1.5 py-[1px] rounded text-[10.5px] uppercase tracking-tight shrink-0 whitespace-nowrap leading-none"
                   style={{ backgroundColor: tpl.badgeBg, color: tpl.badgeText }}
                 >
                   {copyLabel}
                 </span>
               ) : (
-                <span className="font-bold underline text-[8.5px] shrink-0 whitespace-nowrap leading-none">{copyLabel}</span>
+                <span className="font-bold underline text-[11px] shrink-0 whitespace-nowrap leading-none">{copyLabel}</span>
               )
             ) : (
               <span />
@@ -389,20 +390,20 @@ export const FeeBillPrintView: React.FC<Props> = ({
                       {activeTemplate === 'british_international' ? 'Tuition Fee Invoice' : 'Official Fee Challan'}
                     </div>
                   )}
-                  <div className={`font-bold leading-snug ${isBank4 ? 'text-[9.5px]' : 'text-[10.5px]'}`}>
+                  <div className={`font-bold leading-snug ${isBank4 ? 'text-[13.5px]' : 'text-[14px]'}`}>
                     {schoolName}
                   </div>
-                  <div className={`${isBank4 ? 'text-[7.5px]' : 'text-[8.5px]'} ${isModernTpl ? 'opacity-90' : ''}`}>{schoolAddress}</div>
+                  <div className={`${isBank4 ? 'text-[10.5px]' : 'text-[11px]'} ${isModernTpl ? 'opacity-90' : ''}`}>{schoolAddress}</div>
                   {isBank && (
-                    <div className={`${isBank4 ? 'text-[7px]' : 'text-[8px]'} font-bold break-words`}>
+                    <div className={`${isBank4 ? 'text-[10px]' : 'text-[10.5px]'} font-bold break-words`}>
                       {bankAccountNo}
                     </div>
                   )}
                   {secondaryBankText && (
-                    <div className="text-[7px]">{secondaryBankText}</div>
+                    <div className="text-[9.5px]">{secondaryBankText}</div>
                   )}
                   {!isBank && !isEmpty && (
-                    <div className="text-[8.5px] font-bold">Family No. : {r.family_no}</div>
+                    <div className="text-[10.5px] font-bold">Family No. : {r.family_no}</div>
                   )}
                 </div>
                 {settings.print_picture && !isEmpty && (isBank3 || variant === 'single') && (
@@ -424,7 +425,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 }}
               >
                 <span
-                  className="font-bold px-2 py-0.5 text-[9px] inline-block rounded-sm"
+                  className="font-bold px-2.5 py-0.5 text-[12px] inline-block rounded-sm"
                   style={{
                     backgroundColor: isModernTpl ? tpl.badgeBg : '#000000',
                     color: isModernTpl ? tpl.badgeText : '#ffffff',
@@ -490,11 +491,15 @@ export const FeeBillPrintView: React.FC<Props> = ({
                         <td className={`${cellPad} border-r border-black font-bold`}>Class</td>
                         <td colSpan={3} className={`${cellPad}`}>{isEmpty ? '' : `${r.class_name} ${r.section}`}</td>
                       </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold w-[25%]`}>Issued Date</td>
-                        <td className={`${cellPad} border-r border-black font-mono text-center w-[25%]`}>{v(r.issued_date)}</td>
-                        <td className={`${cellPad} border-r border-black font-bold w-[22%]`}>Due Date</td>
-                        <td className={`${cellPad} font-mono font-bold text-center w-[28%]`}>{v(r.due_date)}</td>
+                      <tr className="border-b border-black text-[11px]">
+                        <td colSpan={2} className={`${cellPad} border-r border-black whitespace-nowrap`}>
+                          <span className="font-bold mr-1">Issued:</span>
+                          <span className="font-mono">{v(r.issued_date)}</span>
+                        </td>
+                        <td colSpan={2} className={`${cellPad} whitespace-nowrap`}>
+                          <span className="font-bold mr-1">Due:</span>
+                          <span className="font-mono font-bold">{v(r.due_date)}</span>
+                        </td>
                       </tr>
                     </>
                   ) : isTwo ? (
@@ -618,7 +623,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 </tbody>
               </table>
               {!isEmpty && (r.transfer_note || r.settlement_state) && (
-                <div className="border-b border-black bg-slate-50 px-1.5 py-1 text-[7px] leading-tight">
+                <div className="border-b border-black bg-slate-50 px-1.5 py-1 text-[10.5px] leading-tight">
                   <span className="font-bold uppercase text-slate-700">Settlement / Transfer Note: </span>
                   <span className="font-semibold text-slate-900">
                     {r.transfer_note ||
@@ -637,13 +642,13 @@ export const FeeBillPrintView: React.FC<Props> = ({
             </div>
 
             {/* Payment Terms / Payment Method Box (stretches cleanly down to 12-month table, matching original) */}
-            <div className="p-1.5 border-b border-black flex-1 flex flex-col">
-              <div className="font-bold underline text-[7.5px] mb-0.5 shrink-0">
+            <div className="p-1 border-b border-black flex-1 flex flex-col">
+              <div className="font-bold underline text-[10.5px] mb-0.5 shrink-0">
                 {isBank3 ? 'PAYMENT METHOD' : 'PAYMENT TERMS'}
               </div>
               <div
                 dir={/[\u0600-\u06FF]/.test(settings.bottom_note || '') ? 'rtl' : 'ltr'}
-                className={`border border-black p-1.5 text-[7.5px] leading-snug flex-1 ${/[\u0600-\u06FF]/.test(settings.bottom_note || '') ? 'text-right' : ''}`}
+                className={`border border-black p-1 text-[10px] leading-snug flex-1 ${/[\u0600-\u06FF]/.test(settings.bottom_note || '') ? 'text-right' : ''}`}
               >
                 {(settings.bottom_note && settings.bottom_note.trim()
                   ? settings.bottom_note.split(/\r?\n/).filter((l) => l.trim().length > 0)
@@ -658,7 +663,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
             {/* 12-Month Payment History Strip (PDF 1, 2, 3 — omitted on PDF 4 / bank4) */}
             {!isBank4 && (
               <div className="border-b border-black overflow-hidden">
-                <table className="w-full border-collapse table-fixed text-[6.5px] text-center">
+                <table className="w-full border-collapse table-fixed text-[8px] text-center">
                   <thead>
                     <tr className="border-b border-black font-bold">
                       {historyCols.map((h, hi) => (
@@ -666,22 +671,27 @@ export const FeeBillPrintView: React.FC<Props> = ({
                       ))}
                       {variant === 'single' && (
                         <>
-                          <td className="border-l border-black py-0.5 w-3"></td>
-                          <td className="border-l border-black py-0.5 w-3"></td>
+                          <td className="border-l border-black py-0.5 w-2.5"></td>
+                          <td className="border-l border-black py-0.5 w-2.5"></td>
                         </>
                       )}
                     </tr>
                   </thead>
                   <tbody>
-                    <tr className={isBank3 ? 'border-b border-black' : ''}>
+                    <tr className="border-b border-black">
                       {historyCols.map((h: any, hi: number) => {
                         const monthFee = studentBulkFees[h.short] ?? 0;
                         const isSelectedSingle = selectedShorts.length === 1 && selectedShorts[0] === h.short;
                         const selectedFee = monthFee > 0 ? monthFee : (isSelectedSingle ? (Number(r.payable_before) || 0) : 0);
                         const cellVal = h.paid > 0 ? h.paid : (selectedFee > 0 ? selectedFee : '');
+                        const multiPayments = Array.isArray(h.payments) && h.payments.length > 1 ? h.payments : null;
                         return (
-                          <td key={hi} className="border-r border-black last:border-r-0 py-0.5 font-mono">
-                            {isEmpty ? '\u00A0' : cellVal}
+                          <td key={hi} className="border-r border-black last:border-r-0 py-0.5 font-mono leading-tight align-middle">
+                            {isEmpty ? '\u00A0' : multiPayments ? (
+                              multiPayments.map((p: { amount: number; date: string }, pi: number) => (
+                                <div key={pi}>{p.amount}</div>
+                              ))
+                            ) : cellVal}
                           </td>
                         );
                       })}
@@ -692,15 +702,26 @@ export const FeeBillPrintView: React.FC<Props> = ({
                         </>
                       )}
                     </tr>
-                    {isBank3 && (
-                      <tr>
-                        {historyCols.map((h: any, hi: number) => (
-                          <td key={hi} className="border-r border-black last:border-r-0 py-1 text-[5.2px] text-slate-700 font-mono">
-                            {isEmpty ? '/ /' : (h.pay_date ? h.pay_date : '/ /')}
+                    <tr>
+                      {historyCols.map((h: any, hi: number) => {
+                        const multiPayments = Array.isArray(h.payments) && h.payments.length > 1 ? h.payments : null;
+                        return (
+                          <td key={hi} className="border-r border-black last:border-r-0 py-0.5 text-[7px] text-black font-semibold font-mono leading-tight align-middle">
+                            {isEmpty ? '/ /' : multiPayments ? (
+                              multiPayments.map((p: { amount: number; date: string }, pi: number) => (
+                                <div key={pi}>{p.date || '/ /'}</div>
+                              ))
+                            ) : (h.pay_date ? h.pay_date : '/ /')}
                           </td>
-                        ))}
-                      </tr>
-                    )}
+                        );
+                      })}
+                      {variant === 'single' && (
+                        <>
+                          <td className="border-l border-black py-0.5"></td>
+                          <td className="border-l border-black py-0.5"></td>
+                        </>
+                      )}
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -723,12 +744,12 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 </div>
               </div>
             ) : isBank4 ? (
-              <div className="p-1.5 pt-2 text-[7.5px] font-bold">
-                <div className="flex justify-end mb-1">
+              <div className="p-1 pt-1.5 text-[7.5px] font-bold">
+                <div className="flex justify-end mb-0.5">
                   <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
                 </div>
                 <div className="flex justify-center">
-                  <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={28} />
+                  <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={24} />
                 </div>
               </div>
             ) : isTwo ? (
@@ -1022,6 +1043,10 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 <div className="flex justify-between font-extrabold text-[11px] border-t border-black pt-0.5"><span>Balance Due</span><span>Rs. {bal.toLocaleString()}</span></div>
               </div>
 
+              <div className="flex flex-col items-center justify-center pt-1.5 pb-1">
+                <AdmissionBarcode value={r.admission_no} height={28} />
+              </div>
+
               <div className="text-center text-[8.5px] space-y-0.5">
                 <div>Issued: {new Date().toLocaleString('en-GB')}</div>
                 <div className="font-bold pt-1">Thank you! Please keep this receipt safe.</div>
@@ -1065,8 +1090,8 @@ export const FeeBillPrintView: React.FC<Props> = ({
         const isLegal = paperSize.includes('legal');
         const pageMaxW = isLandscape ? (isLegal ? '345mm' : '287mm') : (isLegal ? '206mm' : '200mm');
         const slipBoxStyle = (w: string): React.CSSProperties => ({ width: w, flex: '0 0 auto' });
-        const bank3W = isLandscape ? '76mm' : '63mm';
-        const bank4W = isLandscape ? (isLegal ? '76mm' : '68mm') : '76mm';
+        const bank3W = isLandscape ? '80mm' : '64mm';
+        const bank4W = isLandscape ? (isLegal ? '81mm' : '69mm') : '78mm';
 
         const renderStudentSlips = (voucherRow: FeeBillDetailedRow) => (
           <>

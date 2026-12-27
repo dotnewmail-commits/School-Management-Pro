@@ -40,7 +40,7 @@ export const InstitutionsAccountMenu: React.FC<Props> = ({ onNavigate }) => {
         ],
         [
           { label: 'Set Chart of Accounts', icon: ListTree, target: 'fee-register' },
-          { label: 'Voucher Input', icon: Receipt, target: 'fee-register' },
+          { label: 'Voucher Input', icon: Receipt, target: 'voucher-input' },
           { label: 'Bank Book/Cash in Hand', icon: Landmark, target: 'fee-register' },
         ],
       ],
@@ -49,24 +49,24 @@ export const InstitutionsAccountMenu: React.FC<Props> = ({ onNavigate }) => {
       title: 'Ledgers, Payroll & Security',
       cols: [
         [
-          { label: 'Ledger Book', icon: BookOpen, target: 'fee-register' },
-          { label: 'Trial Balance', icon: Scale, target: 'fee-register' },
-          { label: 'Simple Trial Balance', icon: Scale, target: 'fee-register' },
+          { label: 'Ledger Book', icon: BookOpen, target: 'ledger-book' },
+          { label: 'Trial Balance', icon: Scale, target: 'trial-balance' },
+          { label: 'Simple Trial Balance', icon: Scale, target: 'simple-trial-balance' },
         ],
         [
           { label: 'Staff & Payroll Manager', icon: Wallet, target: 'staff' },
         ],
         [
           { label: 'School Bank Accounts', icon: Landmark, target: 'school-bank-accounts' },
-          { label: 'Pocket Money', icon: Coins, target: 'fee-register' },
+          { label: 'Pocket Money', icon: Coins, target: 'pocket-money' },
         ],
       ],
     },
     {
       title: 'Budgeting',
       cols: [
-        [{ label: 'Budget Input', icon: PieChart, target: 'fee-register' }],
-        [{ label: 'Budget VS Actual', icon: PieChart, target: 'fee-register' }],
+        [{ label: 'Budget Input', icon: PieChart, target: 'budget-input' }],
+        [{ label: 'Budget VS Actual', icon: PieChart, target: 'budget-vs-actual' }],
         [],
       ],
     },
@@ -82,8 +82,8 @@ export const InstitutionsAccountMenu: React.FC<Props> = ({ onNavigate }) => {
           { label: 'Expenditure', icon: TrendingDown, target: 'fee-register' },
         ],
         [
-          { label: 'Ledger Book', icon: BookOpen, target: 'fee-register' },
-          { label: 'Trial Balance', icon: Scale, target: 'fee-register' },
+          { label: 'Ledger Book', icon: BookOpen, target: 'ledger-book' },
+          { label: 'Trial Balance', icon: Scale, target: 'trial-balance' },
         ],
       ],
     },

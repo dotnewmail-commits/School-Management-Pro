@@ -534,16 +534,25 @@ function getStudentPaymentHistory(db, admissionNo, session) {
     'SELECT month_name, total_amount, paid_amount, balance, status FROM fee_bills WHERE admission_no = ? AND session = ?',
     [Number(admissionNo), session || '2026-2027']
   );
-  const txDates = db.queryAll(
-    'SELECT month_name, MAX(pay_date) as last_pay_date FROM fee_transactions WHERE admission_no = ? AND session = ? GROUP BY month_name',
+  const txRows = db.queryAll(
+    'SELECT month_name, amount, pay_date FROM fee_transactions WHERE admission_no = ? AND session = ? AND COALESCE(amount, 0) > 0 ORDER BY pay_date ASC, id ASC',
     [Number(admissionNo), session || '2026-2027']
   );
   const dateMap = {};
-  for (const t of txDates) {
-    if (t.month_name && t.last_pay_date) {
-      const m = String(t.last_pay_date).match(/^(\d{4})-(\d{2})-(\d{2})/);
-      dateMap[t.month_name] = m ? `${m[3]}/${m[2]}` : String(t.last_pay_date);
+  const paymentsByMonth = {};
+  for (const t of txRows) {
+    if (!t.month_name) continue;
+    let shortDate = '';
+    if (t.pay_date) {
+      const m = String(t.pay_date).match(/^(\d{4})-(\d{2})-(\d{2})/);
+      shortDate = m ? `${m[3]}/${m[2]}` : String(t.pay_date);
+      dateMap[t.month_name] = shortDate;
     }
+    if (!paymentsByMonth[t.month_name]) paymentsByMonth[t.month_name] = [];
+    paymentsByMonth[t.month_name].push({
+      amount: Math.round(Number(t.amount) || 0),
+      date: shortDate,
+    });
   }
   const map = {};
   for (const b of bills) {
@@ -557,6 +566,7 @@ function getStudentPaymentHistory(db, admissionNo, session) {
     balance: map[m] ? Number(map[m].balance) || 0 : 0,
     status: map[m] ? map[m].status : '-',
     pay_date: dateMap[m] || '',
+    payments: paymentsByMonth[m] || [],
   }));
 }
 

@@ -19,6 +19,7 @@ import { FeeBillDetailedRow, FeeBillSettings, FeeTransaction } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView';
 import { loadBankStore, postBankTransactionFromFee, SchoolBankAccount } from '../utils/bankAccountsStore';
+import { parseBarcodeToAdmNo, playScanBeep, useGlobalBarcodeWedge } from '../utils/useBarcodeScanner';
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
 import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
 import { FamilyFeeReportPrintView } from '../components/FamilyFeeReportPrintView';
@@ -352,7 +353,13 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
       setAmountDue('');
       return;
     }
-    const found = dueRows.find((r) => String(r.admission_no) === trimmed);
+    const parsedAdm = parseBarcodeToAdmNo(trimmed);
+    const found = dueRows.find(
+      (r) =>
+        (parsedAdm !== null && Number(r.admission_no) === parsedAdm) ||
+        String(r.admission_no) === trimmed ||
+        (r.bill_no && String(r.bill_no).toLowerCase() === trimmed.toLowerCase())
+    );
     if (found) {
       setSelectedAdm(found.admission_no);
       const bal = calcBalance(found);
@@ -361,6 +368,26 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
       setSelectedAdm(null);
     }
   };
+
+  const { scannerSeen: feeScannerSeen, markScannerSeen: markFeeScannerSeen } = useGlobalBarcodeWedge(
+    barcodeMode,
+    (code) => {
+      handleAdmChange(code);
+      const parsedAdm = parseBarcodeToAdmNo(code);
+      const found = dueRows.find(
+        (r) =>
+          (parsedAdm !== null && Number(r.admission_no) === parsedAdm) ||
+          String(r.admission_no) === code.trim() ||
+          (r.bill_no && String(r.bill_no).toLowerCase() === code.trim().toLowerCase())
+      );
+      playScanBeep(Boolean(found));
+      if (found) {
+        setTimeout(() => handleSubmitFee(), 60);
+      } else {
+        showToast(`Barcode "${code}" did not match any student due in ${month}.`, 'err');
+      }
+    }
+  );
 
   const filteredDue = useMemo(() => {
     const q = dueSearch.trim().toLowerCase();
@@ -1395,18 +1422,40 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
               <div className="flex gap-2 items-start">
                 <div className="flex-1 space-y-1.5 text-xs">
                   <div>
-                    <label className="font-extrabold block text-slate-900">Admission No.</label>
+                    <label className="font-extrabold flex items-center justify-between text-slate-900">
+                      <span>Admission No.</span>
+                      {barcodeMode && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9.5px] font-bold border ${
+                            feeScannerSeen
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-red-50 text-red-700 border-red-300'
+                          }`}
+                          title="Green = Scanner Connected | Red = Not Connected yet (scan any barcode)"
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              feeScannerSeen ? 'bg-emerald-500 shadow-[0_0_5px_#10b981]' : 'bg-red-500 shadow-[0_0_5px_#ef4444]'
+                            }`}
+                          />
+                          {feeScannerSeen ? 'Connected' : 'Not Connected'}
+                        </span>
+                      )}
+                    </label>
                     <input
                       ref={admRef}
+                      data-barcode-input="true"
                       value={admInput}
                       onChange={(e) => handleAdmChange(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && barcodeMode) {
+                        if ((e.key === 'Enter' || e.key === 'Tab') && barcodeMode && admInput.trim()) {
                           e.preventDefault();
+                          markFeeScannerSeen(admInput.trim());
+                          playScanBeep(Boolean(selectedDue));
                           handleSubmitFee();
                         }
                       }}
-                      placeholder="Enter Adm #"
+                      placeholder={barcodeMode ? 'Scan Voucher / ID Barcode...' : 'Enter Adm #'}
                       className="w-full px-2 py-1 border border-slate-400 rounded font-mono font-bold"
                     />
                   </div>

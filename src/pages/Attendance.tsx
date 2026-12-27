@@ -15,6 +15,7 @@ import {
 import { ClassSection } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
+import { parseBarcodeToAdmNo, playScanBeep, useGlobalBarcodeWedge } from '../utils/useBarcodeScanner';
 import { useEscapeHandler } from '../utils/shortcuts';
 
 const DEFAULT_MONTHS = [
@@ -41,6 +42,8 @@ export const Attendance: React.FC = () => {
   const [admSearch, setAdmSearch] = useState('0');
   const [quickStatus, setQuickStatus] = useState<'P' | 'A' | 'L'>('P');
   const [selectDay, setSelectDay] = useState(new Date().getDate());
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [lastScannedMsg, setLastScannedMsg] = useState('');
   const [attendanceFilter, setAttendanceFilter] = useState<'All' | 'P' | 'A' | 'L'>('All');
   const [students, setStudents] = useState<any[]>([]);
   const [stuMarks, setStuMarks] = useState<Record<number, Record<number, string>>>({});
@@ -132,6 +135,44 @@ export const Attendance: React.FC = () => {
       return { ...prev, [adm]: { ...(prev[adm] || {}), [day]: next } };
     });
   };
+
+  const handleBarcodeAttendanceScan = async (rawCode: string) => {
+    const trimmed = rawCode.trim();
+    if (!trimmed) return;
+    const admNum = parseBarcodeToAdmNo(trimmed);
+    const stu = students.find(
+      (s) => (admNum !== null && Number(s.admission_no) === admNum) || String(s.admission_no) === trimmed
+    );
+    if (!stu) {
+      playScanBeep(false);
+      setLastScannedMsg(`Not found: "${trimmed}"`);
+      setBarcodeInput('');
+      return;
+    }
+    playScanBeep(true);
+    const statusToMark = quickStatus;
+    setStuMarks((prev) => ({
+      ...prev,
+      [stu.admission_no]: { ...(prev[stu.admission_no] || {}), [selectDay]: statusToMark },
+    }));
+    setSelectedAdm(stu.admission_no);
+    setBarcodeInput('');
+    await window.api.saveMonthlyStudentAttendance({
+      session,
+      month_name: month,
+      entries: [{ admission_no: stu.admission_no, day_num: selectDay, status: statusToMark, remarks: 'Barcode Scan' }],
+    });
+    const label = statusToMark === 'P' ? 'Present' : statusToMark === 'A' ? 'Absent' : 'Leave';
+    const text = `Marked ${label}: #${stu.admission_no} ${stu.name} (${stu.class_name}) — Day ${selectDay}`;
+    setLastScannedMsg(text);
+    setMsg(text);
+    setTimeout(() => setMsg(''), 3000);
+  };
+
+  const { scannerSeen: attScannerSeen, markScannerSeen: markAttScannerSeen } = useGlobalBarcodeWedge(
+    view === 'student-monthly',
+    (code) => handleBarcodeAttendanceScan(code)
+  );
 
   const markColumnDay = (day: number) => {
     setStuMarks((prev) => {
@@ -484,6 +525,45 @@ export const Attendance: React.FC = () => {
         <div>
           Adm#:
           <input value={admSearch} onChange={(e) => setAdmSearch(e.target.value)} className="ml-1 w-14 px-1.5 py-1 bg-white border border-slate-400 rounded text-center font-mono" />
+        </div>
+        <div className="flex items-center gap-1.5 bg-blue-50 border border-blue-400 rounded px-2 py-0.5">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-extrabold ${
+              attScannerSeen
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                : 'bg-red-50 text-red-700 border border-red-300'
+            }`}
+            title="Green = Scanner Connected & Verified | Red = Not Connected yet (scan any barcode to connect)"
+          >
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                attScannerSeen ? 'bg-emerald-500 shadow-[0_0_6px_#10b981]' : 'bg-red-500 shadow-[0_0_6px_#ef4444]'
+              }`}
+            />
+            {attScannerSeen ? 'Connected' : 'Not Connected'}
+          </span>
+          <input
+            data-barcode-input="true"
+            value={barcodeInput}
+            onChange={(e) => setBarcodeInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                if (barcodeInput.trim()) {
+                  e.preventDefault();
+                  markAttScannerSeen(barcodeInput.trim());
+                  handleBarcodeAttendanceScan(barcodeInput);
+                }
+              }
+            }}
+            placeholder="Scan ID / Voucher..."
+            className="w-32 px-1.5 py-0.5 bg-white border border-blue-300 rounded font-mono text-xs"
+            title="Scan student ID card or voucher barcode (USB or Bluetooth)"
+          />
+          {lastScannedMsg && (
+            <span className="text-[10px] text-emerald-700 font-bold max-w-[180px] truncate" title={lastScannedMsg}>
+              {lastScannedMsg}
+            </span>
+          )}
         </div>
         <div>
           Month:

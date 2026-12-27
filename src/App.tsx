@@ -29,6 +29,10 @@ import { StudentsRecordMenu } from './pages/StudentsRecordMenu';
 import { EntryTestModule } from './pages/EntryTestModule';
 import { InstitutionsAccountMenu } from './pages/InstitutionsAccountMenu';
 import { SchoolBankAccounts } from './pages/SchoolBankAccounts';
+import { AccountingSuite } from './pages/AccountingSuite';
+import { VoucherInput } from './pages/VoucherInput';
+import { PocketMoneyDetail } from './pages/PocketMoneyDetail';
+import { BudgetingSuite } from './pages/BudgetingSuite';
 import { DefineFee } from './pages/DefineFee';
 import { MakeFeeBill } from './pages/MakeFeeBill';
 import { DefineFormFields } from './pages/DefineFormFields';
@@ -90,6 +94,8 @@ const STUDENT_RECORD_TABS = new Set([
 
 const ACCOUNT_TABS = new Set([
   'define-fee', 'make-fee-bill', 'fee-collection', 'fee-defaulters', 'fee-register', 'school-bank-accounts',
+  'ledger-book', 'trial-balance', 'simple-trial-balance', 'voucher-input', 'pocket-money',
+  'budget-input', 'budget-vs-actual',
 ]);
 
 const NAV_ITEMS = [
@@ -758,6 +764,18 @@ export default function App() {
           {activeTab === 'fee-defaulters' && <FeeDefaulters onBack={() => setActiveTab('institutions-account')} />}
           {activeTab === 'fee-register' && <FeeRegister onBack={() => setActiveTab('institutions-account')} />}
           {activeTab === 'school-bank-accounts' && <SchoolBankAccounts onBack={() => setActiveTab('institutions-account')} />}
+          {(activeTab === 'ledger-book' || activeTab === 'trial-balance' || activeTab === 'simple-trial-balance') && (
+            <AccountingSuite initialMode={activeTab} onBack={() => setActiveTab('institutions-account')} />
+          )}
+          {activeTab === 'voucher-input' && <VoucherInput onBack={() => setActiveTab('institutions-account')} />}
+          {activeTab === 'pocket-money' && <PocketMoneyDetail onBack={() => setActiveTab('institutions-account')} />}
+          {(activeTab === 'budget-input' || activeTab === 'budget-vs-actual') && (
+            <BudgetingSuite
+              initialMode={activeTab}
+              onBack={() => setActiveTab('institutions-account')}
+              onOpenLedger={() => setActiveTab('ledger-book')}
+            />
+          )}
           {activeTab === 'define-form-fields' && <DefineFormFields onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'define-classes' && <DefineClasses onBack={() => setActiveTab('students-record')} />}
           {activeTab === 'define-section' && <DefineSection onBack={() => setActiveTab('students-record')} />}
