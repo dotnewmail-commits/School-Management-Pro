@@ -209,7 +209,7 @@ app.whenReady().then(async () => {
   db.backupNow();
   infinityFree.startAutoAttendancePull(db, app.getPath('userData'));
 
-  protocol.handle('smp-media', (request) => {
+  protocol.registerFileProtocol('smp-media', (request, callback) => {
     try {
       const url = new URL(request.url);
       const pathname = decodeURIComponent(url.pathname || '');
@@ -222,12 +222,12 @@ app.whenReady().then(async () => {
         ].filter(Boolean);
         for (const p of candidates) {
           if (fs.existsSync(p)) {
-            const ext = path.extname(name).toLowerCase();
-            const mime = ext === '.png' ? 'image/png' : ext === '.svg' ? 'image/svg+xml' : 'image/jpeg';
-            return new Response(fs.readFileSync(p), { headers: { 'Content-Type': mime } });
+            callback({ path: p });
+            return;
           }
         }
-        return new Response('', { status: 404 });
+        callback({ error: -6 });
+        return;
       }
       if (pathname.startsWith('/photo/')) {
         const admNo = path.basename(pathname.slice('/photo/'.length));
@@ -235,18 +235,23 @@ app.whenReady().then(async () => {
         const candidates = [
           row?.photo_path,
           path.join(dbBaseDir, 'data', 'photos', `student${admNo}.jpg`),
+          path.join(dbBaseDir, 'data', 'photos', `${admNo}.jpg`),
+          path.join(dbBaseDir, 'data', 'photos', `${admNo}.png`),
+          path.join(dbBaseDir, 'data', 'photos', `${admNo}.webp`),
           app.isPackaged ? path.join(process.resourcesPath, 'data', 'photos', `student${admNo}.jpg`) : null,
           path.join(__dirname, '..', 'data', 'photos', `student${admNo}.jpg`),
         ].filter(Boolean);
         for (const p of candidates) {
           if (fs.existsSync(p)) {
-            return new Response(fs.readFileSync(p), { headers: { 'Content-Type': 'image/jpeg' } });
+            callback({ path: p });
+            return;
           }
         }
-        return new Response('', { status: 404 });
+        callback({ error: -6 });
+        return;
       }
     } catch {}
-    return new Response('', { status: 404 });
+    callback({ error: -6 });
   });
 
   session.defaultSession.webRequest.onBeforeRequest(
