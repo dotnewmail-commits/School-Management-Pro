@@ -20,6 +20,19 @@ try {
 let mainWindow = null;
 let dbBaseDir = path.join(__dirname, '..');
 
+// Prevent GPU/driver hangs on older Intel HD Graphics (e.g., HD 3000/4000) & Win7-10 PCs
+try {
+  app.disableHardwareAcceleration();
+} catch {}
+
+process.on('uncaughtException', (err) => {
+  try {
+    if (app.isReady()) {
+      dialog.showErrorBox('School Management Pro — Startup Error', String(err?.stack || err));
+    }
+  } catch {}
+});
+
 protocol.registerSchemesAsPrivileged([
   { scheme: 'smp-media', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } },
 ]);
@@ -56,13 +69,16 @@ app.on('browser-window-created', (_event, win) => {
 });
 
 function createWindow() {
+  const iconPng = path.join(__dirname, '..', 'build', 'icon.png');
+  const iconIco = path.join(__dirname, '..', 'build', 'icon.ico');
+  const winIcon = fs.existsSync(iconPng) ? iconPng : (fs.existsSync(iconIco) ? iconIco : undefined);
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 860,
     minWidth: 1100,
     minHeight: 700,
     title: 'School Management Pro — 2026-2027',
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    ...(winIcon ? { icon: winIcon } : {}),
     backgroundColor: '#f8fafc',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -173,6 +189,7 @@ app.on('web-contents-created', (_event, contents) => {
 });
 
 app.whenReady().then(async () => {
+  try {
   dbBaseDir = path.join(__dirname, '..');
   const dataLocFile = path.join(app.getPath('userData'), 'data-location.json');
   let customDataRoot = '';
@@ -285,6 +302,12 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+  } catch (err) {
+    try {
+      dialog.showErrorBox('School Management Pro — Startup Failed', String(err?.stack || err));
+    } catch {}
+    app.quit();
+  }
 });
 
 app.on('window-all-closed', () => {
