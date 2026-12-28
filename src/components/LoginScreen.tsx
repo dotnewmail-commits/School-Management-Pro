@@ -22,11 +22,35 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
   const [rememberMe, setRememberMe] = useState(true);
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState('');
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [appVer, setAppVer] = useState('1.0.5');
+  const [offlineCredsReady, setOfflineCredsReady] = useState(() => {
+    try {
+      return localStorage.getItem('smp_offline_creds_set') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [pendingGoogleUnlock, setPendingGoogleUnlock] = useState<{
+    email: string;
+    label: string;
+  } | null>(null);
+  const [setupUser, setSetupUser] = useState('');
+  const [setupPass, setSetupPass] = useState('');
+  const [setupConfirm, setSetupConfirm] = useState('');
+  const [savingSetup, setSavingSetup] = useState(false);
 
   useEffect(() => {
     window.api?.getAppVersion?.().then((v) => {
       if (v?.version) setAppVer(v.version);
+    }).catch(() => {});
+    window.api?.googleAuthGetState?.().then((st) => {
+      if (st?.offlineCredsConfigured) {
+        setOfflineCredsReady(true);
+        try {
+          localStorage.setItem('smp_offline_creds_set', '1');
+        } catch {}
+      }
     }).catch(() => {});
   }, []);
 
@@ -46,6 +70,82 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
       else localStorage.removeItem('smp_remembered_user');
     } catch {}
     onUnlock(username.trim());
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setGoogleLoading(true);
+    try {
+      const res = await window.api.googleSignIn('login');
+      const st = res?.state;
+      const email = st?.user?.email || '';
+      if (!res?.ok || !email) {
+        setError('Google Sign-In did not return an account email.');
+        return;
+      }
+      const rawAllowed = String(st?.allowedEmails || '').trim();
+      if (rawAllowed) {
+        const list = rawAllowed
+          .split(/[\s,;]+/)
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+        if (list.length > 0 && !list.includes(email.toLowerCase())) {
+          await window.api.googleSignOut().catch(() => {});
+          setError(`Access denied: ${email} is not in the authorized Google accounts list.`);
+          return;
+        }
+      }
+      const isConfigured = offlineCredsReady || Boolean(st.offlineCredsConfigured);
+      const label = st.user?.name ? `${st.user.name} (${email})` : email;
+      if (!isConfigured) {
+        setPendingGoogleUnlock({ email, label });
+        setSetupUser(branding?.admin_name?.trim() || st.user?.name || email.split('@')[0] || 'Admin');
+        setSetupPass('');
+        setSetupConfirm('');
+        return;
+      }
+      onUnlock(label);
+    } catch (err: any) {
+      setError(err?.message || 'Google Sign-In failed.');
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleSaveOfflineSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const u = setupUser.trim();
+    const p = setupPass.trim();
+    if (!u) {
+      setError('Please enter an offline username.');
+      return;
+    }
+    if (!p) {
+      setError('Please enter an offline password or PIN.');
+      return;
+    }
+    if (p !== setupConfirm.trim()) {
+      setError('Password and Confirm Password do not match.');
+      return;
+    }
+    setSavingSetup(true);
+    try {
+      const nextSettings = { ...(branding || {}), admin_name: u, security_pin: p };
+      await window.api?.updateSettings?.(nextSettings as any);
+      await window.api?.googleAuthSaveConfig?.({ offlineCredsConfigured: true }).catch(() => {});
+      try {
+        localStorage.setItem('smp_offline_creds_set', '1');
+        localStorage.setItem('smp_remembered_user', u);
+      } catch {}
+      setOfflineCredsReady(true);
+      window.dispatchEvent(new CustomEvent('app:branding-updated', { detail: nextSettings }));
+      onUnlock(pendingGoogleUnlock?.label || u);
+    } catch (err: any) {
+      setError(err?.message || 'Could not save offline credentials.');
+    } finally {
+      setSavingSetup(false);
+    }
   };
 
   return (
@@ -217,69 +317,161 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Username
-              </label>
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] focus:border-[#1d63ed] text-slate-900"
-                  placeholder="Enter your username"
-                />
+          {pendingGoogleUnlock ? (
+            <form onSubmit={handleSaveOfflineSetup} className="space-y-4">
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
+                <strong>Signed in as {pendingGoogleUnlock.email}.</strong> Set a Username &amp; Password so you can also unlock this software when working offline.
               </div>
-            </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Password
-              </label>
-              <div className="relative">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Offline Username
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={setupUser}
+                    onChange={(e) => setSetupUser(e.target.value)}
+                    className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] text-slate-900"
+                    placeholder="Choose offline username"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Offline Password / PIN
+                </label>
                 <input
-                  type={showPass ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  type="password"
+                  value={setupPass}
+                  onChange={(e) => setSetupPass(e.target.value)}
                   autoFocus
-                  className="w-full pl-3.5 pr-10 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] focus:border-[#1d63ed] text-slate-900"
-                  placeholder="Enter your password or PIN"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] text-slate-900"
+                  placeholder="Create offline password or PIN"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPass((v) => !v)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  tabIndex={-1}
-                >
-                  {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
               </div>
-              {!branding?.security_pin && (
-                <p className="mt-1 text-[11px] text-slate-400">
-                  Default PIN: <span className="font-mono font-bold text-slate-600">1234</span> (changeable in Settings)
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Confirm Password / PIN
+                </label>
+                <input
+                  type="password"
+                  value={setupConfirm}
+                  onChange={(e) => setSetupConfirm(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] text-slate-900"
+                  placeholder="Re-enter password or PIN"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingSetup}
+                className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] disabled:opacity-60 text-white text-sm font-bold shadow-sm transition"
+              >
+                {savingSetup ? 'Saving...' : 'Save Offline Login & Continue'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onUnlock(pendingGoogleUnlock.label)}
+                className="w-full py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition"
+              >
+                Skip for Now (Require Google Sign-In Next Time)
+              </button>
+            </form>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={googleLoading}
+                onClick={handleGoogleSignIn}
+                className="w-full py-2.5 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-800 text-sm font-bold shadow-sm transition flex items-center justify-center gap-2.5"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                  <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                </svg>
+                {googleLoading ? 'Waiting for Google Sign-In...' : 'Sign in with Google'}
+              </button>
+
+              {!offlineCredsReady ? (
+                <p className="text-center text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5">
+                  Sign in with your Google account first. After signing in, you can set a Username &amp; Password for offline login.
                 </p>
+              ) : (
+                <>
+                  <div className="relative flex items-center py-0.5">
+                    <div className="flex-grow border-t border-slate-200" />
+                    <span className="mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">or offline login</span>
+                    <div className="flex-grow border-t border-slate-200" />
+                  </div>
+
+                  <form onSubmit={handleSubmit} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Username
+                      </label>
+                      <div className="relative">
+                        <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] focus:border-[#1d63ed] text-slate-900"
+                          placeholder="Enter your username"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showPass ? 'text' : 'password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          className="w-full pl-3.5 pr-10 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] focus:border-[#1d63ed] text-slate-900"
+                          placeholder="Enter your password or PIN"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPass((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                          tabIndex={-1}
+                        >
+                          {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="w-4 h-4 accent-[#1d63ed] rounded"
+                      />
+                      Remember me
+                    </label>
+
+                    <button
+                      type="submit"
+                      className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] text-white text-sm font-bold shadow-sm transition"
+                    >
+                      Sign In Offline
+                    </button>
+                  </form>
+                </>
               )}
-            </div>
-
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                className="w-4 h-4 accent-[#1d63ed] rounded"
-              />
-              Remember me
-            </label>
-
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] text-white text-sm font-bold shadow-sm transition"
-            >
-              Sign In
-            </button>
-          </form>
+            </>
+          )}
 
           <div className="text-center text-xs text-slate-500">
             Need help?{' '}

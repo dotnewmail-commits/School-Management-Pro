@@ -22,6 +22,7 @@ import {
   Lock,
   ChevronRight,
   ArrowLeft,
+  Cloud,
   X,
 } from 'lucide-react';
 import { Dashboard } from './pages/Dashboard';
@@ -168,7 +169,48 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [themeId, setThemeId] = useState<AppThemeId>(() => getSavedTheme());
   const [fontSize, setFontSize] = useState<AppFontSize>(() => getSavedFontSize());
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [driveSyncStatus, setDriveSyncStatus] = useState<'idle' | 'pending' | 'syncing' | 'synced' | 'error'>('idle');
   const branding = useSchoolBranding();
+
+  useEffect(() => {
+    window.api.googleAuthGetState?.().then((st) => {
+      if (st?.connected && st?.pendingCloudBackup) {
+        setDriveSyncStatus('pending');
+      }
+    }).catch(() => {});
+
+    let clearTimer: any = null;
+    const unsubSync = window.api.onGoogleDriveSyncStatus?.((payload) => {
+      if (!payload?.status) return;
+      if (clearTimer) {
+        clearTimeout(clearTimer);
+        clearTimer = null;
+      }
+      if (payload.status === 'syncing') {
+        setDriveSyncStatus('syncing');
+        showToast('Internet connected — updating Google Drive backup...', 'info');
+      } else if (payload.status === 'synced') {
+        setDriveSyncStatus('synced');
+        showToast('Google Drive backup updated!', 'success');
+        clearTimer = setTimeout(() => setDriveSyncStatus('idle'), 6000);
+      } else if (payload.status === 'error') {
+        setDriveSyncStatus('error');
+        showToast('Cloud backup could not finish — will retry automatically when online.', 'error');
+      }
+    });
+
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      if (clearTimer) clearTimeout(clearTimer);
+      if (typeof unsubSync === 'function') unsubSync();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     window.api.getAppVersion?.().then((v) => {
@@ -341,33 +383,10 @@ export default function App() {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
-        e.preventDefault();
-        window.api.backupToWhatsApp()
-          .then((res) => {
-            if (res?.filePath) setWhatsappPdfHint(res.filePath);
-            setWhatsappUrl(res?.waWebUrl || 'https://web.whatsapp.com');
-            setActiveTab('whatsapp');
-            showToast('Daily backup ready! Drop the highlighted .db file into WhatsApp.', 'success');
-          })
-          .catch(() => {});
-        return;
-      }
-
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
         if (e.defaultPrevented) return;
         e.preventDefault();
         window.api.printPage().catch(() => {});
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
-        e.preventDefault();
-        window.api.backupToGmail()
-          .then(() => {
-            showToast('Major school.db highlighted & Gmail Compose opened!', 'success');
-          })
-          .catch(() => {});
         return;
       }
 
@@ -564,6 +583,30 @@ export default function App() {
           </span>
         </div>
         <div className="text-xs text-slate-200 flex items-center gap-2 shrink-0">
+          {/* Google Drive Cloud Sync Status Pill */}
+          {driveSyncStatus === 'syncing' ? (
+            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-300/30 text-sky-100 text-[11px] font-semibold">
+              <RefreshCw className="w-3 h-3 animate-spin text-sky-300" />
+              <span className="hidden md:inline">Syncing to Drive...</span>
+            </span>
+          ) : driveSyncStatus === 'synced' ? (
+            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-300/30 text-emerald-100 text-[11px] font-semibold">
+              <Cloud className="w-3 h-3 text-emerald-300" />
+              <span className="hidden md:inline">Synced &bull; Just now</span>
+            </span>
+          ) : !isOnline || driveSyncStatus === 'pending' || driveSyncStatus === 'error' ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-300/30 text-amber-100 text-[11px] font-semibold transition"
+              title="Open Backup Settings"
+            >
+              <Cloud className="w-3 h-3 text-amber-300" />
+              <span className="hidden md:inline">
+                {!isOnline ? 'Offline • Backup Pending' : 'Cloud Backup Pending'}
+              </span>
+            </button>
+          ) : null}
           {/* New User Interactive Guide */}
           <button
             type="button"

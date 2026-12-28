@@ -449,6 +449,43 @@ async function handleChannel(channel, arg) {
       return { ok: true, opened: 'web' };
     case 'system:restoreFromGoogleDrive':
       return { canceled: true };
+    case 'googleAuth:getState':
+      return {
+        configured: true,
+        connected: false,
+        user: null,
+        branchName: 'Main Branch',
+        autoBackupOnClose: true,
+        allowedEmails: '',
+        lastBackupAt: '',
+        lastBackupFile: '',
+        lastBackupSize: 0,
+        lastStatus: '',
+        lastError: '',
+      };
+    case 'googleAuth:signIn':
+      throw new Error('Google Sign-In is available in the installed Desktop App (.exe).');
+    case 'googleAuth:signOut':
+    case 'googleAuth:saveConfig':
+      return {
+        configured: true,
+        connected: false,
+        user: null,
+        branchName: arg?.branchName || 'Main Branch',
+        autoBackupOnClose: arg?.autoBackupOnClose !== false,
+        allowedEmails: arg?.allowedEmails || '',
+        lastBackupAt: '',
+        lastBackupFile: '',
+        lastBackupSize: 0,
+        lastStatus: '',
+        lastError: '',
+      };
+    case 'googleAuth:backupNow':
+      return { ok: false, error: 'Google Drive Cloud Backup is available in the installed Desktop App (.exe).' };
+    case 'googleAuth:listBackups':
+      return [];
+    case 'googleAuth:restoreBackup':
+      throw new Error('Google Drive Restore is available in the installed Desktop App (.exe).');
     case 'system:restoreBackup':
       return { canceled: true };
     case 'system:restoreBackupBuffer': {

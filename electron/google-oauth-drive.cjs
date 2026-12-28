@@ -1,0 +1,565 @@
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+
+const SCOPES = [
+  'openid',
+  'email',
+  'profile',
+  'https://www.googleapis.com/auth/drive.file',
+].join(' ');
+
+const DRIVE_FOLDER_NAME = 'School Management Pro Backups';
+
+function base64Url(buf) {
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function slugBranch(name) {
+  return String(name || 'main-branch')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'main-branch';
+}
+
+function getClientConfig(userDataDir) {
+  const candidates = [
+    userDataDir ? path.join(userDataDir, 'google-oauth-client.json') : null,
+    process.resourcesPath ? path.join(process.resourcesPath, 'data', 'google-oauth-client.json') : null,
+    path.join(__dirname, '..', 'data', 'google-oauth-client.json'),
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+        const cfg = raw.installed || raw.web || raw;
+        if (cfg?.client_id) {
+          return {
+            client_id: cfg.client_id,
+            client_secret: cfg.client_secret || '',
+            auth_uri: cfg.auth_uri || 'https://accounts.google.com/o/oauth2/auth',
+            token_uri: cfg.token_uri || 'https://oauth2.googleapis.com/token',
+            sourcePath: p,
+          };
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function getStatePath(userDataDir) {
+  return path.join(userDataDir, 'google-oauth-state.json');
+}
+
+function protectSecret(plain, safeStorage) {
+  if (!plain) return '';
+  try {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      return 'enc:' + safeStorage.encryptString(String(plain)).toString('base64');
+    }
+  } catch {}
+  return 'raw:' + Buffer.from(String(plain), 'utf8').toString('base64');
+}
+
+function unprotectSecret(stored, safeStorage) {
+  if (!stored) return '';
+  try {
+    if (stored.startsWith('enc:') && safeStorage && safeStorage.isEncryptionAvailable()) {
+      return safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'));
+    }
+    if (stored.startsWith('raw:')) {
+      return Buffer.from(stored.slice(4), 'base64').toString('utf8');
+    }
+  } catch {}
+  return '';
+}
+
+function loadState(userDataDir, safeStorage) {
+  const defaults = {
+    connected: false,
+    user: null, // { email, name, picture }
+    branchName: 'Main Branch',
+    autoBackupOnClose: true,
+    allowedEmails: '',
+    lastBackupAt: '',
+    lastBackupFile: '',
+    lastBackupSize: 0,
+    lastStatus: '',
+    lastError: '',
+    pendingCloudBackup: false,
+    offlineCredsConfigured: false,
+    accessTokenEnc: '',
+    refreshTokenEnc: '',
+    expiresAt: 0,
+  };
+  try {
+    const p = getStatePath(userDataDir);
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return { ...defaults, ...parsed };
+    }
+  } catch {}
+  return defaults;
+}
+
+function saveState(userDataDir, state) {
+  try {
+    const p = getStatePath(userDataDir);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(state, null, 2));
+  } catch {}
+}
+
+function sanitizePublicState(state, userDataDir) {
+  const client = getClientConfig(userDataDir);
+  return {
+    configured: Boolean(client?.client_id),
+    connected: Boolean(state.connected && state.user?.email),
+    user: state.user || null,
+    branchName: state.branchName || 'Main Branch',
+    autoBackupOnClose: state.autoBackupOnClose !== false,
+    allowedEmails: state.allowedEmails || '',
+    lastBackupAt: state.lastBackupAt || '',
+    lastBackupFile: state.lastBackupFile || '',
+    lastBackupSize: Number(state.lastBackupSize) || 0,
+    lastStatus: state.lastStatus || '',
+    lastError: state.lastError || '',
+    pendingCloudBackup: Boolean(state.pendingCloudBackup),
+    offlineCredsConfigured: Boolean(state.offlineCredsConfigured),
+  };
+}
+
+async function signInWithGoogle({ userDataDir, safeStorage, shell, purpose = 'login' }) {
+  const client = getClientConfig(userDataDir);
+  if (!client) {
+    throw new Error('Google OAuth client configuration (google-oauth-client.json) not found.');
+  }
+
+  const codeVerifier = base64Url(crypto.randomBytes(32));
+  const codeChallenge = base64Url(crypto.createHash('sha256').update(codeVerifier).digest());
+  const oauthState = base64Url(crypto.randomBytes(16));
+
+  const code = await new Promise((resolve, reject) => {
+    let settled = false;
+    const server = http.createServer((req, res) => {
+      try {
+        const u = new URL(req.url || '/', 'http://127.0.0.1');
+        if (u.pathname !== '/callback') {
+          res.statusCode = 404;
+          res.end('Not found');
+          return;
+        }
+        const errParam = u.searchParams.get('error');
+        const stateParam = u.searchParams.get('state');
+        const codeParam = u.searchParams.get('code');
+
+        if (errParam) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<h2>Google Sign-In Cancelled</h2><p>You can close this browser tab and return to School Management Pro.</p>');
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            server.close();
+            reject(new Error(`Google Sign-In failed: ${errParam}`));
+          }
+          return;
+        }
+
+        if (!codeParam || stateParam !== oauthState) {
+          res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<h2>Invalid OAuth Response</h2><p>Please try signing in again from School Management Pro.</p>');
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            server.close();
+            reject(new Error('Invalid OAuth state or missing authorization code.'));
+          }
+          return;
+        }
+
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`
+          <div style="font-family:Segoe UI,sans-serif;max-width:460px;margin:60px auto;text-align:center;padding:24px;border:1px solid #e2e8f0;border-radius:14px;">
+            <h2 style="color:#059669;margin-bottom:8px;">Google Account Connected!</h2>
+            <p style="color:#475569;">You can close this browser tab and return to <strong>School Management Pro</strong>.</p>
+          </div>
+        `);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          server.close();
+          resolve(codeParam);
+        }
+      } catch (e) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          server.close();
+          reject(e);
+        }
+      }
+    });
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { server.close(); } catch {}
+        reject(new Error('Google Sign-In timed out after 3 minutes. Please try again.'));
+      }
+    }, 180000);
+
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const redirectUri = `http://127.0.0.1:${port}/callback`;
+      server.__redirectUri = redirectUri;
+
+      const authUrl = new URL(client.auth_uri);
+      authUrl.searchParams.set('client_id', client.client_id);
+      authUrl.searchParams.set('redirect_uri', redirectUri);
+      authUrl.searchParams.set('response_type', 'code');
+      authUrl.searchParams.set('scope', SCOPES);
+      authUrl.searchParams.set('code_challenge', codeChallenge);
+      authUrl.searchParams.set('code_challenge_method', 'S256');
+      authUrl.searchParams.set('state', oauthState);
+      authUrl.searchParams.set('access_type', 'offline');
+      authUrl.searchParams.set('prompt', 'select_account consent');
+
+      shell.openExternal(authUrl.toString()).catch((err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          try { server.close(); } catch {}
+          reject(err);
+        }
+      });
+    });
+
+    server.__getRedirectUri = () => server.__redirectUri;
+    signInWithGoogle._lastServer = server;
+  });
+
+  const redirectUri = signInWithGoogle._lastServer?.__redirectUri || 'http://127.0.0.1/callback';
+  const tokenParams = new URLSearchParams({
+    code,
+    client_id: client.client_id,
+    redirect_uri: redirectUri,
+    grant_type: 'authorization_code',
+    code_verifier: codeVerifier,
+  });
+  if (client.client_secret) {
+    tokenParams.set('client_secret', client.client_secret);
+  }
+
+  const tokenRes = await fetch(client.token_uri, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: tokenParams.toString(),
+  });
+  const tokenJson = await tokenRes.json();
+  if (!tokenRes.ok || !tokenJson.access_token) {
+    throw new Error(tokenJson.error_description || tokenJson.error || 'Failed to exchange Google OAuth code.');
+  }
+
+  const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+    headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+  });
+  const userJson = await userRes.json();
+  if (!userRes.ok || !userJson.email) {
+    throw new Error('Could not fetch Google user profile.');
+  }
+
+  const cur = loadState(userDataDir, safeStorage);
+  if (purpose === 'login' && cur.allowedEmails && cur.allowedEmails.trim()) {
+    const allowed = cur.allowedEmails
+      .split(/[,;\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (allowed.length > 0 && !allowed.includes(String(userJson.email).toLowerCase())) {
+      throw new Error(`Google account "${userJson.email}" is not in the Authorized Gmail list (Settings -> Backup & Restore).`);
+    }
+  }
+
+  const next = {
+    ...cur,
+    connected: true,
+    user: {
+      email: userJson.email,
+      name: userJson.name || userJson.email,
+      picture: userJson.picture || '',
+    },
+    accessTokenEnc: protectSecret(tokenJson.access_token, safeStorage),
+    refreshTokenEnc: tokenJson.refresh_token
+      ? protectSecret(tokenJson.refresh_token, safeStorage)
+      : cur.refreshTokenEnc,
+    expiresAt: Date.now() + (Number(tokenJson.expires_in) || 3600) * 1000,
+    lastError: '',
+  };
+  saveState(userDataDir, next);
+  return { ok: true, state: sanitizePublicState(next, userDataDir) };
+}
+
+async function getValidAccessToken(userDataDir, safeStorage) {
+  const state = loadState(userDataDir, safeStorage);
+  if (!state.connected) {
+    throw new Error('Please sign in with your Google account first.');
+  }
+  const access = unprotectSecret(state.accessTokenEnc, safeStorage);
+  if (access && state.expiresAt && Date.now() < state.expiresAt - 60000) {
+    return access;
+  }
+
+  const refresh = unprotectSecret(state.refreshTokenEnc, safeStorage);
+  if (!refresh) {
+    throw new Error('Google session expired. Please click "Sign in with Google" again.');
+  }
+  const client = getClientConfig(userDataDir);
+  if (!client) {
+    throw new Error('Google OAuth client configuration missing.');
+  }
+
+  const params = new URLSearchParams({
+    client_id: client.client_id,
+    refresh_token: refresh,
+    grant_type: 'refresh_token',
+  });
+  if (client.client_secret) params.set('client_secret', client.client_secret);
+
+  const res = await fetch(client.token_uri, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: params.toString(),
+  });
+  const json = await res.json();
+  if (!res.ok || !json.access_token) {
+    throw new Error(json.error_description || json.error || 'Failed to refresh Google access token.');
+  }
+
+  const updated = {
+    ...state,
+    accessTokenEnc: protectSecret(json.access_token, safeStorage),
+    expiresAt: Date.now() + (Number(json.expires_in) || 3600) * 1000,
+  };
+  saveState(userDataDir, updated);
+  return json.access_token;
+}
+
+async function ensureDriveBackupFolder(accessToken) {
+  const q = encodeURIComponent(`name='${DRIVE_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+  const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const listJson = await listRes.json();
+  if (listRes.ok && listJson.files?.length > 0) {
+    return listJson.files[0].id;
+  }
+
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: DRIVE_FOLDER_NAME,
+      mimeType: 'application/vnd.google-apps.folder',
+    }),
+  });
+  const createJson = await createRes.json();
+  if (!createRes.ok || !createJson.id) {
+    throw new Error(createJson.error?.message || 'Failed to create Google Drive backup folder.');
+  }
+  return createJson.id;
+}
+
+async function upsertDriveFile(accessToken, folderId, fileName, fileBuffer) {
+  const q = encodeURIComponent(`name='${fileName}' and '${folderId}' in parents and trashed=false`);
+  const searchRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const searchJson = await searchRes.json();
+  const existingId = searchRes.ok && searchJson.files?.[0]?.id ? searchJson.files[0].id : null;
+
+  const boundary = `smp_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const metadata = existingId
+    ? { name: fileName }
+    : { name: fileName, parents: [folderId] };
+
+  const headerPart = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\nContent-Type: application/x-sqlite3\r\n\r\n`,
+    'utf8'
+  );
+  const footerPart = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+  const bodyBuffer = Buffer.concat([headerPart, fileBuffer, footerPart]);
+
+  const url = existingId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=multipart&fields=id,name,size,modifiedTime`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime`;
+
+  const uploadRes = await fetch(url, {
+    method: existingId ? 'PATCH' : 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+    },
+    body: bodyBuffer,
+  });
+  const uploadJson = await uploadRes.json();
+  if (!uploadRes.ok || !uploadJson.id) {
+    throw new Error(uploadJson.error?.message || `Failed to upload ${fileName} to Google Drive.`);
+  }
+  return uploadJson;
+}
+
+async function backupDatabaseToDrive({ db, userDataDir, safeStorage }) {
+  const cur = loadState(userDataDir, safeStorage);
+  try {
+    const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+    const snap = db.backupNow();
+    if (!snap.dbPath || !fs.existsSync(snap.dbPath)) {
+      throw new Error('Source database (school.db) not found.');
+    }
+    const buf = fs.readFileSync(snap.dbPath);
+    if (!buf || buf.length === 0) {
+      throw new Error('Source database is empty.');
+    }
+
+    const folderId = await ensureDriveBackupFolder(accessToken);
+    const slug = slugBranch(cur.branchName);
+    const today = new Date().toISOString().slice(0, 10);
+    const latestName = `school_${slug}_latest.db`;
+    const dailyName = `school_${slug}_${today}.db`;
+
+    await upsertDriveFile(accessToken, folderId, latestName, buf);
+    const dailyMeta = await upsertDriveFile(accessToken, folderId, dailyName, buf);
+
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...cur,
+      lastBackupAt: nowIso,
+      lastBackupFile: dailyMeta.name || dailyName,
+      lastBackupSize: buf.length,
+      lastStatus: 'ok',
+      lastError: '',
+      pendingCloudBackup: false,
+    };
+    saveState(userDataDir, updated);
+    return {
+      ok: true,
+      fileName: dailyName,
+      latestName,
+      sizeBytes: buf.length,
+      state: sanitizePublicState(updated, userDataDir),
+    };
+  } catch (err) {
+    const msg = String(err?.message || err);
+    const updated = { ...cur, lastStatus: 'error', lastError: msg, pendingCloudBackup: true };
+    saveState(userDataDir, updated);
+    return { ok: false, error: msg, state: sanitizePublicState(updated, userDataDir) };
+  }
+}
+
+let pendingSyncInFlight = false;
+async function syncPendingDriveBackup({ db, userDataDir, safeStorage, onStatus }) {
+  if (pendingSyncInFlight) return { skipped: true, reason: 'in-flight' };
+  const cur = loadState(userDataDir, safeStorage);
+  if (!cur.connected || !cur.user?.email) return { skipped: true, reason: 'not-connected' };
+
+  let shouldSync = Boolean(cur.pendingCloudBackup);
+  if (!shouldSync && cur.autoBackupOnClose !== false && db?.getDbPath) {
+    try {
+      const dbPath = db.getDbPath();
+      if (dbPath && fs.existsSync(dbPath)) {
+        const mtime = fs.statSync(dbPath).mtimeMs;
+        const lastMs = cur.lastBackupAt ? new Date(cur.lastBackupAt).getTime() : 0;
+        if (!lastMs || mtime > lastMs + 5000) {
+          shouldSync = true;
+        }
+      }
+    } catch {}
+  }
+
+  if (!shouldSync) return { skipped: true, reason: 'up-to-date' };
+
+  pendingSyncInFlight = true;
+  try {
+    onStatus?.({ status: 'syncing' });
+    const res = await backupDatabaseToDrive({ db, userDataDir, safeStorage });
+    onStatus?.({ status: res.ok ? 'synced' : 'error', ...res });
+    return res;
+  } finally {
+    pendingSyncInFlight = false;
+  }
+}
+
+async function listDriveBackups({ userDataDir, safeStorage }) {
+  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  const folderId = await ensureDriveBackupFolder(accessToken);
+  const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&fields=files(id,name,size,modifiedTime)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error?.message || 'Failed to list Google Drive backups.');
+  }
+  return (json.files || []).filter((f) => String(f.name || '').endsWith('.db'));
+}
+
+async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) {
+  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  let targetId = fileId;
+  let targetName = '';
+  if (!targetId) {
+    const files = await listDriveBackups({ userDataDir, safeStorage });
+    if (files.length === 0) {
+      throw new Error('No .db backup files found in your Google Drive "School Management Pro Backups" folder.');
+    }
+    targetId = files[0].id;
+    targetName = files[0].name;
+  }
+
+  const dlRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?alt=media`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!dlRes.ok) {
+    throw new Error('Failed to download backup file from Google Drive.');
+  }
+  const arrBuf = await dlRes.arrayBuffer();
+  const buf = Buffer.from(arrBuf);
+  const out = await db.restoreFromBuffer(buf);
+  return { ok: true, restoredFile: targetName || targetId, ...out };
+}
+
+function signOutGoogle(userDataDir, safeStorage) {
+  const cur = loadState(userDataDir, safeStorage);
+  const next = {
+    ...cur,
+    connected: false,
+    user: null,
+    accessTokenEnc: '',
+    refreshTokenEnc: '',
+    expiresAt: 0,
+    lastError: '',
+  };
+  saveState(userDataDir, next);
+  return sanitizePublicState(next, userDataDir);
+}
+
+module.exports = {
+  getClientConfig,
+  loadState,
+  saveState,
+  sanitizePublicState,
+  signInWithGoogle,
+  signOutGoogle,
+  backupDatabaseToDrive,
+  syncPendingDriveBackup,
+  listDriveBackups,
+  restoreBackupFromDrive,
+};

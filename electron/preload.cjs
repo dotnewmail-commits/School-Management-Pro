@@ -133,6 +133,18 @@ contextBridge.exposeInMainWorld('api', {
   backupToGoogleDrive: () => ipcRenderer.invoke('system:backupToGoogleDrive'),
   openGoogleDriveFolder: () => ipcRenderer.invoke('system:openGoogleDriveFolder'),
   restoreFromGoogleDrive: () => ipcRenderer.invoke('system:restoreFromGoogleDrive'),
+  googleAuthGetState: () => ipcRenderer.invoke('googleAuth:getState'),
+  googleSignIn: (purpose) => ipcRenderer.invoke('googleAuth:signIn', purpose),
+  googleSignOut: () => ipcRenderer.invoke('googleAuth:signOut'),
+  googleAuthSaveConfig: (partial) => ipcRenderer.invoke('googleAuth:saveConfig', partial),
+  googleDriveBackupNow: () => ipcRenderer.invoke('googleAuth:backupNow'),
+  googleDriveListBackups: () => ipcRenderer.invoke('googleAuth:listBackups'),
+  googleDriveRestoreBackup: (fileId) => ipcRenderer.invoke('googleAuth:restoreBackup', fileId),
+  onGoogleDriveSyncStatus: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('googleAuth:syncStatus', handler);
+    return () => ipcRenderer.removeListener('googleAuth:syncStatus', handler);
+  },
   restoreBackup: () => ipcRenderer.invoke('system:restoreBackup'),
   restoreBackupBuffer: (payload) => ipcRenderer.invoke('system:restoreBackupBuffer', payload),
   getExamSubjects: (payload) => ipcRenderer.invoke('examSettings:getSubjects', payload),

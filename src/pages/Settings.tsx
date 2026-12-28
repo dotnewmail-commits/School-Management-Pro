@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, AlertTriangle, Check, CheckCircle2, Cloud, CloudUpload, Database, Download, Eye, EyeOff, FileText, FolderOpen, Globe, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2, Upload, User, X } from 'lucide-react';
-import { FeeBillSettings, GoogleDriveBackupConfig, SchoolSettings, VoucherTemplateId } from '../types';
+import { FeeBillSettings, GoogleDriveBackupConfig, GoogleDriveBackupFile, GoogleOAuthState, SchoolSettings, VoucherTemplateId } from '../types';
 import { useEscapeHandler } from '../utils/shortcuts';
 import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
 import { VOUCHER_TEMPLATES } from '../utils/voucherTemplates';
@@ -65,6 +65,11 @@ export const Settings: React.FC = () => {
   });
   const [detectedDrives, setDetectedDrives] = useState<string[]>([]);
   const [backingUpDrive, setBackingUpDrive] = useState(false);
+  const [gOAuth, setGOAuth] = useState<GoogleOAuthState | null>(null);
+  const [signingInGoogle, setSigningInGoogle] = useState(false);
+  const [driveBackups, setDriveBackups] = useState<GoogleDriveBackupFile[]>([]);
+  const [loadingDriveBackups, setLoadingDriveBackups] = useState(false);
+  const [restoringDriveId, setRestoringDriveId] = useState<string | null>(null);
   const [loginRequired, setLoginRequired] = useState(() => {
     try {
       return localStorage.getItem('smp_login_required') !== '0';
@@ -110,7 +115,7 @@ export const Settings: React.FC = () => {
   }, [wipeModalOpen]);
 
   const loadData = async () => {
-    const [st, bs, ver, dfInfo, infCfg, gdInfo, bhInfo] = await Promise.all([
+    const [st, bs, ver, dfInfo, infCfg, gdInfo, bhInfo, gaState] = await Promise.all([
       window.api.getSettings(),
       window.api.getFeeBillSettings(),
       window.api.getAppVersion().catch(() => ({ version: '1.0.0', updateState: { status: 'idle' } })),
@@ -118,6 +123,7 @@ export const Settings: React.FC = () => {
       window.api.getInfinityConfig?.().catch(() => null),
       window.api.getGoogleDriveBackup?.().catch(() => null),
       window.api.getBackupHealth?.().catch(() => null),
+      window.api.googleAuthGetState?.().catch(() => null),
     ]);
     setSettings(st);
     setNewUsername(st?.admin_name || 'Admin');
@@ -131,6 +137,7 @@ export const Settings: React.FC = () => {
     if (gdInfo?.config) setGDriveCfg(gdInfo.config);
     if (Array.isArray(gdInfo?.detectedDrives)) setDetectedDrives(gdInfo.detectedDrives);
     if (bhInfo?.local) setBackupHealth(bhInfo.local);
+    if (gaState) setGOAuth(gaState);
   };
 
   const handleCheckForUpdates = async () => {
@@ -428,7 +435,7 @@ export const Settings: React.FC = () => {
       </div>
       )}
 
-      {/* Data Folder & Auto-Backups Card (Ctrl+S, Ctrl+W, Ctrl+E) */}
+      {/* Data Folder & Auto-Backups Card (Ctrl+S) */}
       {settingsTab === 'backup' && (
       <div className="space-y-4">
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
@@ -438,9 +445,9 @@ export const Settings: React.FC = () => {
               <HardDrive className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="font-bold text-slate-800 text-sm">Data Storage &amp; Crash-Safe Auto-Backups</h2>
+              <h2 className="font-bold text-slate-800 text-sm">PC Backup &amp; Crash-Safe Local Storage</h2>
               <p className="text-xs text-slate-500">
-                Every save writes atomically to your <strong>Major Database</strong> and updates today's <strong>Daily Backup</strong> automatically.
+                Every save writes atomically to your <strong>Major Database</strong> and updates today's <strong>Daily Backup</strong> automatically on this PC.
               </p>
             </div>
           </div>
@@ -473,23 +480,6 @@ export const Settings: React.FC = () => {
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" /> Backup Now
-            </button>
-            <button
-              type="button"
-              onClick={() => window.api.backupToWhatsApp().then((res) => {
-                window.dispatchEvent(new CustomEvent('app:open-whatsapp', { detail: { url: res?.waWebUrl, filePath: res?.filePath } }));
-                showToast('Daily backup ready! Drop the highlighted .db file into WhatsApp.', 'success');
-              })}
-              className="px-3.5 py-2 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
-            >
-              <MessageCircle className="w-3.5 h-3.5" /> WhatsApp (Ctrl+W)
-            </button>
-            <button
-              type="button"
-              onClick={() => window.api.backupToGmail().then(() => showToast('Major school.db highlighted & Gmail Compose opened!', 'success'))}
-              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
-            >
-              <Mail className="w-3.5 h-3.5" /> Gmail (Ctrl+E)
             </button>
             <label className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer">
               <Upload className="w-3.5 h-3.5" /> Upload / Restore Backup (.db)
@@ -690,7 +680,7 @@ export const Settings: React.FC = () => {
         </div>
       </div>
 
-      {/* Google Drive Cloud Backup Card */}
+      {/* Google OAuth & Cloud Backup Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -699,186 +689,236 @@ export const Settings: React.FC = () => {
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="font-bold text-slate-800 text-sm">Google Drive Cloud Backup</h2>
-                {gDriveCfg.enabled && gDriveCfg.driveFolderPath ? (
+                <h2 className="font-bold text-slate-800 text-sm">Google OAuth &amp; Google Drive Cloud Backup</h2>
+                {gOAuth?.connected ? (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-                    Connected
-                  </span>
-                ) : detectedDrives.length > 0 ? (
-                  <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 border border-sky-200 text-[10px] font-bold">
-                    Drive Detected
+                    Connected: {gOAuth.user?.email}
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">
-                    Not Linked
+                    Not Signed In
+                  </span>
+                )}
+                {gOAuth?.connected && gOAuth?.pendingCloudBackup && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                    Pending Upload (Auto-syncs when online)
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-500">
-                Automatically backs up <strong>school.db</strong> (Students, Fees, Staff &amp; Payroll, Book POS) plus photos to your Google Drive folder — safe &amp; isolated per branch Google account.
+                Sign in with your Google Account to enable Google Login and direct cloud backup/restore of <strong>school.db</strong> to your Google Drive (<code className="bg-slate-100 px-1 rounded">School Management Pro Backups</code>).
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={backingUpDrive}
-              onClick={async () => {
-                setBackingUpDrive(true);
-                try {
-                  const res = await window.api.backupToGoogleDrive();
-                  if (res?.config) setGDriveCfg(res.config);
-                  if (res?.ok) {
-                    const kb = res.sizeBytes ? ` (${Math.round(res.sizeBytes / 1024)} KB)` : '';
-                    showToast(`Backed up to Google Drive!${kb}`, 'success');
-                  } else {
-                    showToast(res?.error || 'Could not back up to Google Drive.', 'error');
+            {!gOAuth?.connected ? (
+              <button
+                type="button"
+                disabled={signingInGoogle}
+                onClick={async () => {
+                  setSigningInGoogle(true);
+                  try {
+                    const res = await window.api.googleSignIn('backup');
+                    if (res?.state) setGOAuth(res.state);
+                    showToast(`Signed in as ${res?.state?.user?.email || 'Google Account'}`, 'success');
+                  } catch (err: any) {
+                    showToast(err?.message || 'Google Sign-In failed.', 'error');
+                  } finally {
+                    setSigningInGoogle(false);
                   }
-                } finally {
-                  setBackingUpDrive(false);
-                }
-              }}
-              className="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
-            >
-              <CloudUpload className="w-3.5 h-3.5" /> {backingUpDrive ? 'Backing up...' : 'Backup to Drive Now'}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const res = await window.api.restoreFromGoogleDrive();
-                if (!res?.canceled && res?.ok) {
-                  showToast('Database restored from Google Drive! Reloading...', 'success');
-                  setTimeout(() => window.location.reload(), 900);
-                }
-              }}
-              className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
-            >
-              <RotateCcw className="w-3.5 h-3.5" /> Restore from Drive
-            </button>
-            <button
-              type="button"
-              onClick={() => window.api.openGoogleDriveFolder()}
-              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold flex items-center gap-1.5"
-            >
-              <FolderOpen className="w-3.5 h-3.5" /> Open Drive Folder
-            </button>
+                }}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+              >
+                <User className="w-3.5 h-3.5 text-sky-400" /> {signingInGoogle ? 'Signing in...' : 'Sign in with Google'}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={backingUpDrive}
+                  onClick={async () => {
+                    setBackingUpDrive(true);
+                    try {
+                      const res = await window.api.googleDriveBackupNow();
+                      if (res?.state) setGOAuth(res.state);
+                      if (res?.ok) {
+                        const kb = res.sizeBytes ? ` (${Math.round(res.sizeBytes / 1024)} KB)` : '';
+                        showToast(`Backed up to Google Drive!${kb}`, 'success');
+                        const list = await window.api.googleDriveListBackups().catch(() => []);
+                        if (Array.isArray(list)) setDriveBackups(list);
+                      } else {
+                        showToast(res?.error || 'Could not back up to Google Drive.', 'error');
+                      }
+                    } finally {
+                      setBackingUpDrive(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+                >
+                  <CloudUpload className="w-3.5 h-3.5" /> {backingUpDrive ? 'Uploading...' : 'Backup to Google Drive Now'}
+                </button>
+                <button
+                  type="button"
+                  disabled={loadingDriveBackups}
+                  onClick={async () => {
+                    setLoadingDriveBackups(true);
+                    try {
+                      const list = await window.api.googleDriveListBackups();
+                      setDriveBackups(Array.isArray(list) ? list : []);
+                      if (!list?.length) showToast('No cloud backups found in Google Drive yet.', 'info');
+                    } catch (err: any) {
+                      showToast(err?.message || 'Could not list Google Drive backups.', 'error');
+                    } finally {
+                      setLoadingDriveBackups(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingDriveBackups ? 'animate-spin' : ''}`} /> {loadingDriveBackups ? 'Loading...' : 'Restore from Google Drive'}
+                </button>
+                <button
+                  type="button"
+                  disabled={signingInGoogle}
+                  onClick={async () => {
+                    setSigningInGoogle(true);
+                    try {
+                      const res = await window.api.googleSignIn('backup');
+                      if (res?.state) setGOAuth(res.state);
+                      setDriveBackups([]);
+                      showToast(`Switched to ${res?.state?.user?.email}`, 'success');
+                    } catch (err: any) {
+                      showToast(err?.message || 'Could not switch Google account.', 'error');
+                    } finally {
+                      setSigningInGoogle(false);
+                    }
+                  }}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold"
+                >
+                  Switch Account
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const next = await window.api.googleSignOut();
+                    setGOAuth(next);
+                    setDriveBackups([]);
+                    showToast('Signed out of Google Account.', 'info');
+                  }}
+                  className="px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold"
+                >
+                  Sign Out
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Detected Google Drive Quick-Pick */}
-        {detectedDrives.length > 0 && !gDriveCfg.driveFolderPath && (
-          <div className="bg-sky-50 border border-sky-200 rounded-xl px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-bold text-sky-900">Quick-select detected Google Drive:</span>
-            {detectedDrives.map((drv) => (
-              <button
-                key={drv}
-                type="button"
-                onClick={async () => {
-                  const branchSlug = (gDriveCfg.branchName || 'Main Branch').replace(/[^a-zA-Z0-9 -]/g, '').trim() || 'Main Branch';
-                  const sep = drv.includes('/') ? '/' : '\\';
-                  const target = `${drv.replace(/[\\/]+$/, '')}${sep}SchoolBackup-${branchSlug}`;
-                  const res = await window.api.saveGoogleDriveBackupConfig({ driveFolderPath: target, enabled: true });
-                  if (res?.config) setGDriveCfg(res.config);
-                  showToast(`Google Drive folder linked: ${target}`, 'success');
-                }}
-                className="px-2.5 py-1 bg-white hover:bg-sky-100 border border-sky-300 rounded-lg font-mono text-[11px] font-bold text-sky-800"
-              >
-                {drv}
-              </button>
-            ))}
-          </div>
-        )}
-
         {/* Config Fields */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
-          <div className="md:col-span-3">
+          <div className="md:col-span-4">
             <label className="block font-bold text-slate-700 mb-1">Branch Label</label>
             <input
-              value={gDriveCfg.branchName}
-              onChange={(e) => setGDriveCfg((prev) => ({ ...prev, branchName: e.target.value }))}
-              onBlur={() => window.api.saveGoogleDriveBackupConfig({ branchName: gDriveCfg.branchName })}
+              value={gOAuth?.branchName ?? 'Main Branch'}
+              onChange={(e) => setGOAuth((prev) => (prev ? { ...prev, branchName: e.target.value } : prev))}
+              onBlur={() => gOAuth && window.api.googleAuthSaveConfig({ branchName: gOAuth.branchName }).then(setGOAuth)}
               placeholder="e.g. Main Branch"
               className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold"
             />
           </div>
-          <div className="md:col-span-7">
-            <label className="block font-bold text-slate-700 mb-1">Google Drive Backup Folder</label>
-            <div className="flex gap-1.5">
-              <input
-                value={gDriveCfg.driveFolderPath}
-                readOnly
-                placeholder="Click Choose Folder to pick your Google Drive folder (e.g. G:\My Drive\SchoolBackup)"
-                className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg bg-slate-50 font-mono text-[11px]"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await window.api.chooseGoogleDriveFolder();
-                  if (!res?.canceled && res?.config) {
-                    setGDriveCfg(res.config);
-                    if (Array.isArray(res.detectedDrives)) setDetectedDrives(res.detectedDrives);
-                    showToast(`Google Drive backup folder set to ${res.config.driveFolderPath}`, 'success');
-                  }
-                }}
-                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold whitespace-nowrap"
-              >
-                Choose Folder
-              </button>
-            </div>
-          </div>
-          <div className="md:col-span-2">
-            <label className="block font-bold text-slate-700 mb-1">Keep Snapshots</label>
-            <select
-              value={gDriveCfg.keepDays}
-              onChange={async (e) => {
-                const days = Number(e.target.value) || 30;
-                const res = await window.api.saveGoogleDriveBackupConfig({ keepDays: days });
-                if (res?.config) setGDriveCfg(res.config);
-              }}
-              className="w-full px-2 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold"
-            >
-              <option value={7}>7 days</option>
-              <option value={14}>14 days</option>
-              <option value={30}>30 days</option>
-              <option value={60}>60 days</option>
-              <option value={90}>90 days</option>
-            </select>
+          <div className="md:col-span-8">
+            <label className="block font-bold text-slate-700 mb-1">
+              Authorized Gmail Whitelist for Login <span className="font-normal text-slate-400">(optional, comma-separated; leave blank to allow any Google account)</span>
+            </label>
+            <input
+              value={gOAuth?.allowedEmails ?? ''}
+              onChange={(e) => setGOAuth((prev) => (prev ? { ...prev, allowedEmails: e.target.value } : prev))}
+              onBlur={() => gOAuth && window.api.googleAuthSaveConfig({ allowedEmails: gOAuth.allowedEmails }).then(setGOAuth)}
+              placeholder="e.g. principal@gmail.com, accountant@gmail.com"
+              className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-mono text-[11px]"
+            />
           </div>
         </div>
+
+        {/* Cloud Backup List for Restore */}
+        {driveBackups.length > 0 && (
+          <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <div className="bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 flex items-center justify-between border-b border-slate-200">
+              <span>Google Drive Backups ({driveBackups.length})</span>
+              <button
+                type="button"
+                onClick={() => setDriveBackups([])}
+                className="text-slate-400 hover:text-slate-600 text-[11px]"
+              >
+                Hide
+              </button>
+            </div>
+            <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+              {driveBackups.map((f) => (
+                <div key={f.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50">
+                  <div className="min-w-0">
+                    <div className="font-mono font-semibold text-slate-800 truncate">{f.name}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {f.modifiedTime ? new Date(f.modifiedTime).toLocaleString() : ''}
+                      {f.size ? ` • ${Math.round(f.size / 1024)} KB` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={restoringDriveId === f.id}
+                    onClick={async () => {
+                      if (!confirm(`Restore database from Google Drive "${f.name}"? A local safety copy of your current database will be saved first.`)) return;
+                      setRestoringDriveId(f.id);
+                      try {
+                        const res = await window.api.googleDriveRestoreBackup(f.id);
+                        if (res?.ok) {
+                          showToast('Database restored from Google Drive! Reloading...', 'success');
+                          setTimeout(() => window.location.reload(), 900);
+                        }
+                      } catch (err: any) {
+                        showToast(err?.message || 'Restore failed.', 'error');
+                      } finally {
+                        setRestoringDriveId(null);
+                      }
+                    }}
+                    className="px-3 py-1 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-lg font-bold text-[11px] shrink-0"
+                  >
+                    {restoringDriveId === f.id ? 'Restoring...' : 'Restore'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Options & Status Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
           <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
             <input
               type="checkbox"
-              checked={gDriveCfg.autoBackupOnClose}
+              checked={gOAuth?.autoBackupOnClose !== false}
               onChange={async (e) => {
-                const res = await window.api.saveGoogleDriveBackupConfig({ autoBackupOnClose: e.target.checked });
-                if (res?.config) setGDriveCfg(res.config);
-                showToast(e.target.checked ? 'Auto-backup on app close enabled.' : 'Auto-backup on app close disabled.', 'info');
+                const next = await window.api.googleAuthSaveConfig({ autoBackupOnClose: e.target.checked });
+                setGOAuth(next);
+                showToast(e.target.checked ? 'Auto-backup to Google Drive on app close enabled.' : 'Auto-backup on app close disabled.', 'info');
               }}
               className="rounded border-slate-300"
             />
             Automatically back up to Google Drive when closing the app
           </label>
           <div className="text-[11px] font-mono text-slate-600">
-            {gDriveCfg.lastStatus === 'error' ? (
-              <span className="text-red-600 font-sans font-bold">Last backup error: {gDriveCfg.lastError}</span>
-            ) : gDriveCfg.lastBackupAt ? (
+            {gOAuth?.lastStatus === 'error' ? (
+              <span className="text-red-600 font-sans font-bold">Last backup error: {gOAuth.lastError}</span>
+            ) : gOAuth?.lastBackupAt ? (
               <span>
-                <strong className="font-sans text-emerald-700">Last backup:</strong>{' '}
-                {new Date(gDriveCfg.lastBackupAt).toLocaleString()}
-                {gDriveCfg.lastBackupSize ? ` (${Math.round(gDriveCfg.lastBackupSize / 1024)} KB)` : ''}
+                <strong className="font-sans text-emerald-700">Last cloud backup:</strong>{' '}
+                {new Date(gOAuth.lastBackupAt).toLocaleString()}
+                {gOAuth.lastBackupSize ? ` (${Math.round(gOAuth.lastBackupSize / 1024)} KB)` : ''}
               </span>
             ) : (
-              <span className="font-sans text-slate-400">No Google Drive backup yet</span>
+              <span className="font-sans text-slate-400">No Google Drive cloud backup yet</span>
             )}
           </div>
-        </div>
-
-        <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[11px] text-slate-600">
-          <strong>Multi-branch tip:</strong> Install <em>Google Drive for Desktop</em> on each branch PC, sign in with that branch's own Google account, and pick its Drive folder above. Backups are saved atomically as <code className="bg-white border border-slate-200 px-1 rounded">school_&lt;branch&gt;_latest.db</code> + daily dated snapshots.
         </div>
       </div>
       </div>
@@ -984,8 +1024,10 @@ export const Settings: React.FC = () => {
                 const next = { ...settings, admin_name: u, security_pin: p };
                 setSettings(next);
                 await window.api.updateSettings(next);
+                await window.api.googleAuthSaveConfig?.({ offlineCredsConfigured: true }).catch(() => {});
                 try {
                   localStorage.setItem('smp_remembered_user', u);
+                  localStorage.setItem('smp_offline_creds_set', '1');
                 } catch {}
                 window.dispatchEvent(new CustomEvent('app:branding-updated', { detail: next }));
                 showToast('Login Username & Password updated!', 'success');

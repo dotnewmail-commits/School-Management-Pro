@@ -119,6 +119,35 @@ export interface GoogleDriveBackupConfig {
   lastBackupSize: number;
   lastStatus: string;
   lastError: string;
+  pendingCloudBackup?: boolean;
+  offlineCredsConfigured?: boolean;
+}
+
+export interface GoogleOAuthState {
+  configured: boolean;
+  connected: boolean;
+  user: {
+    email: string;
+    name?: string;
+    picture?: string;
+  } | null;
+  branchName: string;
+  autoBackupOnClose: boolean;
+  allowedEmails: string;
+  lastBackupAt: string;
+  lastBackupFile: string;
+  lastBackupSize: number;
+  lastStatus: string;
+  lastError: string;
+  pendingCloudBackup?: boolean;
+  offlineCredsConfigured?: boolean;
+}
+
+export interface GoogleDriveBackupFile {
+  id: string;
+  name: string;
+  size: number;
+  modifiedTime: string;
 }
 
 export interface FeeBillSettings {
@@ -495,6 +524,14 @@ declare global {
       backupToGoogleDrive: () => Promise<{ ok: boolean; filePath?: string; latestPath?: string; sizeBytes?: number; error?: string; config?: GoogleDriveBackupConfig }>;
       openGoogleDriveFolder: () => Promise<{ ok: boolean; opened: 'folder' | 'web' }>;
       restoreFromGoogleDrive: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
+      googleAuthGetState: () => Promise<GoogleOAuthState>;
+      googleSignIn: (purpose?: 'login' | 'backup') => Promise<{ ok: boolean; state: GoogleOAuthState }>;
+      googleSignOut: () => Promise<GoogleOAuthState>;
+      googleAuthSaveConfig: (partial: Partial<Pick<GoogleOAuthState, 'branchName' | 'autoBackupOnClose' | 'allowedEmails' | 'offlineCredsConfigured'>>) => Promise<GoogleOAuthState>;
+      googleDriveBackupNow: () => Promise<{ ok: boolean; fileName?: string; latestName?: string; sizeBytes?: number; error?: string; state?: GoogleOAuthState }>;
+      googleDriveListBackups: () => Promise<GoogleDriveBackupFile[]>;
+      googleDriveRestoreBackup: (fileId: string) => Promise<{ ok: boolean; restoredFile?: string; dbPath?: string }>;
+      onGoogleDriveSyncStatus: (cb: (payload: { status: 'syncing' | 'synced' | 'error'; error?: string; sizeBytes?: number; fileName?: string }) => void) => () => void;
       restoreBackup: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
       restoreBackupBuffer: (payload: { base64: string; fileName?: string }) => Promise<{ ok: boolean }>;
       getExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string }) => Promise<any[]>;

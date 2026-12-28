@@ -1,6 +1,7 @@
-const { app, BrowserWindow, ipcMain, dialog, protocol, session, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, session, shell, Menu, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const googleOAuthDrive = require('./google-oauth-drive.cjs');
 const { execFile } = require('child_process');
 const db = require('./db.cjs');
 const studentQueries = require('./student-queries.cjs');
@@ -93,9 +94,10 @@ function createWindow() {
   // When closing the main window, run Google Drive auto-backup (if enabled), close ALL child/popup windows, clear session login, and quit cleanly
   mainWindow.on('close', () => {
     try {
-      const cfg = getGDriveConfig();
-      if (cfg.enabled && cfg.autoBackupOnClose && cfg.driveFolderPath && fs.existsSync(cfg.driveFolderPath)) {
-        runGoogleDriveBackup();
+      const userDataDir = app.getPath('userData');
+      const gState = googleOAuthDrive.loadState(userDataDir, safeStorage);
+      if (gState.connected && gState.autoBackupOnClose) {
+        googleOAuthDrive.backupDatabaseToDrive({ db, userDataDir, safeStorage }).catch(() => {});
       }
     } catch {}
     try {
@@ -773,6 +775,51 @@ function registerIpcHandlers() {
     return { canceled: false, restoredFrom: res.filePaths[0], ...out };
   });
 
+  ipcMain.handle('googleAuth:getState', () => {
+    const userDataDir = app.getPath('userData');
+    const state = googleOAuthDrive.loadState(userDataDir, safeStorage);
+    return googleOAuthDrive.sanitizePublicState(state, userDataDir);
+  });
+
+  ipcMain.handle('googleAuth:signIn', async (_event, purpose = 'login') => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.signInWithGoogle({ userDataDir, safeStorage, shell, purpose });
+  });
+
+  ipcMain.handle('googleAuth:signOut', () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.signOutGoogle(userDataDir, safeStorage);
+  });
+
+  ipcMain.handle('googleAuth:saveConfig', (_event, partial = {}) => {
+    const userDataDir = app.getPath('userData');
+    const cur = googleOAuthDrive.loadState(userDataDir, safeStorage);
+    const next = {
+      ...cur,
+      ...(typeof partial.branchName === 'string' ? { branchName: partial.branchName.trim() || 'Main Branch' } : {}),
+      ...(typeof partial.autoBackupOnClose === 'boolean' ? { autoBackupOnClose: partial.autoBackupOnClose } : {}),
+      ...(typeof partial.allowedEmails === 'string' ? { allowedEmails: partial.allowedEmails } : {}),
+      ...(typeof partial.offlineCredsConfigured === 'boolean' ? { offlineCredsConfigured: partial.offlineCredsConfigured } : {}),
+    };
+    googleOAuthDrive.saveState(userDataDir, next);
+    return googleOAuthDrive.sanitizePublicState(next, userDataDir);
+  });
+
+  ipcMain.handle('googleAuth:backupNow', async () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.backupDatabaseToDrive({ db, userDataDir, safeStorage });
+  });
+
+  ipcMain.handle('googleAuth:listBackups', async () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.listDriveBackups({ userDataDir, safeStorage });
+  });
+
+  ipcMain.handle('googleAuth:restoreBackup', async (_event, fileId) => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId });
+  });
+
   ipcMain.handle('system:restoreBackup', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
     const res = await dialog.showOpenDialog(win, {
@@ -785,6 +832,51 @@ function registerIpcHandlers() {
     const buf = fs.readFileSync(res.filePaths[0]);
     const out = await db.restoreFromBuffer(buf);
     return { canceled: false, restoredFrom: res.filePaths[0], ...out };
+  });
+
+  ipcMain.handle('googleAuth:getState', () => {
+    const userDataDir = app.getPath('userData');
+    const state = googleOAuthDrive.loadState(userDataDir, safeStorage);
+    return googleOAuthDrive.sanitizePublicState(state, userDataDir);
+  });
+
+  ipcMain.handle('googleAuth:signIn', async (_event, purpose = 'login') => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.signInWithGoogle({ userDataDir, safeStorage, shell, purpose });
+  });
+
+  ipcMain.handle('googleAuth:signOut', () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.signOutGoogle(userDataDir, safeStorage);
+  });
+
+  ipcMain.handle('googleAuth:saveConfig', (_event, partial = {}) => {
+    const userDataDir = app.getPath('userData');
+    const cur = googleOAuthDrive.loadState(userDataDir, safeStorage);
+    const next = {
+      ...cur,
+      ...(typeof partial.branchName === 'string' ? { branchName: partial.branchName.trim() || 'Main Branch' } : {}),
+      ...(typeof partial.autoBackupOnClose === 'boolean' ? { autoBackupOnClose: partial.autoBackupOnClose } : {}),
+      ...(typeof partial.allowedEmails === 'string' ? { allowedEmails: partial.allowedEmails } : {}),
+      ...(typeof partial.offlineCredsConfigured === 'boolean' ? { offlineCredsConfigured: partial.offlineCredsConfigured } : {}),
+    };
+    googleOAuthDrive.saveState(userDataDir, next);
+    return googleOAuthDrive.sanitizePublicState(next, userDataDir);
+  });
+
+  ipcMain.handle('googleAuth:backupNow', async () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.backupDatabaseToDrive({ db, userDataDir, safeStorage });
+  });
+
+  ipcMain.handle('googleAuth:listBackups', async () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.listDriveBackups({ userDataDir, safeStorage });
+  });
+
+  ipcMain.handle('googleAuth:restoreBackup', async (_event, fileId) => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId });
   });
 
   ipcMain.handle('system:restoreBackupBuffer', async (_event, payload = {}) => {
@@ -853,6 +945,16 @@ function registerIpcHandlers() {
     triggerAutoUpdateCheck(false);
     infinityFree.pullTeacherAttendanceSafe(db, app.getPath('userData'));
     infinityFree.schedulePortalSync(db, app.getPath('userData'), 1500);
+    googleOAuthDrive.syncPendingDriveBackup({
+      db,
+      userDataDir: app.getPath('userData'),
+      safeStorage,
+      onStatus: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('googleAuth:syncStatus', payload);
+        }
+      },
+    }).catch(() => {});
     return updateState;
   });
   ipcMain.handle('infinity:getConfig', () => infinityFree.loadConfig(app.getPath('userData')));
