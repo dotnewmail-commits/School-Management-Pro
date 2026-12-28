@@ -91,15 +91,11 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
 
-  // When closing the main window, run Google Drive auto-backup (if enabled), close ALL child/popup windows, clear session login, and quit cleanly
-  mainWindow.on('close', () => {
-    try {
-      const userDataDir = app.getPath('userData');
-      const gState = googleOAuthDrive.loadState(userDataDir, safeStorage);
-      if (gState.connected && gState.autoBackupOnClose) {
-        googleOAuthDrive.backupDatabaseToDrive({ db, userDataDir, safeStorage }).catch(() => {});
-      }
-    } catch {}
+  // When closing the main window, wait for Google Drive auto-backup (if enabled & needed) with a safe timeout, then close child windows, clear session login, and quit cleanly
+  let isBackingUpOnClose = false;
+  let allowCloseAfterBackup = false;
+
+  const finishCloseCleanup = () => {
     try {
       session.defaultSession.clearStorageData({ storages: ['sessionstorage'] }).catch(() => {});
     } catch {}
@@ -108,6 +104,170 @@ function createWindow() {
         try { win.destroy(); } catch {}
       }
     }
+  };
+
+  mainWindow.on('close', (event) => {
+    if (allowCloseAfterBackup) {
+      finishCloseCleanup();
+      return;
+    }
+    if (isBackingUpOnClose) {
+      event.preventDefault();
+      return;
+    }
+
+    let shouldUpload = false;
+    let isBlockedByRemote = false;
+    const userDataDir = app.getPath('userData');
+    try {
+      const gState = googleOAuthDrive.loadState(userDataDir, safeStorage);
+      if (gState.connected && gState.autoBackupOnClose) {
+        isBlockedByRemote = Boolean(gState.blockedByNewerRemote);
+        shouldUpload = googleOAuthDrive.needsDriveBackup({ db, userDataDir, safeStorage });
+      }
+    } catch {}
+
+    if (!shouldUpload && !isBlockedByRemote) {
+      finishCloseCleanup();
+      return;
+    }
+
+    event.preventDefault();
+    isBackingUpOnClose = true;
+    const prevTitle = !mainWindow.isDestroyed() ? mainWindow.getTitle() : 'School Management Pro';
+
+    const sendSync = (payload) => {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('googleAuth:syncStatus', payload);
+        }
+      } catch {}
+    };
+
+    const sendNewer = (remote) => {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('googleAuth:newerBackup', remote);
+        }
+      } catch {}
+    };
+
+    const finishAndClose = () => {
+      isBackingUpOnClose = false;
+      allowCloseAfterBackup = true;
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setTitle(prevTitle);
+          finishCloseCleanup();
+          mainWindow.close();
+        }
+      } catch {}
+    };
+
+    const cancelClose = () => {
+      isBackingUpOnClose = false;
+      sendSync({ status: 'error' });
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setTitle(prevTitle);
+        }
+      } catch {}
+    };
+
+    const attemptCloseUpload = async () => {
+      try {
+        if (!mainWindow.isDestroyed()) {
+          mainWindow.setTitle('School Management Pro — Saving Google Drive Backup...');
+        }
+        sendSync({ status: 'closing-upload' });
+
+        const CLOSE_BACKUP_TIMEOUT_MS = 60000;
+        let timer = null;
+        const timeoutPromise = new Promise((resolve) => {
+          timer = setTimeout(
+            () => resolve({ ok: false, timedOut: true, error: 'Upload timed out after 60 seconds. Check your internet connection.' }),
+            CLOSE_BACKUP_TIMEOUT_MS
+          );
+        });
+
+        let res;
+        try {
+          res = await Promise.race([
+            googleOAuthDrive.backupDatabaseToDrive({ db, userDataDir, safeStorage }),
+            timeoutPromise,
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+
+        if (res?.ok) {
+          sendSync({ status: 'synced', ...res });
+          finishAndClose();
+          return;
+        }
+
+        if (res?.conflict && res?.remote) {
+          sendNewer(res.remote);
+          const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+          const choice = await dialog.showMessageBox(win, {
+            type: 'warning',
+            title: 'Newer Backup Found on Another PC',
+            message: 'Another PC uploaded a newer backup for this branch.',
+            detail: `Device: ${res.remote.deviceName || 'Another PC'}\nBackup: ${res.remote.name || 'latest.db'}\n\nGoogle Drive was NOT overwritten. Restore the newer backup first to keep your data in sync.`,
+            buttons: ['Cancel Close & Restore Latest', 'Close Without Uploading'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          if (choice.response === 1) {
+            finishAndClose();
+          } else {
+            cancelClose();
+          }
+          return;
+        }
+
+        const errMsg = res?.error || 'Could not upload backup to Google Drive.';
+        googleOAuthDrive.markPendingCloudBackup(userDataDir, safeStorage, errMsg);
+        const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+        const choice = await dialog.showMessageBox(win, {
+          type: 'warning',
+          title: 'Cloud Backup Not Uploaded Yet',
+          message: 'Please wait — backup has not uploaded to Google Drive yet.',
+          detail: `${errMsg}\n\nYour data is saved safely on this PC. Retry now to upload before closing, or close offline to auto-upload when internet returns.`,
+          buttons: ['Retry Upload', 'Close Offline (Auto-Upload Later)'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (choice.response === 0) {
+          await attemptCloseUpload();
+        } else {
+          finishAndClose();
+        }
+      } catch (err) {
+        const errMsg = err?.message || String(err);
+        googleOAuthDrive.markPendingCloudBackup(userDataDir, safeStorage, errMsg);
+        const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+        const choice = await dialog.showMessageBox(win, {
+          type: 'warning',
+          title: 'Cloud Backup Not Uploaded Yet',
+          message: 'Please wait — backup has not uploaded to Google Drive yet.',
+          detail: errMsg,
+          buttons: ['Retry Upload', 'Close Offline (Auto-Upload Later)'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (choice.response === 0) {
+          await attemptCloseUpload();
+        } else {
+          finishAndClose();
+        }
+      }
+    };
+
+    attemptCloseUpload();
   });
 
   mainWindow.on('closed', () => {
@@ -820,6 +980,11 @@ function registerIpcHandlers() {
     return googleOAuthDrive.restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId });
   });
 
+  ipcMain.handle('googleAuth:checkNewerRemote', async () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.checkNewerRemoteBackup({ userDataDir, safeStorage });
+  });
+
   ipcMain.handle('system:restoreBackup', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
     const res = await dialog.showOpenDialog(win, {
@@ -907,6 +1072,11 @@ function registerIpcHandlers() {
       onStatus: (payload) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('googleAuth:syncStatus', payload);
+        }
+      },
+      onNewerBackup: (remote) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('googleAuth:newerBackup', remote);
         }
       },
     }).catch(() => {});

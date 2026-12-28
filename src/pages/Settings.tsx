@@ -699,7 +699,12 @@ export const Settings: React.FC = () => {
                     Not Signed In
                   </span>
                 )}
-                {gOAuth?.connected && gOAuth?.pendingCloudBackup && (
+                {gOAuth?.connected && gOAuth?.blockedByNewerRemote && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                    Newer Backup on Drive — Restore First
+                  </span>
+                )}
+                {gOAuth?.connected && gOAuth?.pendingCloudBackup && !gOAuth?.blockedByNewerRemote && (
                   <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
                     Pending Upload (Auto-syncs when online)
                   </span>
@@ -747,6 +752,9 @@ export const Settings: React.FC = () => {
                         showToast(`Backed up to Google Drive!${kb}`, 'success');
                         const list = await window.api.googleDriveListBackups().catch(() => []);
                         if (Array.isArray(list)) setDriveBackups(list);
+                      } else if (res?.conflict && res?.remote) {
+                        window.dispatchEvent(new CustomEvent('app:newer-remote-backup', { detail: res.remote }));
+                        showToast(res.error || 'Newer backup found on another PC — restore it first!', 'error');
                       } else {
                         showToast(res?.error || 'Could not back up to Google Drive.', 'error');
                       }

@@ -139,6 +139,18 @@ export interface GoogleOAuthState {
   lastError: string;
   pendingCloudBackup?: boolean;
   offlineCredsConfigured?: boolean;
+  deviceId?: string;
+  lastSyncedRemoteTime?: string;
+  blockedByNewerRemote?: boolean;
+}
+
+export interface GoogleRemoteBackupInfo {
+  id: string;
+  name: string;
+  size: number;
+  modifiedTime: string;
+  deviceName?: string;
+  deviceId?: string;
 }
 
 export interface GoogleDriveBackupFile {
@@ -526,10 +538,12 @@ declare global {
       googleSignIn: (purpose?: 'login' | 'backup') => Promise<{ ok: boolean; state: GoogleOAuthState }>;
       googleSignOut: () => Promise<GoogleOAuthState>;
       googleAuthSaveConfig: (partial: Partial<Pick<GoogleOAuthState, 'branchName' | 'autoBackupOnClose' | 'allowedEmails' | 'offlineCredsConfigured'>>) => Promise<GoogleOAuthState>;
-      googleDriveBackupNow: () => Promise<{ ok: boolean; fileName?: string; latestName?: string; sizeBytes?: number; error?: string; state?: GoogleOAuthState }>;
+      googleDriveBackupNow: () => Promise<{ ok: boolean; conflict?: boolean; remote?: GoogleRemoteBackupInfo; fileName?: string; latestName?: string; sizeBytes?: number; error?: string; state?: GoogleOAuthState }>;
       googleDriveListBackups: () => Promise<GoogleDriveBackupFile[]>;
-      googleDriveRestoreBackup: (fileId: string) => Promise<{ ok: boolean; restoredFile?: string; dbPath?: string }>;
-      onGoogleDriveSyncStatus: (cb: (payload: { status: 'syncing' | 'synced' | 'error'; error?: string; sizeBytes?: number; fileName?: string }) => void) => () => void;
+      googleDriveRestoreBackup: (fileId: string) => Promise<{ ok: boolean; restoredFile?: string; dbPath?: string; state?: GoogleOAuthState }>;
+      googleCheckNewerRemote: () => Promise<{ hasNewer: boolean; remote?: GoogleRemoteBackupInfo; state?: GoogleOAuthState }>;
+      onGoogleDriveSyncStatus: (cb: (payload: { status: 'syncing' | 'closing-upload' | 'synced' | 'error'; error?: string; sizeBytes?: number; fileName?: string }) => void) => () => void;
+      onGoogleNewerBackup: (cb: (remote: GoogleRemoteBackupInfo) => void) => () => void;
       restoreBackup: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
       restoreBackupBuffer: (payload: { base64: string; fileName?: string }) => Promise<{ ok: boolean }>;
       getExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string }) => Promise<any[]>;

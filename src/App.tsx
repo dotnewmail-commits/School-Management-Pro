@@ -171,12 +171,42 @@ export default function App() {
   const [fontSize, setFontSize] = useState<AppFontSize>(() => getSavedFontSize());
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [driveSyncStatus, setDriveSyncStatus] = useState<'idle' | 'pending' | 'syncing' | 'synced' | 'error'>('idle');
+  const [closingUpload, setClosingUpload] = useState(false);
+  const [newerRemoteBackup, setNewerRemoteBackup] = useState<{
+    id: string;
+    name: string;
+    size: number;
+    modifiedTime: string;
+    deviceName?: string;
+  } | null>(null);
+  const [restoringRemoteModal, setRestoringRemoteModal] = useState(false);
   const branding = useSchoolBranding();
 
   useEffect(() => {
-    window.api.googleAuthGetState?.().then((st) => {
-      if (st?.connected && st?.pendingCloudBackup) {
+    if (!isUnlocked) return;
+    window.api.googleCheckNewerRemote?.().then((res) => {
+      if (res?.hasNewer && res?.remote) {
+        setNewerRemoteBackup(res.remote);
         setDriveSyncStatus('pending');
+      }
+    }).catch(() => {});
+  }, [isUnlocked]);
+
+  useEffect(() => {
+    const checkRemote = () => {
+      window.api.googleCheckNewerRemote?.().then((res) => {
+        if (res?.hasNewer && res?.remote) {
+          setNewerRemoteBackup(res.remote);
+        }
+      }).catch(() => {});
+    };
+
+    window.api.googleAuthGetState?.().then((st) => {
+      if (st?.connected) {
+        if (st.pendingCloudBackup || st.blockedByNewerRemote) {
+          setDriveSyncStatus('pending');
+        }
+        checkRemote();
       }
     }).catch(() => {});
 
@@ -187,26 +217,52 @@ export default function App() {
         clearTimeout(clearTimer);
         clearTimer = null;
       }
-      if (payload.status === 'syncing') {
+      if (payload.status === 'closing-upload') {
+        setClosingUpload(true);
+        setDriveSyncStatus('syncing');
+      } else if (payload.status === 'syncing') {
         setDriveSyncStatus('syncing');
         showToast('Internet connected — updating Google Drive backup...', 'info');
       } else if (payload.status === 'synced') {
+        setClosingUpload(false);
         setDriveSyncStatus('synced');
         showToast('Google Drive backup updated!', 'success');
         clearTimer = setTimeout(() => setDriveSyncStatus('idle'), 6000);
       } else if (payload.status === 'error') {
+        setClosingUpload(false);
         setDriveSyncStatus('error');
         showToast('Cloud backup could not finish — will retry automatically when online.', 'error');
       }
     });
 
-    const handleOnline = () => setIsOnline(true);
+    const unsubNewer = window.api.onGoogleNewerBackup?.((remote) => {
+      if (remote?.id) {
+        setClosingUpload(false);
+        setNewerRemoteBackup(remote);
+        setDriveSyncStatus('pending');
+      }
+    });
+
+    const onCustomNewer = (e: any) => {
+      if (e?.detail?.id) {
+        setNewerRemoteBackup(e.detail);
+        setDriveSyncStatus('pending');
+      }
+    };
+    window.addEventListener('app:newer-remote-backup', onCustomNewer);
+
+    const handleOnline = () => {
+      setIsOnline(true);
+      checkRemote();
+    };
     const handleOffline = () => setIsOnline(false);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
       if (clearTimer) clearTimeout(clearTimer);
       if (typeof unsubSync === 'function') unsubSync();
+      if (typeof unsubNewer === 'function') unsubNewer();
+      window.removeEventListener('app:newer-remote-backup', onCustomNewer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -1091,6 +1147,81 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* Closing Backup Upload Overlay */}
+      {closingUpload && (
+        <div className="fixed inset-0 z-[10000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-sky-200 p-7 text-center space-y-4">
+            <div className="w-16 h-16 rounded-2xl bg-sky-50 border border-sky-200 text-sky-600 flex items-center justify-center mx-auto">
+              <RefreshCw className="w-8 h-8 animate-spin" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-xl font-extrabold text-slate-900">Uploading Backup to Google Drive</h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Please wait while your latest <strong>school.db</strong> backup is saved to Google Drive. The app will close automatically once the upload finishes.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Newer Backup Found on Another PC Modal */}
+      {newerRemoteBackup && !closingUpload && (
+        <div className="fixed inset-0 z-[9995] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-amber-200 p-7 text-center space-y-4">
+            <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+              <Cloud className="w-8 h-8" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-xl font-extrabold text-slate-900">Newer Backup Found on Google Drive</h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Another PC using this account saved a newer backup for this branch. Restore it first before continuing so you do not overwrite newer work.
+              </p>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-left text-xs space-y-1">
+              <div><strong className="text-slate-700">From PC:</strong> <span className="font-semibold text-slate-900">{newerRemoteBackup.deviceName || 'Another PC'}</span></div>
+              <div><strong className="text-slate-700">File:</strong> <span className="font-mono text-slate-800 break-all">{newerRemoteBackup.name}</span></div>
+              <div>
+                <strong className="text-slate-700">Saved:</strong>{' '}
+                {newerRemoteBackup.modifiedTime ? new Date(newerRemoteBackup.modifiedTime).toLocaleString() : '—'}
+                {newerRemoteBackup.size ? ` (${Math.round(newerRemoteBackup.size / 1024)} KB)` : ''}
+              </div>
+            </div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={restoringRemoteModal}
+                onClick={async () => {
+                  setRestoringRemoteModal(true);
+                  try {
+                    const res = await window.api.googleDriveRestoreBackup(newerRemoteBackup.id);
+                    if (res?.ok) {
+                      showToast('Latest backup restored from Google Drive! Reloading...', 'success');
+                      setNewerRemoteBackup(null);
+                      setTimeout(() => window.location.reload(), 800);
+                    }
+                  } catch (err: any) {
+                    showToast(err?.message || 'Failed to restore latest backup.', 'error');
+                  } finally {
+                    setRestoringRemoteModal(false);
+                  }
+                }}
+                className="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-extrabold shadow-sm transition"
+              >
+                {restoringRemoteModal ? 'Restoring Latest Backup...' : 'Restore Latest Backup Now'}
+              </button>
+              <button
+                type="button"
+                disabled={restoringRemoteModal}
+                onClick={() => setNewerRemoteBackup(null)}
+                className="w-full py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition"
+              >
+                Later (Keep Cloud Upload Blocked Until Restored)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ToastContainer />
     </div>
   );

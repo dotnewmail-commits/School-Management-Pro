@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
 
 const SCOPES = [
@@ -91,6 +92,11 @@ function loadState(userDataDir, safeStorage) {
     lastError: '',
     pendingCloudBackup: false,
     offlineCredsConfigured: false,
+    deviceId: '',
+    lastSyncedRemoteTime: '',
+    lastRemoteBackupId: '',
+    lastRemoteDeviceId: '',
+    blockedByNewerRemote: false,
     accessTokenEnc: '',
     refreshTokenEnc: '',
     expiresAt: 0,
@@ -129,6 +135,9 @@ function sanitizePublicState(state, userDataDir) {
     lastError: state.lastError || '',
     pendingCloudBackup: Boolean(state.pendingCloudBackup),
     offlineCredsConfigured: Boolean(state.offlineCredsConfigured),
+    deviceId: state.deviceId || '',
+    lastSyncedRemoteTime: state.lastSyncedRemoteTime || '',
+    blockedByNewerRemote: Boolean(state.blockedByNewerRemote),
   };
 }
 
@@ -375,7 +384,54 @@ async function ensureDriveBackupFolder(accessToken) {
   return createJson.id;
 }
 
-async function upsertDriveFile(accessToken, folderId, fileName, fileBuffer) {
+function getOrCreateDeviceId(userDataDir, safeStorage) {
+  const cur = loadState(userDataDir, safeStorage);
+  if (cur.deviceId) return cur.deviceId;
+  const id = crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex');
+  saveState(userDataDir, { ...cur, deviceId: id });
+  return id;
+}
+
+function isRemoteNewerFromOtherPc(remote, cur) {
+  if (!remote || !remote.id) return false;
+  const remoteDev = String(remote.appProperties?.deviceId || '');
+  if (remoteDev && cur.deviceId && remoteDev === cur.deviceId) return false;
+  const remoteMs = remote.modifiedTime ? new Date(remote.modifiedTime).getTime() : 0;
+  const syncedMs = cur.lastSyncedRemoteTime
+    ? new Date(cur.lastSyncedRemoteTime).getTime()
+    : (cur.lastBackupAt ? new Date(cur.lastBackupAt).getTime() : 0);
+  if (!syncedMs) return true;
+  return remoteMs > syncedMs + 2000;
+}
+
+function formatRemoteInfo(remote) {
+  if (!remote) return null;
+  return {
+    id: remote.id,
+    name: remote.name || '',
+    size: Number(remote.size) || 0,
+    modifiedTime: remote.modifiedTime || '',
+    deviceName: remote.appProperties?.deviceName || 'Another PC',
+    deviceId: remote.appProperties?.deviceId || '',
+  };
+}
+
+async function getDriveLatestBranchFile(accessToken, folderId, branchName) {
+  const slug = slugBranch(branchName);
+  const fileName = `school_${slug}_latest.db`;
+  const q = encodeURIComponent(`name='${fileName}' and '${folderId}' in parents and trashed=false`);
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,size,modifiedTime,appProperties)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error?.message || 'Failed to inspect Google Drive backup metadata.');
+  }
+  return json.files?.[0] || null;
+}
+
+async function upsertDriveFile(accessToken, folderId, fileName, fileBuffer, appProperties = null) {
   const q = encodeURIComponent(`name='${fileName}' and '${folderId}' in parents and trashed=false`);
   const searchRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -385,8 +441,8 @@ async function upsertDriveFile(accessToken, folderId, fileName, fileBuffer) {
 
   const boundary = `smp_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const metadata = existingId
-    ? { name: fileName }
-    : { name: fileName, parents: [folderId] };
+    ? { name: fileName, ...(appProperties ? { appProperties } : {}) }
+    : { name: fileName, parents: [folderId], ...(appProperties ? { appProperties } : {}) };
 
   const headerPart = Buffer.from(
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
@@ -397,8 +453,8 @@ async function upsertDriveFile(accessToken, folderId, fileName, fileBuffer) {
   const bodyBuffer = Buffer.concat([headerPart, fileBuffer, footerPart]);
 
   const url = existingId
-    ? `https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=multipart&fields=id,name,size,modifiedTime`
-    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime`;
+    ? `https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=multipart&fields=id,name,size,modifiedTime,appProperties`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime,appProperties`;
 
   const uploadRes = await fetch(url, {
     method: existingId ? 'PATCH' : 'POST',
@@ -415,10 +471,58 @@ async function upsertDriveFile(accessToken, folderId, fileName, fileBuffer) {
   return uploadJson;
 }
 
-async function backupDatabaseToDrive({ db, userDataDir, safeStorage }) {
-  const cur = loadState(userDataDir, safeStorage);
+async function checkNewerRemoteBackup({ userDataDir, safeStorage }) {
+  const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
+  const cur = { ...loadState(userDataDir, safeStorage), deviceId };
+  if (!cur.connected || !cur.user?.email) return { hasNewer: false };
+  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  const folderId = await ensureDriveBackupFolder(accessToken);
+  const remote = await getDriveLatestBranchFile(accessToken, folderId, cur.branchName);
+  if (isRemoteNewerFromOtherPc(remote, cur)) {
+    const updated = { ...cur, blockedByNewerRemote: true };
+    saveState(userDataDir, updated);
+    return {
+      hasNewer: true,
+      remote: formatRemoteInfo(remote),
+      state: sanitizePublicState(updated, userDataDir),
+    };
+  }
+  if (cur.blockedByNewerRemote) {
+    const updated = { ...cur, blockedByNewerRemote: false };
+    saveState(userDataDir, updated);
+    return { hasNewer: false, state: sanitizePublicState(updated, userDataDir) };
+  }
+  return { hasNewer: false, state: sanitizePublicState(cur, userDataDir) };
+}
+
+async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwrite = false }) {
+  const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
+  const cur = { ...loadState(userDataDir, safeStorage), deviceId };
   try {
     const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+    const folderId = await ensureDriveBackupFolder(accessToken);
+
+    if (!forceOverwrite) {
+      const existingRemote = await getDriveLatestBranchFile(accessToken, folderId, cur.branchName);
+      if (isRemoteNewerFromOtherPc(existingRemote, cur)) {
+        const msg = `Newer backup found from ${existingRemote.appProperties?.deviceName || 'another PC'}. Restore it first before uploading.`;
+        const updated = {
+          ...cur,
+          blockedByNewerRemote: true,
+          lastStatus: 'error',
+          lastError: msg,
+        };
+        saveState(userDataDir, updated);
+        return {
+          ok: false,
+          conflict: true,
+          remote: formatRemoteInfo(existingRemote),
+          error: msg,
+          state: sanitizePublicState(updated, userDataDir),
+        };
+      }
+    }
+
     const snap = db.backupNow();
     if (!snap.dbPath || !fs.existsSync(snap.dbPath)) {
       throw new Error('Source database (school.db) not found.');
@@ -428,14 +532,18 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage }) {
       throw new Error('Source database is empty.');
     }
 
-    const folderId = await ensureDriveBackupFolder(accessToken);
     const slug = slugBranch(cur.branchName);
     const today = new Date().toISOString().slice(0, 10);
     const latestName = `school_${slug}_latest.db`;
     const dailyName = `school_${slug}_${today}.db`;
+    const appProperties = {
+      deviceId,
+      deviceName: String(os.hostname() || 'School PC').slice(0, 64),
+      branchSlug: slug,
+    };
 
-    await upsertDriveFile(accessToken, folderId, latestName, buf);
-    const dailyMeta = await upsertDriveFile(accessToken, folderId, dailyName, buf);
+    const latestMeta = await upsertDriveFile(accessToken, folderId, latestName, buf, appProperties);
+    const dailyMeta = await upsertDriveFile(accessToken, folderId, dailyName, buf, appProperties);
 
     const nowIso = new Date().toISOString();
     const updated = {
@@ -446,6 +554,10 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage }) {
       lastStatus: 'ok',
       lastError: '',
       pendingCloudBackup: false,
+      blockedByNewerRemote: false,
+      lastSyncedRemoteTime: latestMeta.modifiedTime || nowIso,
+      lastRemoteBackupId: latestMeta.id || '',
+      lastRemoteDeviceId: deviceId,
     };
     saveState(userDataDir, updated);
     return {
@@ -463,32 +575,64 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage }) {
   }
 }
 
-let pendingSyncInFlight = false;
-async function syncPendingDriveBackup({ db, userDataDir, safeStorage, onStatus }) {
-  if (pendingSyncInFlight) return { skipped: true, reason: 'in-flight' };
+function needsDriveBackup({ db, userDataDir, safeStorage }) {
   const cur = loadState(userDataDir, safeStorage);
-  if (!cur.connected || !cur.user?.email) return { skipped: true, reason: 'not-connected' };
-
-  let shouldSync = Boolean(cur.pendingCloudBackup);
-  if (!shouldSync && cur.autoBackupOnClose !== false && db?.getDbPath) {
+  if (!cur.connected || !cur.user?.email) return false;
+  if (cur.pendingCloudBackup) return true;
+  if (cur.autoBackupOnClose !== false && db?.getDbPath) {
     try {
       const dbPath = db.getDbPath();
       if (dbPath && fs.existsSync(dbPath)) {
         const mtime = fs.statSync(dbPath).mtimeMs;
         const lastMs = cur.lastBackupAt ? new Date(cur.lastBackupAt).getTime() : 0;
-        if (!lastMs || mtime > lastMs + 5000) {
-          shouldSync = true;
-        }
+        if (!lastMs || mtime > lastMs + 5000) return true;
       }
     } catch {}
   }
+  return false;
+}
 
-  if (!shouldSync) return { skipped: true, reason: 'up-to-date' };
+function markPendingCloudBackup(userDataDir, safeStorage, reason = '') {
+  try {
+    const cur = loadState(userDataDir, safeStorage);
+    const updated = {
+      ...cur,
+      pendingCloudBackup: true,
+      ...(reason ? { lastStatus: 'error', lastError: String(reason) } : {}),
+    };
+    saveState(userDataDir, updated);
+    return sanitizePublicState(updated, userDataDir);
+  } catch {
+    return null;
+  }
+}
+
+let pendingSyncInFlight = false;
+async function syncPendingDriveBackup({ db, userDataDir, safeStorage, onStatus, onNewerBackup }) {
+  if (pendingSyncInFlight) return { skipped: true, reason: 'in-flight' };
+  const cur = loadState(userDataDir, safeStorage);
+  if (!cur.connected || !cur.user?.email) return { skipped: true, reason: 'not-connected' };
 
   pendingSyncInFlight = true;
   try {
+    try {
+      const check = await checkNewerRemoteBackup({ userDataDir, safeStorage });
+      if (check?.hasNewer) {
+        onNewerBackup?.(check.remote);
+        return { skipped: true, reason: 'newer-remote', remote: check.remote };
+      }
+    } catch {}
+
+    if (!needsDriveBackup({ db, userDataDir, safeStorage })) {
+      return { skipped: true, reason: 'up-to-date' };
+    }
+
     onStatus?.({ status: 'syncing' });
     const res = await backupDatabaseToDrive({ db, userDataDir, safeStorage });
+    if (res?.conflict && res?.remote) {
+      onNewerBackup?.(res.remote);
+      return res;
+    }
     onStatus?.({ status: res.ok ? 'synced' : 'error', ...res });
     return res;
   } finally {
@@ -512,16 +656,26 @@ async function listDriveBackups({ userDataDir, safeStorage }) {
 }
 
 async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) {
+  const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
+  const cur = { ...loadState(userDataDir, safeStorage), deviceId };
   const accessToken = await getValidAccessToken(userDataDir, safeStorage);
   let targetId = fileId;
-  let targetName = '';
+  let targetMeta = null;
   if (!targetId) {
     const files = await listDriveBackups({ userDataDir, safeStorage });
     if (files.length === 0) {
       throw new Error('No .db backup files found in your Google Drive "School Management Pro Backups" folder.');
     }
     targetId = files[0].id;
-    targetName = files[0].name;
+    targetMeta = files[0];
+  } else {
+    try {
+      const mRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?fields=id,name,size,modifiedTime,appProperties`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      if (mRes.ok) targetMeta = await mRes.json();
+    } catch {}
   }
 
   const dlRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?alt=media`, {
@@ -533,7 +687,23 @@ async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) 
   const arrBuf = await dlRes.arrayBuffer();
   const buf = Buffer.from(arrBuf);
   const out = await db.restoreFromBuffer(buf);
-  return { ok: true, restoredFile: targetName || targetId, ...out };
+
+  const nowIso = new Date().toISOString();
+  const updated = {
+    ...cur,
+    lastBackupAt: nowIso,
+    lastBackupFile: targetMeta?.name || targetId,
+    lastBackupSize: buf.length,
+    lastStatus: 'ok',
+    lastError: '',
+    pendingCloudBackup: false,
+    blockedByNewerRemote: false,
+    lastSyncedRemoteTime: targetMeta?.modifiedTime || nowIso,
+    lastRemoteBackupId: targetMeta?.id || targetId,
+    lastRemoteDeviceId: targetMeta?.appProperties?.deviceId || '',
+  };
+  saveState(userDataDir, updated);
+  return { ok: true, restoredFile: targetMeta?.name || targetId, state: sanitizePublicState(updated, userDataDir), ...out };
 }
 
 function signOutGoogle(userDataDir, safeStorage) {
@@ -559,6 +729,10 @@ module.exports = {
   signInWithGoogle,
   signOutGoogle,
   backupDatabaseToDrive,
+  checkNewerRemoteBackup,
+  isRemoteNewerFromOtherPc,
+  needsDriveBackup,
+  markPendingCloudBackup,
   syncPendingDriveBackup,
   listDriveBackups,
   restoreBackupFromDrive,

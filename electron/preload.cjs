@@ -140,10 +140,16 @@ contextBridge.exposeInMainWorld('api', {
   googleDriveBackupNow: () => ipcRenderer.invoke('googleAuth:backupNow'),
   googleDriveListBackups: () => ipcRenderer.invoke('googleAuth:listBackups'),
   googleDriveRestoreBackup: (fileId) => ipcRenderer.invoke('googleAuth:restoreBackup', fileId),
+  googleCheckNewerRemote: () => ipcRenderer.invoke('googleAuth:checkNewerRemote'),
   onGoogleDriveSyncStatus: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('googleAuth:syncStatus', handler);
     return () => ipcRenderer.removeListener('googleAuth:syncStatus', handler);
+  },
+  onGoogleNewerBackup: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('googleAuth:newerBackup', handler);
+    return () => ipcRenderer.removeListener('googleAuth:newerBackup', handler);
   },
   restoreBackup: () => ipcRenderer.invoke('system:restoreBackup'),
   restoreBackupBuffer: (payload) => ipcRenderer.invoke('system:restoreBackupBuffer', payload),
