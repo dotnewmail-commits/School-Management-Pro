@@ -12,6 +12,8 @@ const SCOPES = [
 ].join(' ');
 
 const DRIVE_FOLDER_NAME = 'School Management Pro Backups';
+const SESSION_LOCK_FILE = 'active_session_lock.json';
+const SESSION_LOCK_TTL_MS = 5 * 60 * 1000;
 
 function base64Url(buf) {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
@@ -706,6 +708,189 @@ async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) 
   return { ok: true, restoredFile: targetMeta?.name || targetId, state: sanitizePublicState(updated, userDataDir), ...out };
 }
 
+function isSessionLockActiveFromOtherPc(lockObj, myDeviceId, nowMs = Date.now()) {
+  if (!lockObj || lockObj.released) return false;
+  if (lockObj.deviceId && myDeviceId && String(lockObj.deviceId) === String(myDeviceId)) return false;
+  const lastMs = lockObj.lastHeartbeatAt ? new Date(lockObj.lastHeartbeatAt).getTime() : 0;
+  if (!lastMs || Number.isNaN(lastMs)) return false;
+  return (nowMs - lastMs) < SESSION_LOCK_TTL_MS;
+}
+
+async function readDriveSessionLock(accessToken, folderId) {
+  const q = encodeURIComponent(`name='${SESSION_LOCK_FILE}' and '${folderId}' in parents and trashed=false`);
+  const listRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const listJson = await listRes.json();
+  if (!listRes.ok) {
+    throw new Error(listJson.error?.message || 'Failed to check Google Drive session lock.');
+  }
+  const file = listJson.files?.[0];
+  if (!file?.id) return { fileId: null, lock: null };
+  const dlRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!dlRes.ok) return { fileId: file.id, lock: null };
+  try {
+    const lock = await dlRes.json();
+    return { fileId: file.id, lock };
+  } catch {
+    return { fileId: file.id, lock: null };
+  }
+}
+
+async function writeDriveSessionLock(accessToken, folderId, existingFileId, payload) {
+  const boundary = `smp_lock_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const metadata = existingFileId
+    ? { name: SESSION_LOCK_FILE }
+    : { name: SESSION_LOCK_FILE, parents: [folderId] };
+  const jsonBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+  const headerPart = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+    'utf8'
+  );
+  const footerPart = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+  const bodyBuffer = Buffer.concat([headerPart, jsonBuf, footerPart]);
+
+  const url = existingFileId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=multipart&fields=id,name,modifiedTime`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime`;
+
+  const res = await fetch(url, {
+    method: existingFileId ? 'PATCH' : 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+    },
+    body: bodyBuffer,
+  });
+  const json = await res.json();
+  if (!res.ok || !json.id) {
+    throw new Error(json.error?.message || 'Failed to update session lock on Google Drive.');
+  }
+  return json;
+}
+
+async function acquireSessionLock({ userDataDir, safeStorage, force = false }) {
+  const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
+  const cur = { ...loadState(userDataDir, safeStorage), deviceId };
+  if (!cur.connected || !cur.user?.email) return { ok: true, skipped: true };
+
+  try {
+    const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+    const folderId = await ensureDriveBackupFolder(accessToken);
+    const { fileId, lock } = await readDriveSessionLock(accessToken, folderId);
+
+    if (!force && isSessionLockActiveFromOtherPc(lock, deviceId)) {
+      return {
+        ok: false,
+        lockedByOther: true,
+        lock: {
+          deviceId: lock.deviceId || '',
+          deviceName: lock.deviceName || 'Another PC',
+          userEmail: lock.userEmail || cur.user.email,
+          branchName: lock.branchName || '',
+          startedAt: lock.startedAt || '',
+          lastHeartbeatAt: lock.lastHeartbeatAt || '',
+        },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const sameDevice = lock && String(lock.deviceId || '') === String(deviceId) && !lock.released;
+    const payload = {
+      deviceId,
+      deviceName: String(os.hostname() || 'School PC').slice(0, 64),
+      userEmail: cur.user.email,
+      branchName: cur.branchName || 'Main Branch',
+      startedAt: sameDevice && lock.startedAt ? lock.startedAt : nowIso,
+      lastHeartbeatAt: nowIso,
+      released: false,
+    };
+    await writeDriveSessionLock(accessToken, folderId, fileId, payload);
+    return { ok: true, lock: payload };
+  } catch (err) {
+    return { ok: true, offline: true, error: String(err?.message || err) };
+  }
+}
+
+async function heartbeatSessionLock({ userDataDir, safeStorage }) {
+  const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
+  const cur = { ...loadState(userDataDir, safeStorage), deviceId };
+  if (!cur.connected || !cur.user?.email) return { ok: true, skipped: true };
+
+  try {
+    const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+    const folderId = await ensureDriveBackupFolder(accessToken);
+    const { fileId, lock } = await readDriveSessionLock(accessToken, folderId);
+
+    if (isSessionLockActiveFromOtherPc(lock, deviceId)) {
+      const updated = { ...cur, blockedByNewerRemote: true };
+      saveState(userDataDir, updated);
+      return {
+        ok: false,
+        takenOver: true,
+        lock: {
+          deviceId: lock.deviceId || '',
+          deviceName: lock.deviceName || 'Another PC',
+          userEmail: lock.userEmail || cur.user.email,
+          branchName: lock.branchName || '',
+          startedAt: lock.startedAt || '',
+          lastHeartbeatAt: lock.lastHeartbeatAt || '',
+        },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const sameDevice = lock && String(lock.deviceId || '') === String(deviceId) && !lock.released;
+    const payload = {
+      deviceId,
+      deviceName: String(os.hostname() || 'School PC').slice(0, 64),
+      userEmail: cur.user.email,
+      branchName: cur.branchName || 'Main Branch',
+      startedAt: sameDevice && lock.startedAt ? lock.startedAt : nowIso,
+      lastHeartbeatAt: nowIso,
+      released: false,
+    };
+    await writeDriveSessionLock(accessToken, folderId, fileId, payload);
+    return { ok: true, lock: payload };
+  } catch (err) {
+    return { ok: true, offline: true, error: String(err?.message || err) };
+  }
+}
+
+async function releaseSessionLock({ userDataDir, safeStorage }) {
+  const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
+  const cur = { ...loadState(userDataDir, safeStorage), deviceId };
+  if (!cur.connected || !cur.user?.email) return { ok: true, skipped: true };
+
+  try {
+    const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+    const folderId = await ensureDriveBackupFolder(accessToken);
+    const { fileId, lock } = await readDriveSessionLock(accessToken, folderId);
+    if (!fileId) return { ok: true };
+    if (lock?.deviceId && String(lock.deviceId) !== String(deviceId) && !lock.released) {
+      return { ok: true, skipped: true, reason: 'owned-by-other-pc' };
+    }
+    const nowIso = new Date().toISOString();
+    await writeDriveSessionLock(accessToken, folderId, fileId, {
+      ...(lock || {}),
+      deviceId,
+      deviceName: String(os.hostname() || 'School PC').slice(0, 64),
+      userEmail: cur.user.email,
+      branchName: cur.branchName || 'Main Branch',
+      lastHeartbeatAt: nowIso,
+      releasedAt: nowIso,
+      released: true,
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, offline: true, error: String(err?.message || err) };
+  }
+}
+
 function signOutGoogle(userDataDir, safeStorage) {
   const cur = loadState(userDataDir, safeStorage);
   const next = {
@@ -731,6 +916,10 @@ module.exports = {
   backupDatabaseToDrive,
   checkNewerRemoteBackup,
   isRemoteNewerFromOtherPc,
+  isSessionLockActiveFromOtherPc,
+  acquireSessionLock,
+  heartbeatSessionLock,
+  releaseSessionLock,
   needsDriveBackup,
   markPendingCloudBackup,
   syncPendingDriveBackup,

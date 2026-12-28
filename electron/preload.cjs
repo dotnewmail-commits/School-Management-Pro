@@ -141,6 +141,9 @@ contextBridge.exposeInMainWorld('api', {
   googleDriveListBackups: () => ipcRenderer.invoke('googleAuth:listBackups'),
   googleDriveRestoreBackup: (fileId) => ipcRenderer.invoke('googleAuth:restoreBackup', fileId),
   googleCheckNewerRemote: () => ipcRenderer.invoke('googleAuth:checkNewerRemote'),
+  googleAcquireSessionLock: (opts) => ipcRenderer.invoke('googleAuth:acquireSessionLock', opts),
+  googleHeartbeatSessionLock: () => ipcRenderer.invoke('googleAuth:heartbeatSessionLock'),
+  googleReleaseSessionLock: () => ipcRenderer.invoke('googleAuth:releaseSessionLock'),
   onGoogleDriveSyncStatus: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('googleAuth:syncStatus', handler);

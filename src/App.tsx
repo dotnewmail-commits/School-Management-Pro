@@ -141,22 +141,11 @@ export default function App() {
     try {
       if (isStandaloneSubWindow) return true;
       if (localStorage.getItem('smp_login_required') === '0') return true;
-      return sessionStorage.getItem('smp_unlocked') === '1';
+      return localStorage.getItem('smp_unlocked') === '1' || sessionStorage.getItem('smp_unlocked') === '1';
     } catch {
       return false;
     }
   });
-
-  useEffect(() => {
-    if (isStandaloneSubWindow) return;
-    const onUnload = () => {
-      try {
-        sessionStorage.removeItem('smp_unlocked');
-      } catch {}
-    };
-    window.addEventListener('beforeunload', onUnload);
-    return () => window.removeEventListener('beforeunload', onUnload);
-  }, []);
   const [liveUpdateState, setLiveUpdateState] = useState<any>(null);
   const isMandatoryUpdateLocked =
     liveUpdateState?.status === 'available' ||
@@ -180,16 +169,52 @@ export default function App() {
     deviceName?: string;
   } | null>(null);
   const [restoringRemoteModal, setRestoringRemoteModal] = useState(false);
+  const [sessionLockedByOther, setSessionLockedByOther] = useState<{
+    deviceName?: string;
+    userEmail?: string;
+    branchName?: string;
+    lastHeartbeatAt?: string;
+  } | null>(null);
+  const [checkingSessionLock, setCheckingSessionLock] = useState(false);
   const branding = useSchoolBranding();
 
   useEffect(() => {
-    if (!isUnlocked) return;
+    if (!isUnlocked || isStandaloneSubWindow) return;
+
+    const acquireLock = () => {
+      window.api.googleAcquireSessionLock?.().then((res) => {
+        if (res && res.ok === false && res.lockedByOther && res.lock) {
+          setSessionLockedByOther(res.lock);
+          setDriveSyncStatus('pending');
+        } else if (res?.ok) {
+          setSessionLockedByOther(null);
+        }
+      }).catch(() => {});
+    };
+
+    acquireLock();
     window.api.googleCheckNewerRemote?.().then((res) => {
       if (res?.hasNewer && res?.remote) {
         setNewerRemoteBackup(res.remote);
         setDriveSyncStatus('pending');
       }
     }).catch(() => {});
+
+    const hbTimer = setInterval(() => {
+      window.api.googleHeartbeatSessionLock?.().then((res) => {
+        if (res && res.ok === false && res.takenOver && res.lock) {
+          setSessionLockedByOther(res.lock);
+          setDriveSyncStatus('pending');
+        }
+      }).catch(() => {});
+    }, 60 * 1000);
+
+    const onOnlineLock = () => acquireLock();
+    window.addEventListener('online', onOnlineLock);
+    return () => {
+      clearInterval(hbTimer);
+      window.removeEventListener('online', onOnlineLock);
+    };
   }, [isUnlocked]);
 
   useEffect(() => {
@@ -604,6 +629,7 @@ export default function App() {
           branding={branding}
           onUnlock={() => {
             try {
+              localStorage.setItem('smp_unlocked', '1');
               sessionStorage.setItem('smp_unlocked', '1');
             } catch {}
             setIsUnlocked(true);
@@ -745,13 +771,16 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              window.api.googleReleaseSessionLock?.().catch(() => {});
               try {
+                localStorage.removeItem('smp_unlocked');
                 sessionStorage.removeItem('smp_unlocked');
               } catch {}
+              setSessionLockedByOther(null);
               setIsUnlocked(false);
             }}
             className="px-2 py-1 rounded-lg bg-white/10 hover:bg-rose-500/80 border border-white/15 text-slate-100 flex items-center gap-1 text-xs font-semibold transition"
-            title="Lock Screen"
+            title="Log Out / Lock Screen"
           >
             <Lock className="w-3.5 h-3.5" />
           </button>
@@ -1159,6 +1188,92 @@ export default function App() {
               <p className="text-xs text-slate-600 leading-relaxed">
                 Please wait while your latest <strong>school.db</strong> backup is saved to Google Drive. The app will close automatically once the upload finishes.
               </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Account Already Active on Another PC Overlay */}
+      {isUnlocked && sessionLockedByOther && !closingUpload && (
+        <div className="fixed inset-0 z-[9998] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-amber-200 p-7 text-center space-y-4">
+            <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+              <Lock className="w-8 h-8" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-xl font-extrabold text-slate-900">Someone is using this account right now</h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This Gmail account (<strong>{sessionLockedByOther.userEmail || 'your account'}</strong>) is currently active on another PC. Please close the app or log out there first.
+              </p>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-left text-xs space-y-1">
+              <div><strong className="text-slate-700">Active PC:</strong> <span className="font-semibold text-slate-900">{sessionLockedByOther.deviceName || 'Another PC'}</span></div>
+              {sessionLockedByOther.branchName && (
+                <div><strong className="text-slate-700">Branch:</strong> <span className="text-slate-800">{sessionLockedByOther.branchName}</span></div>
+              )}
+              <div>
+                <strong className="text-slate-700">Last Active:</strong>{' '}
+                {sessionLockedByOther.lastHeartbeatAt ? new Date(sessionLockedByOther.lastHeartbeatAt).toLocaleString() : 'Just now'}
+              </div>
+            </div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={checkingSessionLock}
+                onClick={async () => {
+                  setCheckingSessionLock(true);
+                  try {
+                    const res = await window.api.googleAcquireSessionLock?.();
+                    if (res?.ok) {
+                      setSessionLockedByOther(null);
+                      showToast('Session unlocked — you can now work on this PC.', 'success');
+                    } else if (res?.lock) {
+                      setSessionLockedByOther(res.lock);
+                      showToast('Still active on the other PC.', 'info');
+                    }
+                  } finally {
+                    setCheckingSessionLock(false);
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-extrabold transition"
+              >
+                {checkingSessionLock ? 'Checking...' : 'Check Again'}
+              </button>
+              <button
+                type="button"
+                disabled={checkingSessionLock}
+                onClick={async () => {
+                  if (!confirm('Force take over this account? Only do this if the other PC crashed or lost power.')) return;
+                  setCheckingSessionLock(true);
+                  try {
+                    const res = await window.api.googleAcquireSessionLock?.({ force: true });
+                    if (res?.ok) {
+                      setSessionLockedByOther(null);
+                      showToast('Session taken over on this PC.', 'success');
+                    }
+                  } finally {
+                    setCheckingSessionLock(false);
+                  }
+                }}
+                className="w-full py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-amber-900 text-xs font-bold transition"
+              >
+                Force Take Over (If Other PC Crashed)
+              </button>
+              <button
+                type="button"
+                disabled={checkingSessionLock}
+                onClick={() => {
+                  try {
+                    localStorage.removeItem('smp_unlocked');
+                    sessionStorage.removeItem('smp_unlocked');
+                  } catch {}
+                  setSessionLockedByOther(null);
+                  setIsUnlocked(false);
+                }}
+                className="w-full py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition"
+              >
+                Log Out
+              </button>
             </div>
           </div>
         </div>

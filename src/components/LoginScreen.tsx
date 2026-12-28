@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Shield, User } from 'lucide-react';
-import { SchoolSettings } from '../types';
+import { GoogleSessionLockInfo, SchoolSettings } from '../types';
 
 interface LoginScreenProps {
   branding: SchoolSettings | null;
@@ -34,7 +34,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
   const [pendingGoogleUnlock, setPendingGoogleUnlock] = useState<{
     email: string;
     label: string;
+    isConfigured: boolean;
   } | null>(null);
+  const [activeLockConflict, setActiveLockConflict] = useState<{
+    email: string;
+    label: string;
+    isConfigured: boolean;
+    lock: GoogleSessionLockInfo;
+  } | null>(null);
+  const [lockBusy, setLockBusy] = useState(false);
   const [setupUser, setSetupUser] = useState('');
   const [setupPass, setSetupPass] = useState('');
   const [setupConfirm, setSetupConfirm] = useState('');
@@ -97,8 +105,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
       }
       const isConfigured = offlineCredsReady || Boolean(st.offlineCredsConfigured);
       const label = st.user?.name ? `${st.user.name} (${email})` : email;
+      const lockRes = await window.api.googleAcquireSessionLock?.().catch(() => null);
+      if (lockRes && lockRes.ok === false && lockRes.lockedByOther && lockRes.lock) {
+        setActiveLockConflict({ email, label, isConfigured, lock: lockRes.lock });
+        return;
+      }
       if (!isConfigured) {
-        setPendingGoogleUnlock({ email, label });
+        setPendingGoogleUnlock({ email, label, isConfigured });
         setSetupUser(branding?.admin_name?.trim() || st.user?.name || email.split('@')[0] || 'Admin');
         setSetupPass('');
         setSetupConfirm('');
@@ -109,6 +122,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
       setError(err?.message || 'Google Sign-In failed.');
     } finally {
       setGoogleLoading(false);
+    }
+  };
+
+  const handleRetrySessionLock = async (force = false) => {
+    if (!activeLockConflict) return;
+    setError('');
+    setLockBusy(true);
+    try {
+      const lockRes = await window.api.googleAcquireSessionLock?.({ force });
+      if (lockRes && lockRes.ok === false && lockRes.lockedByOther && lockRes.lock) {
+        setActiveLockConflict((prev) => (prev ? { ...prev, lock: lockRes.lock! } : prev));
+        return;
+      }
+      const { email, label, isConfigured } = activeLockConflict;
+      setActiveLockConflict(null);
+      if (!isConfigured) {
+        setPendingGoogleUnlock({ email, label, isConfigured });
+        setSetupUser(branding?.admin_name?.trim() || email.split('@')[0] || 'Admin');
+        setSetupPass('');
+        setSetupConfirm('');
+        return;
+      }
+      onUnlock(label);
+    } catch (err: any) {
+      setError(err?.message || 'Could not verify session lock.');
+    } finally {
+      setLockBusy(false);
     }
   };
 
@@ -317,7 +357,65 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
             </div>
           )}
 
-          {pendingGoogleUnlock ? (
+          {activeLockConflict ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
+                <div className="flex items-center gap-2 font-extrabold text-sm">
+                  <Shield className="w-4 h-4 text-amber-600 shrink-0" />
+                  Someone is using this account right now
+                </div>
+                <p className="text-xs leading-relaxed">
+                  <strong>{activeLockConflict.email}</strong> is currently active on another PC. Please ask them to close the app or log out first so both PCs do not overwrite data.
+                </p>
+                <div className="bg-white/80 border border-amber-200/80 rounded-lg p-2.5 text-[11px] space-y-0.5 text-slate-700">
+                  <div><strong>Active PC:</strong> {activeLockConflict.lock.deviceName || 'Another PC'}</div>
+                  {activeLockConflict.lock.branchName && (
+                    <div><strong>Branch:</strong> {activeLockConflict.lock.branchName}</div>
+                  )}
+                  <div>
+                    <strong>Last Active:</strong>{' '}
+                    {activeLockConflict.lock.lastHeartbeatAt
+                      ? new Date(activeLockConflict.lock.lastHeartbeatAt).toLocaleString()
+                      : 'Just now'}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => handleRetrySessionLock(false)}
+                className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] disabled:opacity-60 text-white text-sm font-bold shadow-sm transition"
+              >
+                {lockBusy ? 'Checking...' : 'Check Again'}
+              </button>
+
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => {
+                  if (confirm('Take over this account session? Only do this if the other PC crashed or lost power — any unsynced work on that PC may be missing.')) {
+                    handleRetrySessionLock(true);
+                  }
+                }}
+                className="w-full py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-amber-900 text-xs font-bold transition"
+              >
+                Force Take Over (If Other PC Crashed)
+              </button>
+
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => {
+                  setActiveLockConflict(null);
+                  setError('');
+                }}
+                className="w-full py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition"
+              >
+                Back / Use Another Account
+              </button>
+            </div>
+          ) : pendingGoogleUnlock ? (
             <form onSubmit={handleSaveOfflineSetup} className="space-y-4">
               <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
                 <strong>Signed in as {pendingGoogleUnlock.email}.</strong> Set a Username &amp; Password so you can also unlock this software when working offline.

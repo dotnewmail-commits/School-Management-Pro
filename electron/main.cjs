@@ -96,9 +96,6 @@ function createWindow() {
   let allowCloseAfterBackup = false;
 
   const finishCloseCleanup = () => {
-    try {
-      session.defaultSession.clearStorageData({ storages: ['sessionstorage'] }).catch(() => {});
-    } catch {}
     for (const win of BrowserWindow.getAllWindows()) {
       if (win !== mainWindow && !win.isDestroyed()) {
         try { win.destroy(); } catch {}
@@ -118,17 +115,42 @@ function createWindow() {
 
     let shouldUpload = false;
     let isBlockedByRemote = false;
+    let isGoogleConnected = false;
     const userDataDir = app.getPath('userData');
     try {
       const gState = googleOAuthDrive.loadState(userDataDir, safeStorage);
+      isGoogleConnected = Boolean(gState.connected);
       if (gState.connected && gState.autoBackupOnClose) {
         isBlockedByRemote = Boolean(gState.blockedByNewerRemote);
         shouldUpload = googleOAuthDrive.needsDriveBackup({ db, userDataDir, safeStorage });
       }
     } catch {}
 
+    const releaseLockQuick = () => {
+      if (!isGoogleConnected) return Promise.resolve();
+      return Promise.race([
+        googleOAuthDrive.releaseSessionLock({ userDataDir, safeStorage }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    };
+
     if (!shouldUpload && !isBlockedByRemote) {
-      finishCloseCleanup();
+      if (!isGoogleConnected) {
+        finishCloseCleanup();
+        return;
+      }
+      event.preventDefault();
+      isBackingUpOnClose = true;
+      releaseLockQuick().finally(() => {
+        isBackingUpOnClose = false;
+        allowCloseAfterBackup = true;
+        try {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            finishCloseCleanup();
+            mainWindow.close();
+          }
+        } catch {}
+      });
       return;
     }
 
@@ -153,15 +175,17 @@ function createWindow() {
     };
 
     const finishAndClose = () => {
-      isBackingUpOnClose = false;
-      allowCloseAfterBackup = true;
-      try {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.setTitle(prevTitle);
-          finishCloseCleanup();
-          mainWindow.close();
-        }
-      } catch {}
+      releaseLockQuick().finally(() => {
+        isBackingUpOnClose = false;
+        allowCloseAfterBackup = true;
+        try {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.setTitle(prevTitle);
+            finishCloseCleanup();
+            mainWindow.close();
+          }
+        } catch {}
+      });
     };
 
     const cancelClose = () => {
@@ -946,8 +970,14 @@ function registerIpcHandlers() {
     return googleOAuthDrive.signInWithGoogle({ userDataDir, safeStorage, shell, purpose });
   });
 
-  ipcMain.handle('googleAuth:signOut', () => {
+  ipcMain.handle('googleAuth:signOut', async () => {
     const userDataDir = app.getPath('userData');
+    try {
+      await Promise.race([
+        googleOAuthDrive.releaseSessionLock({ userDataDir, safeStorage }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    } catch {}
     return googleOAuthDrive.signOutGoogle(userDataDir, safeStorage);
   });
 
@@ -983,6 +1013,21 @@ function registerIpcHandlers() {
   ipcMain.handle('googleAuth:checkNewerRemote', async () => {
     const userDataDir = app.getPath('userData');
     return googleOAuthDrive.checkNewerRemoteBackup({ userDataDir, safeStorage });
+  });
+
+  ipcMain.handle('googleAuth:acquireSessionLock', async (_event, opts = {}) => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.acquireSessionLock({ userDataDir, safeStorage, force: Boolean(opts?.force) });
+  });
+
+  ipcMain.handle('googleAuth:heartbeatSessionLock', async () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.heartbeatSessionLock({ userDataDir, safeStorage });
+  });
+
+  ipcMain.handle('googleAuth:releaseSessionLock', async () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.releaseSessionLock({ userDataDir, safeStorage });
   });
 
   ipcMain.handle('system:restoreBackup', async (event) => {

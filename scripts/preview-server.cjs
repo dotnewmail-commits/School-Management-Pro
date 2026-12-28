@@ -488,6 +488,10 @@ async function handleChannel(channel, arg) {
       throw new Error('Google Drive Restore is available in the installed Desktop App (.exe).');
     case 'googleAuth:checkNewerRemote':
       return { hasNewer: false };
+    case 'googleAuth:acquireSessionLock':
+    case 'googleAuth:heartbeatSessionLock':
+    case 'googleAuth:releaseSessionLock':
+      return { ok: true, skipped: true };
     case 'system:restoreBackup':
       return { canceled: true };
     case 'system:restoreBackupBuffer': {

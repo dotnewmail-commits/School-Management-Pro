@@ -153,6 +153,15 @@ export interface GoogleRemoteBackupInfo {
   deviceId?: string;
 }
 
+export interface GoogleSessionLockInfo {
+  deviceId?: string;
+  deviceName?: string;
+  userEmail?: string;
+  branchName?: string;
+  startedAt?: string;
+  lastHeartbeatAt?: string;
+}
+
 export interface GoogleDriveBackupFile {
   id: string;
   name: string;
@@ -542,6 +551,9 @@ declare global {
       googleDriveListBackups: () => Promise<GoogleDriveBackupFile[]>;
       googleDriveRestoreBackup: (fileId: string) => Promise<{ ok: boolean; restoredFile?: string; dbPath?: string; state?: GoogleOAuthState }>;
       googleCheckNewerRemote: () => Promise<{ hasNewer: boolean; remote?: GoogleRemoteBackupInfo; state?: GoogleOAuthState }>;
+      googleAcquireSessionLock: (opts?: { force?: boolean }) => Promise<{ ok: boolean; lockedByOther?: boolean; offline?: boolean; skipped?: boolean; lock?: GoogleSessionLockInfo; error?: string }>;
+      googleHeartbeatSessionLock: () => Promise<{ ok: boolean; takenOver?: boolean; offline?: boolean; skipped?: boolean; lock?: GoogleSessionLockInfo; error?: string }>;
+      googleReleaseSessionLock: () => Promise<{ ok: boolean; skipped?: boolean; offline?: boolean; error?: string }>;
       onGoogleDriveSyncStatus: (cb: (payload: { status: 'syncing' | 'closing-upload' | 'synced' | 'error'; error?: string; sizeBytes?: number; fileName?: string }) => void) => () => void;
       onGoogleNewerBackup: (cb: (remote: GoogleRemoteBackupInfo) => void) => () => void;
       restoreBackup: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
