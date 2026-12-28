@@ -335,6 +335,10 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const [newMonthCarryArrears, setNewMonthCarryArrears] = useState(true);
   const [newMonthUseDefineFee, setNewMonthUseDefineFee] = useState(false);
   const [newMonthCopyFrom, setNewMonthCopyFrom] = useState('December');
+  const [newMonthMode, setNewMonthMode] = useState<'single' | 'bulk_advance'>('single');
+  const [bulkAdvanceCount, setBulkAdvanceCount] = useState<2 | 3>(3);
+  const [bulkConfirmShorter, setBulkConfirmShorter] = useState(false);
+  const [bulkGenLoading, setBulkGenLoading] = useState(false);
   const [smsText, setSmsText] = useState('');
   const [calcLateFine, setCalcLateFine] = useState('200');
   const [calcPrevMonth, setCalcPrevMonth] = useState('November');
@@ -808,7 +812,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
       let result = Array.from(byAdm.values());
       if (bulkOnlyUnpaid) {
-        result = result.filter((r) => (Number(r.balance) || 0) > 0 || (Number(r.payable_before) || 0) > 0);
+        result = result.filter((r) => (Number(r.balance) || 0) > 0);
       }
       result.sort((a, b) => (a.class_name || '').localeCompare(b.class_name || '') || a.admission_no - b.admission_no);
 
@@ -954,8 +958,62 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     showToast(`Applied Rs. ${fine} late fee fine to ${count} unpaid bill(s).`);
   };
 
+  const bulkRefIdx = DEFAULT_MONTHS.indexOf(newMonthCopyFrom);
+  const bulkAvailableMonths = bulkRefIdx >= 0 ? DEFAULT_MONTHS.slice(bulkRefIdx + 1) : [];
+  const bulkTargetMonths = bulkAvailableMonths.slice(0, bulkAdvanceCount);
+  const bulkIsTruncated = bulkAvailableMonths.length > 0 && bulkAvailableMonths.length < bulkAdvanceCount;
+
   const handleMakeNewMonth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!newMonthIssueDate || !newMonthDueDate) {
+      showToast('Please enter both Issued Date and Due Date.');
+      return;
+    }
+    if (newMonthDueDate < newMonthIssueDate) {
+      showToast('Due Date cannot be earlier than Issued Date.');
+      return;
+    }
+
+    if (newMonthMode === 'bulk_advance') {
+      if (bulkAvailableMonths.length === 0) {
+        showToast(`No months remain after ${newMonthCopyFrom} in the current March-February session.`);
+        return;
+      }
+      if (bulkIsTruncated && !bulkConfirmShorter) {
+        showToast(`Only ${bulkAvailableMonths.length} month(s) remain in this session. Please confirm the shorter range.`);
+        return;
+      }
+      setBulkGenLoading(true);
+      try {
+        const res = await window.api.makeBulkAdvanceMonths({
+          reference_month: newMonthCopyFrom,
+          months_count: bulkAdvanceCount,
+          session,
+          issue_date: newMonthIssueDate,
+          due_date: newMonthDueDate,
+          expiry_date: newMonthExpiryDate || billSettings.expiry_date,
+          carry_arrears: newMonthCarryArrears,
+          use_define_fee: newMonthUseDefineFee,
+          allow_shorter_range: bulkConfirmShorter,
+        });
+        const updatedCfg = await window.api.getFeeBillSettings();
+        setBillSettings(updatedCfg);
+        if (res.generated_months?.length > 0) {
+          setMonth(res.generated_months[0]);
+        }
+        setActiveModal(null);
+        const detail = (res.per_month || [])
+          .map((p) => `${p.month_name}: +${p.created}${p.skipped ? ` (${p.skipped} skipped)` : ''}`)
+          .join(', ');
+        showToast(`Advance bills generated (${detail}).`);
+      } catch (err: any) {
+        showToast(err?.message || 'Failed to generate advance months.');
+      } finally {
+        setBulkGenLoading(false);
+      }
+      return;
+    }
+
     const target = newMonthName.trim();
     if (!target) return;
     const res = await window.api.makeNewMonthTerm({
@@ -972,7 +1030,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     setBillSettings(updatedCfg);
     setMonth(res.month_name);
     setActiveModal(null);
-    showToast(`Created ${res.created} fee bill(s) for ${res.month_name} (arrears carried from ${newMonthCopyFrom}).`);
+    showToast(`Created ${res.created} fee bill(s) for ${res.month_name}${res.skipped ? ` (${res.skipped} existing skipped)` : ''}.`);
   };
 
   const familyHeadMap = useMemo(() => {
@@ -1561,7 +1619,11 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   </td>
                   <td onClick={() => setActiveCellCol('head_name')} className={cellCls('head_name')}>{headStudent.name}</td>
                   <td onClick={() => setActiveCellCol('head_class')} className={cellCls('head_class')}>{headStudent.class_name}</td>
-                  <td onClick={() => setActiveCellCol('print_bill')} className={cellCls('print_bill', 'text-center')}>Yes</td>
+                  <td onClick={() => setActiveCellCol('print_bill')} className={cellCls('print_bill', 'text-center')}>
+                    {r.bill_id && Number(r.balance) <= 0 ? (
+                      <span className={isSel ? 'text-emerald-200 font-bold' : 'text-emerald-700 font-bold'}>No (Paid)</span>
+                    ) : 'Yes'}
+                  </td>
                   <td onClick={() => setActiveCellCol('mobile')} className={cellCls('mobile', 'font-mono')}>{r.mobile}</td>
                   <td onClick={() => setActiveCellCol('fee_months')} className={cellCls('fee_months')}>{r.month_name || month}</td>
                   <td onClick={() => setActiveCellCol('father_name')} className={cellCls('father_name', isSel ? '' : 'text-slate-600')}>{r.father_name}</td>
@@ -1569,7 +1631,9 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   <td onClick={() => setActiveCellCol('one_month_fee')} className={cellCls('one_month_fee', 'text-right font-mono')}>{r.tuition_fee}</td>
                   <td onClick={() => setActiveCellCol('session')} className={cellCls('session', 'text-center font-mono')}>{r.session || session}</td>
                   <td onClick={() => setActiveCellCol('bank_ac')} className={cellCls('bank_ac')}>{bankAccountNo}</td>
-                  <td onClick={() => setActiveCellCol('sr_no')} className={cellCls('sr_no', 'text-right font-mono')}>{r.bill_id || idx + 1}</td>
+                  <td onClick={() => setActiveCellCol('sr_no')} className={cellCls('sr_no', 'text-right font-mono')}>
+                    {r.bill_id ? r.bill_id : <span className={isSel ? 'text-amber-200' : 'text-slate-400'} title="Synthesized preview (not generated yet)">~{idx + 1}</span>}
+                  </td>
                   <td onClick={() => setActiveCellCol('vat')} className={cellCls('vat', 'text-right font-mono')}>0</td>
                   <td onClick={() => setActiveCellCol('total_payable')} className={cellCls('total_payable', 'text-right font-mono font-bold')}>{Number(r.payable_before || 0).toFixed(2)}</td>
                   <td onClick={() => setActiveCellCol('kuickpay')} className={cellCls('kuickpay', 'font-mono')}>{r.bill_no ? `KP-${r.bill_no}` : ''}</td>
@@ -1672,7 +1736,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
             Bottom Note
           </button>
           <button onClick={() => { setTmpHeading(billSettings.bill_heading || 'Fee Bill'); setTmpSecondaryBank(billSettings.secondary_bank_text || ''); setActiveModal('heading'); }} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Bill Heading</button>
-          <button onClick={() => { setNewMonthName(''); setActiveModal('new_month'); }} className="px-2.5 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded shadow-xs">New Month/Term...</button>
+          <button onClick={() => { setNewMonthName(''); setNewMonthMode('single'); setBulkConfirmShorter(false); setActiveModal('new_month'); }} className="px-2.5 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded shadow-xs">New Month/Term...</button>
         </div>
       </div>
 
@@ -1891,48 +1955,137 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
             {activeModal === 'new_month' && (
               <form onSubmit={handleMakeNewMonth} className="space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-semibold block mb-1">Previous Month</label>
-                    <select
-                      value={newMonthCopyFrom}
-                      onChange={(e) => setNewMonthCopyFrom(e.target.value)}
-                      className="w-full px-3 py-2 border rounded-xl bg-white"
-                    >
-                      {allMonths.map((m) => <option key={m} value={m}>{m}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="font-semibold block mb-1">New Month / Term *</label>
-                    <select
-                      value={allMonths.includes(newMonthName) ? newMonthName : '__custom__'}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val !== '__custom__') {
-                          setNewMonthName(val);
-                          const idx = allMonths.indexOf(val);
-                          if (idx > 0) setNewMonthCopyFrom(allMonths[idx - 1]);
-                        } else {
-                          setNewMonthName('');
-                        }
-                      }}
-                      className="w-full px-3 py-2 border rounded-xl bg-white"
-                    >
-                      {allMonths.map((m) => <option key={m} value={m}>{m}</option>)}
-                      <option value="__custom__">+ Custom Term Name...</option>
-                    </select>
-                  </div>
+                {/* Mode Switcher: Single vs Bulk Advance (Next 2 or 3 Months) */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setNewMonthMode('single')}
+                    className={`py-1.5 px-2 rounded-lg font-bold transition ${newMonthMode === 'single' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    Single Month / Term
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewMonthMode('bulk_advance');
+                      setBulkConfirmShorter(false);
+                    }}
+                    className={`py-1.5 px-2 rounded-lg font-bold transition ${newMonthMode === 'bulk_advance' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    Bulk Advance (2–3 Months)
+                  </button>
                 </div>
-                {!allMonths.includes(newMonthName) && (
-                  <div>
-                    <label className="font-semibold block mb-1">Custom Month / Term Name *</label>
-                    <input
-                      required
-                      value={newMonthName}
-                      onChange={(e) => setNewMonthName(e.target.value)}
-                      placeholder="e.g. Summer Term or April-2027"
-                      className="w-full px-3 py-2 border rounded-xl"
-                    />
+
+                {newMonthMode === 'single' ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="font-semibold block mb-1">Previous Month</label>
+                        <select
+                          value={newMonthCopyFrom}
+                          onChange={(e) => setNewMonthCopyFrom(e.target.value)}
+                          className="w-full px-3 py-2 border rounded-xl bg-white"
+                        >
+                          {allMonths.map((m) => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="font-semibold block mb-1">New Month / Term *</label>
+                        <select
+                          value={allMonths.includes(newMonthName) ? newMonthName : '__custom__'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val !== '__custom__') {
+                              setNewMonthName(val);
+                              const idx = allMonths.indexOf(val);
+                              if (idx > 0) setNewMonthCopyFrom(allMonths[idx - 1]);
+                            } else {
+                              setNewMonthName('');
+                            }
+                          }}
+                          className="w-full px-3 py-2 border rounded-xl bg-white"
+                        >
+                          {allMonths.map((m) => <option key={m} value={m}>{m}</option>)}
+                          <option value="__custom__">+ Custom Term Name...</option>
+                        </select>
+                      </div>
+                    </div>
+                    {!allMonths.includes(newMonthName) && (
+                      <div>
+                        <label className="font-semibold block mb-1">Custom Month / Term Name *</label>
+                        <input
+                          required
+                          value={newMonthName}
+                          onChange={(e) => setNewMonthName(e.target.value)}
+                          placeholder="e.g. Summer Term or April-2027"
+                          className="w-full px-3 py-2 border rounded-xl"
+                        />
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="font-semibold block mb-1">Reference / Previous Month</label>
+                        <select
+                          value={DEFAULT_MONTHS.includes(newMonthCopyFrom) ? newMonthCopyFrom : DEFAULT_MONTHS[0]}
+                          onChange={(e) => {
+                            setNewMonthCopyFrom(e.target.value);
+                            setBulkConfirmShorter(false);
+                          }}
+                          className="w-full px-3 py-2 border rounded-xl bg-white"
+                        >
+                          {DEFAULT_MONTHS.map((m) => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="font-semibold block mb-1">Generate Next</label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => { setBulkAdvanceCount(2); setBulkConfirmShorter(false); }}
+                            className={`py-2 rounded-xl border font-bold text-xs ${bulkAdvanceCount === 2 ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-slate-700 border-slate-300'}`}
+                          >
+                            2 Months
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setBulkAdvanceCount(3); setBulkConfirmShorter(false); }}
+                            className={`py-2 rounded-xl border font-bold text-xs ${bulkAdvanceCount === 3 ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-slate-700 border-slate-300'}`}
+                          >
+                            3 Months
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {bulkAvailableMonths.length === 0 ? (
+                      <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-semibold">
+                        No remaining months after <strong>{newMonthCopyFrom}</strong> in the current March–February session ({session}).
+                      </div>
+                    ) : (
+                      <div className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${bulkIsTruncated ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-emerald-50 border-emerald-200 text-emerald-900'}`}>
+                        <div>
+                          <strong>Will generate ({bulkTargetMonths.length}):</strong>{' '}
+                          {bulkTargetMonths.join(' → ')} <span className="opacity-75">({session})</span>
+                        </div>
+                        <div className="text-[10.5px] opacity-85">
+                          Separate bills per student/month. Existing or paid bills are skipped. Only <strong>{bulkTargetMonths[0]}</strong> carries unpaid arrears from <strong>{newMonthCopyFrom}</strong>; subsequent batch months show their own monthly fees.
+                        </div>
+                        {bulkIsTruncated && (
+                          <label className="flex items-center gap-2 font-bold text-amber-950 pt-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={bulkConfirmShorter}
+                              onChange={(e) => setBulkConfirmShorter(e.target.checked)}
+                              className="accent-amber-600"
+                            />
+                            Session ends at February — confirm generating {bulkTargetMonths.length} month(s) ({bulkTargetMonths.join(', ')})
+                          </label>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -2009,8 +2162,16 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                 </div>
 
                 <div className="flex gap-2 pt-1">
-                  <button type="submit" className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold">
-                    Save &amp; Generate Vouchers
+                  <button
+                    type="submit"
+                    disabled={bulkGenLoading || (newMonthMode === 'bulk_advance' && (bulkAvailableMonths.length === 0 || (bulkIsTruncated && !bulkConfirmShorter)))}
+                    className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold"
+                  >
+                    {bulkGenLoading
+                      ? 'Generating...'
+                      : newMonthMode === 'bulk_advance'
+                      ? `Generate ${bulkTargetMonths.length} Advance Month(s)`
+                      : 'Save & Generate Vouchers'}
                   </button>
                   <button type="button" onClick={() => setActiveModal(null)} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold">
                     Back

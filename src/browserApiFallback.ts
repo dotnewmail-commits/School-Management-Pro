@@ -92,6 +92,7 @@ if (!(window as any).api) {
     saveFeeBillsBatch: (payload: any) => callApi('feeBills:saveBatch', payload),
     getFeePaymentHistory: (payload: any) => callApi('feeBills:history', payload),
     makeNewMonthTerm: (payload: any) => callApi('feeBills:makeNewMonth', payload),
+    makeBulkAdvanceMonths: (payload: any) => callApi('feeBills:makeBulkAdvance', payload),
     getPrevMonthBalances: (payload: any) => callApi('feeBills:prevMonthBalances', payload),
     linkFamilySiblings: (payload: any) => callApi('feeBills:linkFamily', payload),
     autoLinkSiblings: () => callApi('feeBills:autoLinkSiblings'),

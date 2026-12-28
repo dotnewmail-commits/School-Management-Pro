@@ -378,6 +378,20 @@ function cascadeArrearsForward(db, admissionNo, fromMonth, session, startBalance
     );
     if (!nextBill) continue;
 
+    // For months beyond the immediate next month, only cascade if a carry-forward link exists or the bill already carries arrears
+    // (preserving Option B advance batches where later months intentionally hold only their own monthly fee).
+    if (i > idx + 1) {
+      const hasLink = db.queryOne(
+        'SELECT id FROM carry_forward_transfers WHERE admission_no = ? AND session = ? AND from_month = ? AND to_month = ?',
+        [admNo, sess, prevMonth, nextMonth]
+      );
+      if (!hasLink && clampNonNegInt(nextBill.arrears) === 0) {
+        prevMonth = nextMonth;
+        carried = clampNonNegInt(nextBill.balance);
+        continue;
+      }
+    }
+
     const tuition = toInt(nextBill.tuition_fee);
     const discount = toInt(nextBill.discount);
     const other = toInt(nextBill.other_charges);
@@ -862,6 +876,8 @@ module.exports = {
   buildTransferNote,
   recordCarryForwardLink,
   settleCarryForwardsFifo,
+  cascadeArrearsForward,
+  recalculateSubsequentMonths: cascadeArrearsForward,
   supersedePdfsForScope,
   reverseReceiptTransaction,
   editReceiptTransaction,

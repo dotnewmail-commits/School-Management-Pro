@@ -603,8 +603,6 @@ function runAutoMonthlyGenerationIfDue(db) {
 
     const settingsRow = db.queryOne('SELECT session FROM school_settings LIMIT 1') || {};
     const sess = settingsRow.session || '2026-2027';
-    const existing = db.queryOne('SELECT COUNT(*) as c FROM fee_bills WHERE month_name = ? AND session = ?', [targetMonth, sess]);
-    if (existing && Number(existing.c) > 0) return { ran: false };
 
     const pad = (n) => String(n).padStart(2, '0');
     const issueMM = pad(mIdx + 1);
@@ -619,7 +617,7 @@ function runAutoMonthlyGenerationIfDue(db) {
       carry_arrears: true,
       use_define_fee: false,
     });
-    return { ran: true, ...res };
+    return { ran: res.created > 0, ...res };
   } catch {
     return { ran: false };
   }
@@ -652,12 +650,16 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
   const maxIdRow = db.queryOne('SELECT COALESCE(MAX(id), 0) as m FROM fee_bills');
   let nextBillNo = 8800 + (maxIdRow ? Number(maxIdRow.m) : 0);
   let created = 0;
+  let skipped = 0;
 
   db.runBatch(() => {
     for (const s of students) {
       const admNo = Number(s.admission_no);
       const exists = db.queryOne('SELECT id FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?', [admNo, mName, sess]);
-      if (exists) continue;
+      if (exists) {
+        skipped++;
+        continue;
+      }
       if (isBeforeAdmissionMonth(s.adm_date, mName, sess)) continue;
 
       const prev = prevBills.get(admNo);
@@ -729,7 +731,83 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
     }
   });
 
-  return { created, month_name: mName };
+  return { created, skipped, month_name: mName };
+}
+
+function makeBulkAdvanceMonths(db, {
+  reference_month,
+  months_count = 3,
+  session,
+  issue_date,
+  due_date,
+  expiry_date,
+  carry_arrears = true,
+  use_define_fee = false,
+  allow_shorter_range = false,
+}) {
+  ensureFeeBillTables(db);
+  const refMonth = String(reference_month || '').trim();
+  const refIdx = DEFAULT_MONTHS.indexOf(refMonth);
+  if (refIdx < 0) {
+    throw new Error(`Reference month "${refMonth}" must be a standard academic month (March-February).`);
+  }
+  const count = Number(months_count) === 2 ? 2 : 3;
+  const availableMonths = DEFAULT_MONTHS.slice(refIdx + 1);
+  if (availableMonths.length === 0) {
+    throw new Error(`No remaining months in the current March-February academic session after ${refMonth}.`);
+  }
+  if (availableMonths.length < count && !allow_shorter_range) {
+    throw new Error(
+      `Only ${availableMonths.length} month(s) remain in the current March-February session (${availableMonths.join(', ')}). Please adjust or confirm the shorter range.`
+    );
+  }
+
+  const issueStr = String(issue_date || '').trim();
+  const dueStr = String(due_date || '').trim();
+  if (!issueStr || !dueStr) {
+    throw new Error('Issued Date and Due Date are required.');
+  }
+  const isoIssue = issueStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const isoDue = dueStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoIssue && isoDue && dueStr < issueStr) {
+    throw new Error('Due Date cannot be earlier than Issued Date.');
+  }
+
+  const sess = session || '2026-2027';
+  const targetMonths = availableMonths.slice(0, count);
+  const per_month = [];
+  let created_total = 0;
+  let skipped_total = 0;
+  let prevMonth = refMonth;
+
+  for (let i = 0; i < targetMonths.length; i++) {
+    const mName = targetMonths[i];
+    const res = makeNewMonthTerm(db, {
+      month_name: mName,
+      session: sess,
+      issue_date: issueStr,
+      due_date: dueStr,
+      expiry_date: expiry_date || '',
+      copy_from_month: prevMonth,
+      // Option B: only the first advance month carries reference_month arrears; later batch months show their own monthly fees
+      carry_arrears: i === 0 ? Boolean(carry_arrears) : false,
+      use_define_fee: Boolean(use_define_fee),
+    });
+    per_month.push(res);
+    created_total += Number(res.created) || 0;
+    skipped_total += Number(res.skipped) || 0;
+    prevMonth = mName;
+  }
+
+  return {
+    ok: true,
+    reference_month: refMonth,
+    session: sess,
+    generated_months: targetMonths,
+    created_total,
+    skipped_total,
+    per_month,
+  };
 }
 
 function getPreviousMonthBillsMap(db, prevMonth, session) {
@@ -972,7 +1050,7 @@ function collectFeePayment(db, tx = {}) {
         'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
         [newPaid, newBal, billStatus, feeStatus, nextState, bill.id]
       );
-      syncNextMonthArrears(db, admNo, monthName || bill.month_name, session, newBal);
+      ledger.recalculateSubsequentMonths(db, admNo, monthName || bill.month_name, session, newBal, actorId);
       ledger.settleCarryForwardsFifo(db, {
         admission_no: admNo,
         session,
@@ -1056,7 +1134,7 @@ function collectFeePayment(db, tx = {}) {
           'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=? WHERE id=?',
           [updPaid, updBal, updStatus, updStatus === 'Paid' ? 'Paid' : 'Partial', nextBill.id]
         );
-        syncNextMonthArrears(db, admNo, nextM, session, updBal);
+        ledger.recalculateSubsequentMonths(db, admNo, nextM, session, updBal, actorId);
         insertTx(
           `${baseInv}-C${creditStep++}`,
           applyNext,
@@ -1722,6 +1800,7 @@ module.exports = {
   saveFeeBillsBatch,
   getStudentPaymentHistory,
   makeNewMonthTerm,
+  makeBulkAdvanceMonths,
   getPreviousMonthBillsMap,
   collectFeePayment,
   deleteFeeTransaction,

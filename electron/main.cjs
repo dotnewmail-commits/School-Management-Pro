@@ -1330,6 +1330,11 @@ function registerIpcHandlers() {
     infinityFree.schedulePortalSync(db, app.getPath('userData'));
     return res;
   });
+  ipcMain.handle('feeBills:makeBulkAdvance', (_e, payload) => {
+    const res = feeBillQueries.makeBulkAdvanceMonths(db, payload);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
   ipcMain.handle('feeBills:prevMonthBalances', (_e, payload) => feeBillQueries.getPreviousMonthBillsMap(db, payload.prev_month, payload.session));
   ipcMain.handle('feeBills:linkFamily', (_e, payload) => feeBillQueries.linkFamilySiblings(db, payload || {}));
   ipcMain.handle('feeBills:autoLinkSiblings', () => feeBillQueries.autoLinkSiblingsByParent(db));

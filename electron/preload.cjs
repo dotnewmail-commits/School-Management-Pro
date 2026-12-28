@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('api', {
   saveFeeBillsBatch: (payload) => ipcRenderer.invoke('feeBills:saveBatch', payload),
   getFeePaymentHistory: (payload) => ipcRenderer.invoke('feeBills:history', payload),
   makeNewMonthTerm: (payload) => ipcRenderer.invoke('feeBills:makeNewMonth', payload),
+  makeBulkAdvanceMonths: (payload) => ipcRenderer.invoke('feeBills:makeBulkAdvance', payload),
   getPrevMonthBalances: (payload) => ipcRenderer.invoke('feeBills:prevMonthBalances', payload),
   linkFamilySiblings: (payload) => ipcRenderer.invoke('feeBills:linkFamily', payload),
   autoLinkSiblings: () => ipcRenderer.invoke('feeBills:autoLinkSiblings'),

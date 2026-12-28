@@ -388,7 +388,8 @@ declare global {
       listFeeBillsDetailed: (payload: { month_name: string; session?: string; include_left?: boolean }) => Promise<FeeBillDetailedRow[]>;
       saveFeeBillsBatch: (payload: { month_name: string; session: string; rows: FeeBillDetailedRow[] }) => Promise<{ saved: number }>;
       getFeePaymentHistory: (payload: { admission_no: number; session?: string }) => Promise<{ month: string; short: string; total: number; paid: number; balance: number; status: string }[]>;
-      makeNewMonthTerm: (payload: { month_name: string; session: string; issue_date?: string; due_date?: string; expiry_date?: string; copy_from_month?: string; carry_arrears?: boolean; use_define_fee?: boolean }) => Promise<{ created: number; month_name: string }>;
+      makeNewMonthTerm: (payload: { month_name: string; session: string; issue_date?: string; due_date?: string; expiry_date?: string; copy_from_month?: string; carry_arrears?: boolean; use_define_fee?: boolean }) => Promise<{ created: number; skipped?: number; month_name: string }>;
+      makeBulkAdvanceMonths: (payload: { reference_month: string; months_count: 2 | 3; session: string; issue_date: string; due_date: string; expiry_date?: string; carry_arrears?: boolean; use_define_fee?: boolean; allow_shorter_range?: boolean }) => Promise<{ ok: boolean; reference_month: string; session: string; generated_months: string[]; created_total: number; skipped_total: number; per_month: { month_name: string; created: number; skipped: number }[] }>;
       getPrevMonthBalances: (payload: { prev_month: string; session?: string }) => Promise<Record<number, number>>;
       linkFamilySiblings: (payload: { family_no?: string; admission_nos?: number[]; unlink_admission_nos?: number[] }) => Promise<{ family_no: string; linked: number; unlinked: number }>;
       autoLinkSiblings: () => Promise<{ groupsLinked: number; studentsUpdated: number }>;
