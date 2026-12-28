@@ -1385,6 +1385,7 @@ function registerIpcHandlers() {
       title: 'KitabPOS — Bookshop & Stationery Suite',
       backgroundColor: '#F6F7F9',
       webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
         contextIsolation: true,
         nodeIntegration: false,
       },
