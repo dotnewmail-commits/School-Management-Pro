@@ -302,12 +302,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const [bulkPrintRows, setBulkPrintRows] = useState<FeeBillDetailedRow[] | null>(null);
   const [bulkMonthFees, setBulkMonthFees] = useState<Record<number, Record<string, number>> | null>(null);
   const [bulkPrintMonthLabel, setBulkPrintMonthLabel] = useState<string>('');
-  const [bulkClass, setBulkClass] = useState<string>('All');
-  const [bulkMonths, setBulkMonths] = useState<string[]>(['December']);
-  const [bulkVoucherType, setBulkVoucherType] = useState<'bank3' | 'bank4' | 'two' | 'single' | 'a4_single'>('bank3');
-  const [bulkOnlyUnpaid, setBulkOnlyUnpaid] = useState<boolean>(true);
-  const [bulkLoading, setBulkLoading] = useState<boolean>(false);
-  const [activeModal, setActiveModal] = useState<'note' | 'heading' | 'new_month' | 'calc' | 'sms' | 'whatsapp' | 'help' | 'bulk_print' | 'siblings' | 'edit_bill' | null>(null);
+  const [activeModal, setActiveModal] = useState<'note' | 'heading' | 'new_month' | 'calc' | 'sms' | 'whatsapp' | 'help' | 'siblings' | 'edit_bill' | null>(null);
   const [editBill, setEditBill] = useState<FeeBillDetailedRow | null>(null);
   const [editPrintBill, setEditPrintBill] = useState<'Yes' | 'No'>('Yes');
   const [applyClassFields, setApplyClassFields] = useState<Record<string, boolean>>({});
@@ -766,70 +761,6 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
       setAllRowsWithLeft(null);
     }
     setPrintType(type);
-  };
-
-  const handleBulkPrintGenerate = async () => {
-    const orderedMonths = allMonths.filter((m) => bulkMonths.includes(m));
-    if (orderedMonths.length === 0) {
-      showToast('Please select at least one month.');
-      return;
-    }
-    setBulkLoading(true);
-    try {
-      const lists = await Promise.all(
-        orderedMonths.map((m) => window.api.listFeeBillsDetailed({ month_name: m, session }))
-      );
-      const byAdm = new Map<number, FeeBillDetailedRow>();
-      const feeMap: Record<number, Record<string, number>> = {};
-      lists.forEach((monthRows, mIdx) => {
-        const mShort = orderedMonths[mIdx].slice(0, 3);
-        for (const raw of monthRows) {
-          if (bulkClass !== 'All' && (raw.class_name || '') !== bulkClass) continue;
-          const computed = calcRow({ ...raw });
-          if (!feeMap[raw.admission_no]) feeMap[raw.admission_no] = {};
-          feeMap[raw.admission_no][mShort] = Number(computed.payable_before) || 0;
-          const existing = byAdm.get(raw.admission_no);
-          if (!existing) {
-            byAdm.set(raw.admission_no, computed);
-          } else {
-            const combined: FeeBillDetailedRow = {
-              ...existing,
-              tuition_fee: (Number(existing.tuition_fee) || 0) + (Number(raw.tuition_fee) || 0),
-              discount: (Number(existing.discount) || 0) + (Number(raw.discount) || 0),
-              other_charges: (Number(existing.other_charges) || 0) + (Number(raw.other_charges) || 0),
-              admission_fee: (Number(existing.admission_fee) || 0) + (Number(raw.admission_fee) || 0),
-              annual_exam_charges: (Number(existing.annual_exam_charges) || 0) + (Number(raw.annual_exam_charges) || 0),
-              annual_science_charges: (Number(existing.annual_science_charges) || 0) + (Number(raw.annual_science_charges) || 0),
-              late_fee_fine: (Number(existing.late_fee_fine) || 0) + (Number(raw.late_fee_fine) || 0),
-              paid_amount: (Number(existing.paid_amount) || 0) + (Number(raw.paid_amount) || 0),
-              arrears: mIdx === 0 ? (Number(raw.arrears) || 0) : (Number(existing.arrears) || 0),
-              due_date: raw.due_date || existing.due_date,
-            };
-            byAdm.set(raw.admission_no, calcRow(combined));
-          }
-        }
-      });
-
-      let result = Array.from(byAdm.values());
-      if (bulkOnlyUnpaid) {
-        result = result.filter((r) => (Number(r.balance) || 0) > 0);
-      }
-      result.sort((a, b) => (a.class_name || '').localeCompare(b.class_name || '') || a.admission_no - b.admission_no);
-
-      if (result.length === 0) {
-        showToast('No matching student vouchers found for the selected class & months.');
-        setBulkLoading(false);
-        return;
-      }
-
-      setBulkPrintRows(result);
-      setBulkMonthFees(feeMap);
-      setBulkPrintMonthLabel(orderedMonths.join(' + '));
-      setActiveModal(null);
-      setPrintType(bulkVoucherType);
-    } finally {
-      setBulkLoading(false);
-    }
   };
 
   const exportCsv = (filenamePrefix = 'fee_bill', sourceRows = filtered) => {
@@ -1697,16 +1628,6 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           <button onClick={() => openPrint('two')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Two Copy</button>
           <button onClick={() => openPrint('single')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Single Copy</button>
           <button onClick={() => openPrint('a4_single')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Bill on A4</button>
-          <button
-            onClick={() => {
-              setBulkClass(classFilter);
-              setBulkMonths([month]);
-              setActiveModal('bulk_print');
-            }}
-            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 rounded font-bold shadow-xs"
-          >
-            Bulk Class / Multi-Month
-          </button>
           <button onClick={() => openPrint('empty_bill')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Empty Bill</button>
           <button onClick={() => openPrint('master_all')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Master Fee Bill</button>
           <button onClick={() => openPrint('master_left')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Master w/ Left</button>
@@ -1806,7 +1727,6 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                 {activeModal === 'calc' && 'Fee Bill Calculation Tools'}
                 {activeModal === 'sms' && 'Send SIM or App SMS'}
                 {activeModal === 'whatsapp' && 'WhatsApp Text SMS'}
-                {activeModal === 'bulk_print' && 'Bulk Class-Wise & Multi-Month Voucher Printing'}
                 {activeModal === 'siblings' && 'Sibling & Family Fee Grouping'}
                 {activeModal === 'edit_bill' && 'Edit Fee Bill'}
                 {activeModal === 'help' && 'Make Fee Bill — Help & Formulas'}
@@ -2222,108 +2142,6 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                     >Send on WhatsApp</button>
                   )}
                 </div>
-              </div>
-            )}
-
-            {activeModal === 'bulk_print' && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold mb-1 text-slate-700">Class</label>
-                    <select
-                      value={bulkClass}
-                      onChange={(e) => setBulkClass(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border rounded-lg bg-white font-semibold"
-                    >
-                      <option value="All">All Classes</option>
-                      {uniqueClasses.map((c) => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-bold mb-1 text-slate-700">Voucher Format</label>
-                    <select
-                      value={bulkVoucherType}
-                      onChange={(e) => setBulkVoucherType(e.target.value as any)}
-                      className="w-full px-2.5 py-1.5 border rounded-lg bg-white font-semibold"
-                    >
-                      <option value="bank3">Bank 3 Copy</option>
-                      <option value="bank4">Bank 4 Copy</option>
-                      <option value="two">Two Copy</option>
-                      <option value="single">Single Copy</option>
-                      <option value="a4_single">Bill on A4</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="font-bold text-slate-700">
-                      Select Month(s) to Combine ({bulkMonths.length} selected)
-                    </label>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setBulkMonths(['June', 'July', 'August'].filter((m) => allMonths.includes(m)))}
-                        className="px-2 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded font-bold text-[10px]"
-                      >
-                        Summer Holiday (Jun+Jul+Aug)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setBulkMonths([month])}
-                        className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-semibold text-[10px]"
-                      >
-                        Current Month Only
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 p-2 bg-slate-50 border rounded-xl">
-                    {allMonths.map((m) => {
-                      const checked = bulkMonths.includes(m);
-                      return (
-                        <label
-                          key={m}
-                          className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border cursor-pointer text-[11px] font-semibold ${
-                            checked ? 'bg-blue-50 border-blue-400 text-blue-800' : 'bg-white border-slate-200 text-slate-700'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              if (e.target.checked) setBulkMonths((p) => [...p, m]);
-                              else setBulkMonths((p) => p.filter((x) => x !== m));
-                            }}
-                          />
-                          <span className="truncate">{m}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                  <p className="text-[10px] text-slate-500 mt-1">
-                    Selecting multiple months combines each student&apos;s Tuition, Charges &amp; Discounts across those months onto a single combined voucher (keeping first-month Arrears without double counting).
-                  </p>
-                </div>
-
-                <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={bulkOnlyUnpaid}
-                    onChange={(e) => setBulkOnlyUnpaid(e.target.checked)}
-                  />
-                  Only include students with payable balance &gt; 0
-                </label>
-
-                <button
-                  onClick={handleBulkPrintGenerate}
-                  disabled={bulkLoading || bulkMonths.length === 0}
-                  className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center justify-center gap-2"
-                >
-                  <Printer className="w-4 h-4" />
-                  {bulkLoading ? 'Generating Vouchers...' : `Generate & Print (${bulkClass === 'All' ? 'All Classes' : bulkClass})`}
-                </button>
               </div>
             )}
 
