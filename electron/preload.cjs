@@ -95,6 +95,8 @@ contextBridge.exposeInMainWorld('api', {
   linkFamilySiblings: (payload) => ipcRenderer.invoke('feeBills:linkFamily', payload),
   autoLinkSiblings: () => ipcRenderer.invoke('feeBills:autoLinkSiblings'),
   getFamilyFeeReport: (payload) => ipcRenderer.invoke('fees:familyReport', payload),
+  lookupFamilyDues: (payload) => ipcRenderer.invoke('fees:lookupFamilyDues', payload),
+  collectFamilyFeePayment: (payload) => ipcRenderer.invoke('fees:collectFamilyPayment', payload),
   reverseReceipt: (payload) => ipcRenderer.invoke('ledger:reverseReceipt', payload),
   editReceipt: (payload) => ipcRenderer.invoke('ledger:editReceipt', payload),
   getReconciliationSummary: (payload) => ipcRenderer.invoke('ledger:reconciliationSummary', payload),

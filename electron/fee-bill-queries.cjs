@@ -965,7 +965,10 @@ function syncNextMonthArrears(db, admissionNo, monthName, session, carriedArrear
 
 function collectFeePayment(db, tx = {}) {
   ensureFeeBillTables(db);
-  return db.runBatch(() => {
+  return db.runBatch(() => collectFeePaymentCore(db, tx));
+}
+
+function collectFeePaymentCore(db, tx = {}) {
     const admNo = Number(tx.admission_no);
     if (!admNo) throw new Error('Valid admission number is required');
 
@@ -1184,7 +1187,6 @@ function collectFeePayment(db, tx = {}) {
       month_name: monthName || (bill ? bill.month_name : ''),
       session,
     };
-  });
 }
 
 function deleteFeeTransaction(db, id) {
@@ -1792,6 +1794,330 @@ function getFamilyFeeReport(db, { family_no, father_nic, admission_no, session }
   };
 }
 
+function ensureFamilyReceiptTable(db) {
+  db.getDb().run(`
+    CREATE TABLE IF NOT EXISTS family_receipts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      receipt_no TEXT UNIQUE,
+      family_no TEXT DEFAULT '',
+      father_name TEXT DEFAULT '',
+      father_nic TEXT DEFAULT '',
+      month_name TEXT DEFAULT '',
+      session TEXT DEFAULT '2026-2027',
+      total_due_before REAL DEFAULT 0,
+      amount_received REAL DEFAULT 0,
+      remaining_balance REAL DEFAULT 0,
+      pay_date TEXT DEFAULT '',
+      payment_method TEXT DEFAULT 'Cash',
+      received_by TEXT DEFAULT 'Admin',
+      note TEXT DEFAULT '',
+      breakdown_json TEXT DEFAULT '[]',
+      idempotency_key TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+function resolveFamilySiblings(db, { family_no, father_nic, admission_no } = {}) {
+  const famQuery = String(family_no || '').trim();
+  const nicQuery = String(father_nic || '').replace(/[\s-]/g, '').trim().toLowerCase();
+  const admQuery = Number(admission_no || 0);
+
+  let resolvedFamilyNo = famQuery;
+  let siblings = [];
+
+  if (!resolvedFamilyNo && admQuery > 0) {
+    const stu = db.queryOne('SELECT * FROM students WHERE admission_no = ?', [admQuery]);
+    if (stu) {
+      const f = String(stu.family_no || '').trim();
+      if (f && f !== String(admQuery)) resolvedFamilyNo = f;
+      else if (stu.father_nic) {
+        const nic = String(stu.father_nic).replace(/[\s-]/g, '').trim().toLowerCase();
+        if (nic.length >= 9) {
+          siblings = db.queryAll(
+            "SELECT * FROM students WHERE REPLACE(REPLACE(LOWER(COALESCE(father_nic,'')),'-',''),' ','') = ? ORDER BY admission_no ASC",
+            [nic]
+          );
+        }
+      }
+      if (siblings.length === 0) siblings = [stu];
+    }
+  }
+
+  if (resolvedFamilyNo) {
+    siblings = db.queryAll(
+      "SELECT * FROM students WHERE LOWER(COALESCE(family_no,'')) = LOWER(?) ORDER BY admission_no ASC",
+      [resolvedFamilyNo]
+    );
+    if (siblings.length === 0 && /^\d+$/.test(resolvedFamilyNo)) {
+      siblings = db.queryAll('SELECT * FROM students WHERE admission_no = ?', [Number(resolvedFamilyNo)]);
+    }
+  } else if (nicQuery.length >= 7 && siblings.length === 0) {
+    siblings = db.queryAll(
+      "SELECT * FROM students WHERE REPLACE(REPLACE(LOWER(COALESCE(father_nic,'')),'-',''),' ','') = ? ORDER BY admission_no ASC",
+      [nicQuery]
+    );
+    if (siblings.length > 0) {
+      const withFam = siblings.find((s) => s.family_no && String(s.family_no).trim() !== String(s.admission_no));
+      resolvedFamilyNo = withFam ? String(withFam.family_no).trim() : (siblings[0].father_nic || `NIC-${nicQuery}`);
+    }
+  }
+
+  if (!resolvedFamilyNo && siblings.length > 0) {
+    resolvedFamilyNo = String(siblings[0].family_no || siblings[0].admission_no);
+  }
+  siblings = siblings.filter((st) => String(st.status || 'Active') === 'Active');
+  return { resolvedFamilyNo, siblings };
+}
+
+function computeProportionalAllocation(children, totalPayment) {
+  const pay = ledger.clampNonNegInt(totalPayment);
+  const eligible = (children || []).map((c) => ({
+    admission_no: Number(c.admission_no),
+    due: Math.max(0, ledger.clampNonNegInt(c.due_amount ?? c.balance ?? 0)),
+  }));
+  const totalDue = eligible.reduce((s, c) => s + c.due, 0);
+  const allocMap = new Map(eligible.map((c) => [c.admission_no, 0]));
+  if (pay <= 0 || totalDue <= 0) {
+    return eligible.map((c) => ({ admission_no: c.admission_no, amount: 0, remaining: c.due }));
+  }
+
+  const targetTotal = Math.min(pay, totalDue);
+  const rawShares = eligible.map((c) => {
+    if (c.due <= 0) return { admission_no: c.admission_no, due: 0, floorVal: 0, rem: 0 };
+    const exact = (targetTotal * c.due) / totalDue;
+    const floorVal = Math.min(c.due, Math.floor(exact));
+    return { admission_no: c.admission_no, due: c.due, floorVal, rem: exact - floorVal };
+  });
+
+  let allocated = rawShares.reduce((s, x) => s + x.floorVal, 0);
+  for (const x of rawShares) allocMap.set(x.admission_no, x.floorVal);
+
+  // Largest-remainder distribution so integer sum matches targetTotal exactly without exceeding any child's due
+  let leftover = targetTotal - allocated;
+  const byRem = [...rawShares].sort((a, b) => b.rem - a.rem || a.admission_no - b.admission_no);
+  for (const x of byRem) {
+    if (leftover <= 0) break;
+    const cur = allocMap.get(x.admission_no) || 0;
+    if (cur < x.due) {
+      allocMap.set(x.admission_no, cur + 1);
+      leftover--;
+    }
+  }
+
+  return eligible.map((c) => {
+    const amount = allocMap.get(c.admission_no) || 0;
+    return {
+      admission_no: c.admission_no,
+      amount,
+      remaining: Math.max(0, c.due - amount),
+    };
+  });
+}
+
+function lookupFamilyDues(db, { family_no, father_nic, admission_no, month_name, session } = {}) {
+  ensureFeeBillTables(db);
+  ensureFamilyReceiptTable(db);
+  const sess = String(session || '2026-2027').trim();
+  const mName = String(month_name || 'December').trim();
+  const { resolvedFamilyNo, siblings } = resolveFamilySiblings(db, { family_no, father_nic, admission_no });
+  if (siblings.length === 0) {
+    return {
+      found: false,
+      family_no: resolvedFamilyNo || '',
+      father_name: '',
+      father_nic: '',
+      mobile: '',
+      month_name: mName,
+      session: sess,
+      children: [],
+      family_total_due: 0,
+      family_total_billed: 0,
+      family_total_paid: 0,
+    };
+  }
+
+  const admSet = new Set(siblings.map((s) => Number(s.admission_no)));
+  const detailed = listFeeBillsDetailed(db, { month_name: mName, session: sess })
+    .filter((r) => admSet.has(Number(r.admission_no)))
+    .sort((a, b) => Number(a.admission_no) - Number(b.admission_no));
+
+  const children = detailed.map((r) => ({
+    admission_no: Number(r.admission_no),
+    name: r.name || '',
+    father_name: r.father_name || '',
+    class_name: r.class_name || '',
+    section: r.section || 'A',
+    bill_id: r.bill_id || null,
+    bill_no: r.bill_no || '',
+    tuition_fee: Number(r.tuition_fee) || 0,
+    discount: Number(r.discount) || 0,
+    arrears: Number(r.arrears) || 0,
+    late_fee_fine: Number(r.late_fee_fine) || 0,
+    total_amount: Math.max(0, Math.round(Number(r.payable_before) || 0)),
+    paid_amount: Math.max(0, Math.round(Number(r.paid_amount) || 0)),
+    due_amount: Math.max(0, Math.round(Number(r.balance) || 0)),
+    status: r.payment_status || (Number(r.balance) <= 0 && Number(r.payable_before) > 0 ? 'Paid' : 'Unpaid'),
+    issued_date: r.issued_date || '',
+    due_date: r.due_date || '',
+  }));
+
+  return {
+    found: true,
+    family_no: resolvedFamilyNo,
+    father_name: siblings[0]?.father_name || '',
+    father_nic: siblings[0]?.father_nic || '',
+    mobile: siblings[0]?.mobile || siblings[0]?.home_tel || '',
+    month_name: mName,
+    session: sess,
+    children,
+    family_total_due: children.reduce((s, c) => s + c.due_amount, 0),
+    family_total_billed: children.reduce((s, c) => s + c.total_amount, 0),
+    family_total_paid: children.reduce((s, c) => s + c.paid_amount, 0),
+  };
+}
+
+function collectFamilyFeePayment(db, payload = {}) {
+  ensureFeeBillTables(db);
+  ensureFamilyReceiptTable(db);
+  return db.runBatch(() => {
+    const sess = String(payload.session || '2026-2027').trim();
+    const mName = String(payload.month_name || 'December').trim();
+    const payAmt = ledger.clampNonNegInt(payload.amount);
+    if (payAmt <= 0) throw new Error('Payment amount must be greater than 0.');
+
+    const idemKey = payload.idempotency_key ? String(payload.idempotency_key).trim() : '';
+    if (idemKey) {
+      const existingReceipt = db.queryOne('SELECT * FROM family_receipts WHERE idempotency_key = ?', [idemKey]);
+      if (existingReceipt) {
+        return {
+          ok: true,
+          idempotent: true,
+          receipt: {
+            ...existingReceipt,
+            breakdown: JSON.parse(existingReceipt.breakdown_json || '[]'),
+          },
+        };
+      }
+    }
+
+    const familyData = lookupFamilyDues(db, {
+      family_no: payload.family_no,
+      father_nic: payload.father_nic,
+      admission_no: payload.admission_no,
+      month_name: mName,
+      session: sess,
+    });
+    if (!familyData.found || familyData.children.length === 0) {
+      throw new Error('No active linked siblings found for this Family No. or CNIC.');
+    }
+    if (familyData.family_total_due <= 0) {
+      throw new Error('All children in this family already have 0 due for this month.');
+    }
+    if (payAmt > familyData.family_total_due) {
+      throw new Error(`Payment Rs. ${payAmt.toLocaleString()} exceeds total family due Rs. ${familyData.family_total_due.toLocaleString()}.`);
+    }
+
+    let allocs = Array.isArray(payload.allocations) && payload.allocations.length > 0
+      ? payload.allocations.map((a) => ({
+          admission_no: Number(a.admission_no),
+          amount: ledger.clampNonNegInt(a.amount),
+        }))
+      : computeProportionalAllocation(familyData.children, payAmt);
+
+    const childByAdm = new Map(familyData.children.map((c) => [c.admission_no, c]));
+    let allocSum = 0;
+    for (const a of allocs) {
+      const c = childByAdm.get(a.admission_no);
+      if (!c) throw new Error(`Student #${a.admission_no} does not belong to this family.`);
+      if (a.amount > c.due_amount) {
+        throw new Error(`Allocation for ${c.name} (Rs. ${a.amount}) exceeds their due (Rs. ${c.due_amount}).`);
+      }
+      allocSum += a.amount;
+    }
+    if (allocSum !== payAmt) {
+      throw new Error(`Allocated sum (Rs. ${allocSum}) must equal payment amount (Rs. ${payAmt}).`);
+    }
+
+    const maxIdRow = db.queryOne('SELECT COALESCE(MAX(id), 0) as m FROM family_receipts');
+    const receiptNo = `FAM-${1001 + (maxIdRow ? Number(maxIdRow.m) : 0)}`;
+    const payDate = payload.pay_date || todayLocalIso();
+    const method = payload.payment_method || 'Cash';
+    const actor = payload.received_by || 'Admin';
+    const baseNote = payload.note ? `${payload.note} (${receiptNo})` : `Family Payment ${receiptNo}`;
+
+    const allocByAdm = new Map(allocs.map((a) => [a.admission_no, a.amount]));
+    const breakdown = [];
+    for (const c of familyData.children) {
+      const paidNow = allocByAdm.get(c.admission_no) || 0;
+      if (paidNow > 0) {
+        collectFeePaymentCore(db, {
+          admission_no: c.admission_no,
+          month_name: mName,
+          session: sess,
+          bill_id: c.bill_id || undefined,
+          amount: paidNow,
+          payment_method: method,
+          pay_date: payDate,
+          bank_name: payload.bank_name || '',
+          cheque_no: payload.cheque_no || '',
+          note: baseNote,
+          received_by: actor,
+          idempotency_key: idemKey ? `${idemKey}:adm:${c.admission_no}` : undefined,
+        });
+      }
+      const remainingAfter = Math.max(0, c.due_amount - paidNow);
+      breakdown.push({
+        admission_no: c.admission_no,
+        name: c.name,
+        class_name: c.class_name,
+        section: c.section,
+        bill_no: c.bill_no,
+        due_before: c.due_amount,
+        paid_now: paidNow,
+        remaining_after: remainingAfter,
+        status_after: remainingAfter === 0 && c.total_amount > 0 ? 'Paid' : (c.paid_amount + paidNow > 0 ? 'Partial' : 'Unpaid'),
+      });
+    }
+
+    const remainingBalance = Math.max(0, familyData.family_total_due - payAmt);
+    db.getDb().run(
+      `INSERT INTO family_receipts (
+        receipt_no, family_no, father_name, father_nic, month_name, session,
+        total_due_before, amount_received, remaining_balance,
+        pay_date, payment_method, received_by, note, breakdown_json, idempotency_key
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        receiptNo,
+        familyData.family_no,
+        familyData.father_name,
+        familyData.father_nic,
+        mName,
+        sess,
+        familyData.family_total_due,
+        payAmt,
+        remainingBalance,
+        payDate,
+        method,
+        actor,
+        baseNote,
+        JSON.stringify(breakdown),
+        idemKey || '',
+      ]
+    );
+
+    const saved = db.queryOne('SELECT * FROM family_receipts WHERE receipt_no = ?', [receiptNo]);
+    return {
+      ok: true,
+      idempotent: false,
+      receipt: {
+        ...saved,
+        breakdown,
+      },
+    };
+  });
+}
+
 module.exports = {
   ensureFeeBillTables,
   getFeeBillSettings,
@@ -1817,4 +2143,7 @@ module.exports = {
   autoLinkSiblingsByParent,
   getDashboardStats,
   getFamilyFeeReport,
+  lookupFamilyDues,
+  computeProportionalAllocation,
+  collectFamilyFeePayment,
 };

@@ -23,6 +23,7 @@ import { parseBarcodeToAdmNo, playScanBeep, useGlobalBarcodeWedge } from '../uti
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
 import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
 import { FamilyFeeReportPrintView } from '../components/FamilyFeeReportPrintView';
+import { FamilyVoucherPaymentModal } from '../components/FamilyVoucherPaymentModal';
 import { SiblingLinkerModal } from '../components/SiblingLinkerModal';
 import { buildStudentDocTitle } from '../utils/printTitle';
 import { useEscapeHandler } from '../utils/shortcuts';
@@ -168,6 +169,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   const [bottomDate, setBottomDate] = useState(todayLocalIso());
   const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
   const [showSiblingModal, setShowSiblingModal] = useState(false);
+  const [showFamilyPayModal, setShowFamilyPayModal] = useState(false);
 
   // Tab 2 (Fee Received detail) filters
   const [userFilterMode, setUserFilterMode] = useState<'all' | 'user'>('all');
@@ -1291,6 +1293,14 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                   className="w-44 px-2 py-0.5 bg-white border border-slate-400 rounded text-xs"
                 />
               </div>
+              <button
+                type="button"
+                onClick={() => setShowFamilyPayModal(true)}
+                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold flex items-center gap-1 text-[11px]"
+                title="Open Family-Wise Fee Voucher & Single Payment"
+              >
+                <Users className="w-3.5 h-3.5" /> Family Voucher &amp; Pay
+              </button>
               {(familyFilter.trim() || selectedDue) && (
                 <button
                   type="button"
@@ -2363,6 +2373,20 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
           loadAll();
         }}
       />
+      {showFamilyPayModal && (
+        <FamilyVoucherPaymentModal
+          initialFamilyNo={familyFilter.trim() || selectedDue?.family_no || ''}
+          initialFatherNic={selectedDue?.father_nic || ''}
+          initialAdmissionNo={selectedDue?.admission_no}
+          month={month}
+          session={session}
+          onPaymentCompleted={() => {
+            loadAll();
+            showToast('Family fee payment recorded!', 'ok');
+          }}
+          onClose={() => setShowFamilyPayModal(false)}
+        />
+      )}
     </div>
   );
 };

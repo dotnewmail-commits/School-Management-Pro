@@ -1339,6 +1339,12 @@ function registerIpcHandlers() {
   ipcMain.handle('feeBills:linkFamily', (_e, payload) => feeBillQueries.linkFamilySiblings(db, payload || {}));
   ipcMain.handle('feeBills:autoLinkSiblings', () => feeBillQueries.autoLinkSiblingsByParent(db));
   ipcMain.handle('fees:familyReport', (_e, payload) => feeBillQueries.getFamilyFeeReport(db, payload || {}));
+  ipcMain.handle('fees:lookupFamilyDues', (_e, payload) => feeBillQueries.lookupFamilyDues(db, payload || {}));
+  ipcMain.handle('fees:collectFamilyPayment', (_e, payload) => {
+    const res = feeBillQueries.collectFamilyFeePayment(db, payload || {});
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
   ipcMain.handle('ledger:reverseReceipt', (_e, payload) => {
     const res = ledgerService.reverseReceiptTransaction(db, payload.id, payload.reason, payload.actor_id);
     infinityFree.schedulePortalSync(db, app.getPath('userData'));

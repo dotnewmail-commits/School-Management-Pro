@@ -97,6 +97,8 @@ if (!(window as any).api) {
     linkFamilySiblings: (payload: any) => callApi('feeBills:linkFamily', payload),
     autoLinkSiblings: () => callApi('feeBills:autoLinkSiblings'),
     getFamilyFeeReport: (payload: any) => callApi('fees:familyReport', payload),
+    lookupFamilyDues: (payload: any) => callApi('fees:lookupFamilyDues', payload),
+    collectFamilyFeePayment: (payload: any) => callApi('fees:collectFamilyPayment', payload),
     reverseReceipt: (payload: any) => callApi('ledger:reverseReceipt', payload),
     editReceipt: (payload: any) => callApi('ledger:editReceipt', payload),
     getReconciliationSummary: (payload?: any) => callApi('ledger:reconciliationSummary', payload),

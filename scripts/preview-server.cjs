@@ -13,7 +13,7 @@ const infinityFree = require('../electron/infinityfree-portal.cjs');
 const PORT = 5174;
 const appRoot = path.join(__dirname, '..');
 
-function handleChannel(channel, arg) {
+async function handleChannel(channel, arg) {
   switch (channel) {
     case 'dashboard:stats':
       return feeBillQueries.getDashboardStats(db);
@@ -294,6 +294,10 @@ function handleChannel(channel, arg) {
       return feeBillQueries.autoLinkSiblingsByParent(db);
     case 'fees:familyReport':
       return feeBillQueries.getFamilyFeeReport(db, arg || {});
+    case 'fees:lookupFamilyDues':
+      return feeBillQueries.lookupFamilyDues(db, arg || {});
+    case 'fees:collectFamilyPayment':
+      return feeBillQueries.collectFamilyFeePayment(db, arg || {});
     case 'ledger:reverseReceipt':
       return ledgerService.reverseReceiptTransaction(db, arg.id, arg.reason, arg.actor_id);
     case 'ledger:editReceipt':
