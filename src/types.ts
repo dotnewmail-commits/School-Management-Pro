@@ -119,8 +119,6 @@ export interface GoogleDriveBackupConfig {
   lastBackupSize: number;
   lastStatus: string;
   lastError: string;
-  pendingCloudBackup?: boolean;
-  offlineCredsConfigured?: boolean;
 }
 
 export interface GoogleOAuthState {

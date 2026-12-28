@@ -834,51 +834,6 @@ function registerIpcHandlers() {
     return { canceled: false, restoredFrom: res.filePaths[0], ...out };
   });
 
-  ipcMain.handle('googleAuth:getState', () => {
-    const userDataDir = app.getPath('userData');
-    const state = googleOAuthDrive.loadState(userDataDir, safeStorage);
-    return googleOAuthDrive.sanitizePublicState(state, userDataDir);
-  });
-
-  ipcMain.handle('googleAuth:signIn', async (_event, purpose = 'login') => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.signInWithGoogle({ userDataDir, safeStorage, shell, purpose });
-  });
-
-  ipcMain.handle('googleAuth:signOut', () => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.signOutGoogle(userDataDir, safeStorage);
-  });
-
-  ipcMain.handle('googleAuth:saveConfig', (_event, partial = {}) => {
-    const userDataDir = app.getPath('userData');
-    const cur = googleOAuthDrive.loadState(userDataDir, safeStorage);
-    const next = {
-      ...cur,
-      ...(typeof partial.branchName === 'string' ? { branchName: partial.branchName.trim() || 'Main Branch' } : {}),
-      ...(typeof partial.autoBackupOnClose === 'boolean' ? { autoBackupOnClose: partial.autoBackupOnClose } : {}),
-      ...(typeof partial.allowedEmails === 'string' ? { allowedEmails: partial.allowedEmails } : {}),
-      ...(typeof partial.offlineCredsConfigured === 'boolean' ? { offlineCredsConfigured: partial.offlineCredsConfigured } : {}),
-    };
-    googleOAuthDrive.saveState(userDataDir, next);
-    return googleOAuthDrive.sanitizePublicState(next, userDataDir);
-  });
-
-  ipcMain.handle('googleAuth:backupNow', async () => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.backupDatabaseToDrive({ db, userDataDir, safeStorage });
-  });
-
-  ipcMain.handle('googleAuth:listBackups', async () => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.listDriveBackups({ userDataDir, safeStorage });
-  });
-
-  ipcMain.handle('googleAuth:restoreBackup', async (_event, fileId) => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId });
-  });
-
   ipcMain.handle('system:restoreBackupBuffer', async (_event, payload = {}) => {
     const b64 = String(payload.base64 || '').replace(/^data:[^;]+;base64,/, '');
     const buf = Buffer.from(b64, 'base64');
