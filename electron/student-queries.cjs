@@ -118,8 +118,10 @@ function syncInitialStudentFeeBill(db, s, isCreate) {
       const todayIso = now.toISOString().slice(0, 10);
       const dueDt = new Date(now.getTime() + 10 * 86400000);
       const dueIso = dueDt.toISOString().slice(0, 10);
-      const maxIdRow = db.queryOne('SELECT COALESCE(MAX(id), 0) as m FROM fee_bills');
-      const billNo = String(8801 + (maxIdRow ? Number(maxIdRow.m) : 0));
+      const maxBillRow = db.queryOne(
+        "SELECT COALESCE(MAX(CAST(bill_no AS INTEGER)), 0) as m FROM fee_bills WHERE bill_no IS NOT NULL AND TRIM(bill_no) != '' AND bill_no NOT GLOB '*[^0-9]*'"
+      );
+      const billNo = String((maxBillRow && Number(maxBillRow.m) > 0 ? Number(maxBillRow.m) : 8800) + 1);
       db.runSql(
         `INSERT INTO fee_bills (
           admission_no, student_name, father_name, class_name, section, month_name, session,

@@ -39,6 +39,8 @@ interface PageSetupBarProps {
   externalTotalPages?: number;
   onExternalPageChange?: (page: number) => void;
   onBeforePrintOrExport?: () => Promise<void> | void;
+  noPageMargin?: boolean;
+  extraPrintActions?: React.ReactNode;
 }
 
 const ZOOM_OPTIONS = [50, 75, 100, 125, 150, 175, 200, 250];
@@ -70,6 +72,8 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   externalTotalPages,
   onExternalPageChange,
   onBeforePrintOrExport,
+  noPageMargin = false,
+  extraPrintActions,
 }) => {
   const isExternalPaged = typeof externalTotalPages === 'number' && externalTotalPages > 1 && typeof onExternalPageChange === 'function';
   const barRef = useRef<HTMLDivElement>(null);
@@ -85,6 +89,10 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   const [isFullScreen, setIsFullScreen] = useState<boolean>(true);
   const [issuedDoc, setIssuedDoc] = useState<{ doc_id: string; version: number; status: string; verification_hash: string; is_reprint?: boolean; is_revised?: boolean; revision_note?: string } | null>(null);
   useDocumentPrintTitle(documentTitle);
+
+  useEffect(() => {
+    setPaperSize(defaultSize);
+  }, [defaultSize]);
 
   useEffect(() => {
     if (!pdfMeta) return;
@@ -434,8 +442,8 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
     <>
       <style>{`
         @media print {
-          @page { size: ${paperSize}; margin: 5mm; }
-          .print-sheet { content-visibility: visible !important; box-shadow: none !important; border: none !important; }
+          @page { size: ${paperSize}; margin: ${noPageMargin ? '0' : '4mm'}; }
+          .print-sheet:not(.voucher-print-sheet) { content-visibility: visible !important; box-shadow: none !important; border: none !important; }
           .print-sheet[data-preview-hidden="true"] { display: block !important; }
           .print-sheet[data-preview-zoomed="true"] { zoom: 1 !important; }
         }
@@ -585,7 +593,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
               try {
                 await onBeforePrintOrExport?.();
                 await bumpPrintVersion('PDF_EXPORT');
-                const res = await window.api.savePdf({ title: documentTitle || title, paperSize });
+                const res = await window.api.savePdf({ title: documentTitle || title, paperSize, noMargin: noPageMargin });
                 if (res?.browserPrint) {
                   showToast('Select "Save as PDF" as the destination in the print dialog.', 'info');
                 } else if (res && !res.canceled && res.filePath) {
@@ -612,13 +620,14 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
                 const res = await window.api.exportPdfForWhatsApp({
                   title: documentTitle || title,
                   paperSize,
+                  noMargin: noPageMargin,
                   phone: whatsappPhone,
                   text: whatsappText || `Assalam-o-Alaikum, please find attached ${documentTitle || title}.pdf`,
                 });
                 if (res?.browserFallback) {
                   showToast('Save the PDF from print dialog and attach it in the opened WhatsApp chat.', 'info');
                 } else if (res?.filePath) {
-                  if (res.waWebUrl && !window.location.search.includes('mode=')) {
+                  if (res.waWebUrl) {
                     window.dispatchEvent(new CustomEvent('app:open-whatsapp', { detail: { url: res.waWebUrl, filePath: res.filePath } }));
                     showToast(`PDF saved & WhatsApp opened inside app — drop the highlighted PDF to send!`, 'success');
                   } else {
@@ -636,6 +645,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           >
             <MessageCircle className="w-3.5 h-3.5" /> WhatsApp PDF
           </button>
+          {extraPrintActions}
           <button
             onClick={handlePrint}
             title="Print (Ctrl+P)"

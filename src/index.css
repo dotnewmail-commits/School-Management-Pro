@@ -431,9 +431,9 @@ html[data-font="large"] {
   .print-only {
     display: block !important;
   }
-  .print-sheet {
+  .print-sheet:not(.voucher-print-sheet) {
     max-width: 100% !important;
-    margin: 0 !important;
+    margin: 0 auto !important;
     padding: 0 !important;
     border: none !important;
     box-shadow: none !important;

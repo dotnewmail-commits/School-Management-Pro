@@ -175,8 +175,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
     const d = Math.abs(Number(r.discount) || 0);
     return (t > 0 && d >= t) || String(r.fee_status || '').toLowerCase() === 'free';
   };
-  const cellEditing = (adm: number, col: string) =>
-    isEditingCells || (activeCell?.adm === adm && activeCell?.col === col);
+  const cellEditing = (_adm: number, _col: string) => isEditingCells;
   const hasEdits = Object.keys(editedAdms).length > 0;
   const filteredRef = useRef<FeeBillDetailedRow[]>([]);
   const undoStackRef = useRef<{ rows: FeeBillDetailedRow[]; edited: Record<number, boolean> }[]>([]);

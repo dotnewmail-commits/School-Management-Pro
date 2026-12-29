@@ -140,6 +140,7 @@ export default function App() {
   const [isUnlocked, setIsUnlocked] = useState(() => {
     try {
       if (isStandaloneSubWindow) return true;
+      if ((window as any).__SMP_BROWSER_PREVIEW__) return true;
       if (localStorage.getItem('smp_login_required') === '0') return true;
       return localStorage.getItem('smp_unlocked') === '1' || sessionStorage.getItem('smp_unlocked') === '1';
     } catch {
@@ -160,6 +161,11 @@ export default function App() {
   const [fontSize, setFontSize] = useState<AppFontSize>(() => getSavedFontSize());
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [driveSyncStatus, setDriveSyncStatus] = useState<'idle' | 'pending' | 'syncing' | 'synced' | 'error'>('idle');
+  const [driveShortcutOverlay, setDriveShortcutOverlay] = useState<{
+    status: 'updating' | 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const driveShortcutBusyRef = React.useRef(false);
   const [closingUpload, setClosingUpload] = useState(false);
   const [newerRemoteBackup, setNewerRemoteBackup] = useState<{
     id: string;
@@ -514,6 +520,46 @@ export default function App() {
           window.api.openModuleWindow({ mode: 'feeregister', title: 'Fee Register' });
           return;
         }
+        if (k === 'u') {
+          e.preventDefault();
+          if (driveShortcutBusyRef.current) return;
+          driveShortcutBusyRef.current = true;
+          setDriveSyncStatus('syncing');
+          setDriveShortcutOverlay({
+            status: 'updating',
+            message: 'Please wait, data is updating in Google Drive...',
+          });
+          (async () => {
+            try {
+              await window.api.backupNow?.().catch(() => null);
+              const res = await window.api.googleDriveBackupNow();
+              if (res?.ok) {
+                setDriveSyncStatus('synced');
+                setDriveShortcutOverlay({
+                  status: 'success',
+                  message: 'Data updated in Google Drive!',
+                });
+                showToast('Google Drive backup updated!', 'success');
+                setTimeout(() => setDriveShortcutOverlay(null), 2200);
+              } else {
+                setDriveSyncStatus('error');
+                const errMsg = res?.error || 'Could not update Google Drive (check internet or sign-in).';
+                setDriveShortcutOverlay({ status: 'error', message: errMsg });
+                showToast(errMsg, 'error');
+                setTimeout(() => setDriveShortcutOverlay(null), 3500);
+              }
+            } catch (err: any) {
+              setDriveSyncStatus('error');
+              const errMsg = err?.message || 'Failed to update Google Drive.';
+              setDriveShortcutOverlay({ status: 'error', message: errMsg });
+              showToast(errMsg, 'error');
+              setTimeout(() => setDriveShortcutOverlay(null), 3500);
+            } finally {
+              driveShortcutBusyRef.current = false;
+            }
+          })();
+          return;
+        }
         if (tabMap[k]) {
           e.preventDefault();
           setActiveTab(tabMap[k]);
@@ -587,10 +633,78 @@ export default function App() {
     );
   }
 
+  const renderStandaloneWhatsappOverlay = () => {
+    if (activeTab !== 'whatsapp') return null;
+    const isElectron = typeof window !== 'undefined' && navigator.userAgent.toLowerCase().includes('electron');
+    return (
+      <div className="fixed inset-0 z-[9500] bg-slate-900/60 flex flex-col p-3">
+        <div className="bg-white rounded-xl border border-slate-300 flex-1 flex flex-col overflow-hidden shadow-2xl">
+          <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex items-center gap-2">
+              <MessageCircle className="w-4 h-4 text-green-600" />
+              <span className="font-bold text-slate-800">WhatsApp Web (Built-in)</span>
+              {whatsappPdfHint && (
+                <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-[10px]">
+                  Ready PDF: {whatsappPdfHint}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setWhatsappUrl(`https://web.whatsapp.com/?t=${Date.now()}`)}
+                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold flex items-center gap-1"
+              >
+                <RefreshCw className="w-3 h-3" /> Reload
+              </button>
+              <button
+                type="button"
+                onClick={() => window.open(whatsappUrl, '_blank')}
+                className="px-2.5 py-1 rounded-lg bg-green-600 hover:bg-green-700 text-white font-bold"
+              >
+                Open External
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('dashboard')}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          {isElectron ? (
+            <div className="flex-1 min-h-0 bg-white">
+              {React.createElement('webview', {
+                src: whatsappUrl,
+                partition: 'persist:whatsapp',
+                useragent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                style: { width: '100%', height: '100%' },
+              })}
+            </div>
+          ) : (
+            <div className="flex-1 p-8 flex flex-col items-center justify-center text-center gap-3">
+              <MessageCircle className="w-12 h-12 text-green-600" />
+              <h2 className="text-base font-bold text-slate-900">Built-in WhatsApp Runs Inside the Desktop App (.exe)</h2>
+              <button
+                type="button"
+                onClick={() => window.open(whatsappUrl, '_blank')}
+                className="px-4 py-2 rounded-xl bg-green-600 hover:bg-green-700 text-white text-xs font-bold"
+              >
+                Open WhatsApp Web in New Tab
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   if (isFeeBillWindow) {
     return (
       <div className="h-screen w-screen bg-[#f1f6bc] text-slate-900 overflow-hidden print:bg-white print:h-auto print:w-full print:overflow-visible">
         <MakeFeeBill onBack={() => window.close()} />
+        {renderStandaloneWhatsappOverlay()}
       </div>
     );
   }
@@ -1333,6 +1447,41 @@ export default function App() {
                 Later (Keep Cloud Upload Blocked Until Restored)
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {driveShortcutOverlay && (
+        <div className="fixed inset-0 z-[120] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 text-center space-y-3">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-bold">
+              Shortcut: Alt + U
+            </div>
+            {driveShortcutOverlay.status === 'updating' && (
+              <div className="w-10 h-10 mx-auto rounded-full border-4 border-sky-200 border-t-sky-600 animate-spin" />
+            )}
+            {driveShortcutOverlay.status === 'success' && (
+              <div className="w-10 h-10 mx-auto rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center text-lg font-extrabold">
+                ✓
+              </div>
+            )}
+            {driveShortcutOverlay.status === 'error' && (
+              <div className="w-10 h-10 mx-auto rounded-full bg-rose-100 text-rose-700 flex items-center justify-center text-lg font-extrabold">
+                !
+              </div>
+            )}
+            <p className="text-base font-extrabold text-slate-900">
+              {driveShortcutOverlay.message}
+            </p>
+            {driveShortcutOverlay.status !== 'updating' && (
+              <button
+                type="button"
+                onClick={() => setDriveShortcutOverlay(null)}
+                className="px-4 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+              >
+                Close
+              </button>
+            )}
           </div>
         </div>
       )}

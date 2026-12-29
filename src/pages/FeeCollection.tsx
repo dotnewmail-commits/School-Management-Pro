@@ -490,7 +490,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   };
 
   // Open the EXACT same voucher design used by Set/Print Fee Bill (single / two / bank3 / bank4 copies)
-  const openVoucher = async (admNo: number, monthName: string, type: BillPrintType) => {
+  const openVoucher = async (admNo: number, monthName: string, type: BillPrintType, invoiceNo?: string) => {
     try {
       const list = await window.api.listFeeBillsDetailed({ month_name: monthName, session, include_left: true });
       const row = list.find((r) => r.admission_no === admNo);
@@ -498,7 +498,8 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
         showToast('Fee bill for this student/month was not found.', 'err');
         return;
       }
-      setPrintMode({ kind: 'voucher', printType: type, row, month: monthName });
+      const rowWithReceiptNo = invoiceNo ? { ...row, bill_no: invoiceNo } : row;
+      setPrintMode({ kind: 'voucher', printType: type, row: rowWithReceiptNo, month: monthName });
     } catch (err: any) {
       showToast(err?.message || 'Could not open voucher.', 'err');
     }
@@ -1193,7 +1194,8 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   const selectedAlreadyPaid = selectedDue ? (Number(selectedDue.paid_amount) || 0) : 0;
 
   return (
-    <div className="bg-[#f1f6bc] border border-[#b5be70] rounded-lg p-2 min-h-full lg:h-full lg:max-h-full overflow-y-auto lg:overflow-hidden flex flex-col gap-1.5 text-slate-900 relative">
+    <div className={`bg-[#f1f6bc] border border-[#b5be70] rounded-lg p-2 min-h-full lg:h-full lg:max-h-full overflow-y-auto lg:overflow-hidden flex flex-col gap-1.5 text-slate-900 relative ${showFamilyPayModal ? 'print:bg-transparent print:border-0 print:p-0 print:overflow-visible' : ''}`}>
+      <div className={showFamilyPayModal ? 'print:hidden contents' : 'contents'}>
       {/* Top Header Bar */}
       <div className="bg-[#c9db4c] border border-[#9fb032] rounded px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-3">
@@ -1870,27 +1872,27 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                 <button
                   onClick={() => {
                     if (!selectedTx) { showToast('Select a receipt row first.', 'err'); return; }
-                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'single');
+                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'single', selectedTx.invoice_id);
                   }}
                   disabled={!selectedTx}
                   className="px-2.5 py-1 bg-white hover:bg-blue-50 disabled:opacity-40 border border-slate-400 rounded flex items-center gap-1"
                 >
-                  <Printer className="w-3.5 h-3.5" /> Receipt (3x8)
+                  <Printer className="w-3.5 h-3.5" /> Single Copy
                 </button>
                 <button
                   onClick={() => {
                     if (!selectedTx) { showToast('Select a receipt row first.', 'err'); return; }
-                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'two');
+                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'two', selectedTx.invoice_id);
                   }}
                   disabled={!selectedTx}
                   className="px-2.5 py-1 bg-white hover:bg-blue-50 disabled:opacity-40 border border-slate-400 rounded flex items-center gap-1"
                 >
-                  <Printer className="w-3.5 h-3.5" /> Receipt (4x8)
+                  <Printer className="w-3.5 h-3.5" /> 2 copies – side by side
                 </button>
                 <button
                   onClick={() => {
                     if (!selectedTx) { showToast('Select a receipt row first.', 'err'); return; }
-                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'pos80_1');
+                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'pos80_1', selectedTx.invoice_id);
                   }}
                   disabled={!selectedTx}
                   className="px-2.5 py-1 bg-white hover:bg-amber-50 disabled:opacity-40 border border-amber-500 rounded flex items-center gap-1 text-amber-900"
@@ -1901,7 +1903,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                 <button
                   onClick={() => {
                     if (!selectedTx) { showToast('Select a receipt row first.', 'err'); return; }
-                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'pos80_2');
+                    openVoucher(selectedTx.admission_no, selectedTx.month_name || month, 'pos80_2', selectedTx.invoice_id);
                   }}
                   disabled={!selectedTx}
                   className="px-2.5 py-1 bg-white hover:bg-amber-50 disabled:opacity-40 border border-amber-500 rounded flex items-center gap-1 text-amber-900"
@@ -2100,7 +2102,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
               }}
               className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1.5 shadow-sm"
             >
-              <Printer className="w-4 h-4" /> Fee Receipt (4x8 inches)
+              <Printer className="w-4 h-4" /> 2 copies – side by side
             </button>
             <button
               onClick={() => {
@@ -2109,7 +2111,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
               }}
               className="px-3 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded flex items-center gap-1.5 shadow-sm"
             >
-              <Printer className="w-4 h-4" /> Fee Receipt (3x8 inches)
+              <Printer className="w-4 h-4" /> Single Copy
             </button>
             <button
               onClick={() => {
@@ -2169,27 +2171,27 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                 onClick={() => {
                   const r = lastReceipt;
                   setLastReceipt(null);
-                  openVoucher(r.admission_no, r.month_name, 'single');
+                  openVoucher(r.admission_no, r.month_name, 'single', r.invoice_id);
                 }}
                 className="py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded flex items-center justify-center gap-1"
               >
-                <Printer className="w-3.5 h-3.5" /> Received Voucher (1 Copy)
+                <Printer className="w-3.5 h-3.5" /> Received Voucher (Single Copy)
               </button>
               <button
                 onClick={() => {
                   const r = lastReceipt;
                   setLastReceipt(null);
-                  openVoucher(r.admission_no, r.month_name, 'two');
+                  openVoucher(r.admission_no, r.month_name, 'two', r.invoice_id);
                 }}
                 className="py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded flex items-center justify-center gap-1"
               >
-                <Printer className="w-3.5 h-3.5" /> Received Voucher (2 Copy)
+                <Printer className="w-3.5 h-3.5" /> 2 copies – side by side
               </button>
               <button
                 onClick={() => {
                   const r = lastReceipt;
                   setLastReceipt(null);
-                  openVoucher(r.admission_no, r.month_name, 'bank3');
+                  openVoucher(r.admission_no, r.month_name, 'bank3', r.invoice_id);
                 }}
                 className="col-span-2 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded flex items-center justify-center gap-1"
               >
@@ -2199,7 +2201,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                 onClick={() => {
                   const r = lastReceipt;
                   setLastReceipt(null);
-                  openVoucher(r.admission_no, r.month_name, 'pos80_1');
+                  openVoucher(r.admission_no, r.month_name, 'pos80_1', r.invoice_id);
                 }}
                 className="py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded flex items-center justify-center gap-1"
               >
@@ -2209,7 +2211,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                 onClick={() => {
                   const r = lastReceipt;
                   setLastReceipt(null);
-                  openVoucher(r.admission_no, r.month_name, 'pos80_2');
+                  openVoucher(r.admission_no, r.month_name, 'pos80_2', r.invoice_id);
                 }}
                 className="py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded flex items-center justify-center gap-1"
               >
@@ -2373,6 +2375,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
           loadAll();
         }}
       />
+      </div>
       {showFamilyPayModal && (
         <FamilyVoucherPaymentModal
           initialFamilyNo={familyFilter.trim() || selectedDue?.family_no || ''}

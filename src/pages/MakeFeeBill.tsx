@@ -331,6 +331,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const [newMonthUseDefineFee, setNewMonthUseDefineFee] = useState(false);
   const [newMonthCopyFrom, setNewMonthCopyFrom] = useState('December');
   const [newMonthMode, setNewMonthMode] = useState<'single' | 'bulk_advance'>('single');
+  const [isRedoMonth, setIsRedoMonth] = useState(false);
   const [bulkAdvanceCount, setBulkAdvanceCount] = useState<2 | 3>(3);
   const [bulkConfirmShorter, setBulkConfirmShorter] = useState(false);
   const [bulkGenLoading, setBulkGenLoading] = useState(false);
@@ -367,15 +368,14 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     if (undoStackRef.current.length === 0) return;
     const prevSnap = undoStackRef.current[undoStackRef.current.length - 1];
     undoStackRef.current = undoStackRef.current.slice(0, -1);
-    setRows((cur) => {
-      redoStackRef.current = [...redoStackRef.current.slice(-29), cur.map((x) => ({ ...x }))];
-      const changed = prevSnap.filter((pRow) => {
-        const cRow = cur.find((x) => x.admission_no === pRow.admission_no);
-        return !cRow || JSON.stringify(cRow) !== JSON.stringify(pRow);
-      });
-      if (changed.length > 0) scheduleAutoSave(changed);
-      return prevSnap;
+    const cur = rowsRef.current;
+    redoStackRef.current = [...redoStackRef.current.slice(-29), cur.map((x) => ({ ...x }))];
+    const changed = prevSnap.filter((pRow) => {
+      const cRow = cur.find((x) => x.admission_no === pRow.admission_no);
+      return !cRow || JSON.stringify(cRow) !== JSON.stringify(pRow);
     });
+    setRows(prevSnap);
+    if (changed.length > 0) scheduleAutoSave(changed);
     setHistTick((t) => t + 1);
     showToast('Undo applied (Ctrl+Z).');
   };
@@ -384,17 +384,45 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     if (redoStackRef.current.length === 0) return;
     const nextSnap = redoStackRef.current[redoStackRef.current.length - 1];
     redoStackRef.current = redoStackRef.current.slice(0, -1);
-    setRows((cur) => {
-      undoStackRef.current = [...undoStackRef.current.slice(-29), cur.map((x) => ({ ...x }))];
-      const changed = nextSnap.filter((nRow) => {
-        const cRow = cur.find((x) => x.admission_no === nRow.admission_no);
-        return !cRow || JSON.stringify(cRow) !== JSON.stringify(nRow);
-      });
-      if (changed.length > 0) scheduleAutoSave(changed);
-      return nextSnap;
+    const cur = rowsRef.current;
+    undoStackRef.current = [...undoStackRef.current.slice(-29), cur.map((x) => ({ ...x }))];
+    const changed = nextSnap.filter((nRow) => {
+      const cRow = cur.find((x) => x.admission_no === nRow.admission_no);
+      return !cRow || JSON.stringify(cRow) !== JSON.stringify(nRow);
     });
+    setRows(nextSnap);
+    if (changed.length > 0) scheduleAutoSave(changed);
     setHistTick((t) => t + 1);
     showToast('Redo applied (Ctrl+Y).');
+  };
+
+  const handleRevertMonth = async () => {
+    const target = (newMonthName || month).trim();
+    if (!target) return;
+    try {
+      const res = await window.api.revertMonthTerm({ month_name: target, session });
+      const idx = allMonths.indexOf(target);
+      const prevMonth = idx > 0 ? allMonths[idx - 1] : month;
+      setActiveModal(null);
+      setIsRedoMonth(false);
+      setMonth(prevMonth);
+      await loadMonthBills(prevMonth, session);
+      showToast(
+        `Cleared ${res.deletedUnpaid} unpaid bill(s) for ${res.month_name} and returned to ${prevMonth}${res.preservedPaid ? ` (${res.preservedPaid} paid preserved)` : ''}.`
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to revert month.');
+    }
+  };
+
+  const openRedoMonthModal = () => {
+    const idx = allMonths.indexOf(month);
+    setIsRedoMonth(true);
+    setNewMonthMode('single');
+    setNewMonthName(month);
+    if (idx > 0) setNewMonthCopyFrom(allMonths[idx - 1]);
+    setBulkConfirmShorter(false);
+    setActiveModal('new_month');
   };
 
   useEffect(() => {
@@ -406,6 +434,9 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           e.preventDefault();
           handleUndo();
         }
+      } else if (k === 'y' && e.shiftKey) {
+        e.preventDefault();
+        openRedoMonthModal();
       } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
         if (redoStackRef.current.length > 0) {
           e.preventDefault();
@@ -878,15 +909,17 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
   const applyLateFineToUnpaid = () => {
     const fine = Math.max(0, Number(calcLateFine) || 0);
-    let count = 0;
+    const changed: FeeBillDetailedRow[] = [];
     const nextRows = rows.map((r) => {
       if (r.payment_status === 'Paid') return r;
-      count++;
-      return calcRow({ ...r, late_fee_fine: fine });
+      const updated = calcRow({ ...r, late_fee_fine: fine });
+      changed.push(updated);
+      return updated;
     });
     setRows(nextRows);
+    if (changed.length > 0) scheduleAutoSave(changed);
     setActiveModal(null);
-    showToast(`Applied Rs. ${fine} late fee fine to ${count} unpaid bill(s).`);
+    showToast(`Applied Rs. ${fine} late fee fine to ${changed.length} unpaid bill(s).`);
   };
 
   const bulkRefIdx = DEFAULT_MONTHS.indexOf(newMonthCopyFrom);
@@ -947,6 +980,28 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
     const target = newMonthName.trim();
     if (!target) return;
+    if (isRedoMonth) {
+      const res = await window.api.redoMonthTerm({
+        month_name: target,
+        session,
+        issue_date: newMonthIssueDate,
+        due_date: newMonthDueDate,
+        expiry_date: newMonthExpiryDate || billSettings.expiry_date,
+        copy_from_month: newMonthCopyFrom,
+        carry_arrears: newMonthCarryArrears,
+        use_define_fee: newMonthUseDefineFee,
+      });
+      const updatedCfg = await window.api.getFeeBillSettings();
+      setBillSettings(updatedCfg);
+      setMonth(res.month_name);
+      setActiveModal(null);
+      setIsRedoMonth(false);
+      await loadMonthBills(res.month_name, session);
+      showToast(
+        `Recreated ${res.created} fee bill(s) for ${res.month_name} (replaced ${res.deletedUnpaid || 0} unpaid${res.preservedPaid ? `, preserved ${res.preservedPaid} paid` : ''}).`
+      );
+      return;
+    }
     const res = await window.api.makeNewMonthTerm({
       month_name: target,
       session,
@@ -1044,20 +1099,13 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const numInput = (r: FeeBillDetailedRow, field: keyof FeeBillDetailedRow, val: number, cls = '') => {
     const displayVal = field === 'discount' ? Math.abs(Number(val) || 0) : val;
     const isCellActive = selectedAdm === r.admission_no && activeCellCol === String(field);
-    if (isEditing || isCellActive) {
+    if (isEditing) {
       return (
         <input
           type="number"
-          autoFocus={isCellActive && !isEditing}
           value={displayVal}
           onFocus={(e) => e.target.select()}
-          onBlur={() => { if (!isEditing) setActiveCellCol(''); }}
           onChange={(e) => updateCell(r.admission_no, field, Number(e.target.value))}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === 'Escape') {
-              setActiveCellCol('');
-            }
-          }}
           className={`w-[68px] px-1 py-0.5 rounded-none text-right font-mono text-[11px] bg-white text-slate-900 focus:outline-none ${
             isCellActive ? 'border-2 border-[#ff8000]' : 'border border-blue-400'
           } ${cls}`}
@@ -1519,31 +1567,31 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   <td onClick={() => setActiveCellCol('payable_before')} onDoubleClick={() => openEditBillModal(r)} title="Double-click to edit fee breakdown" className={cellCls('payable_before', `text-right font-mono font-bold ${isSel ? '' : 'text-blue-900 bg-blue-50/60'}`)}>{r.payable_before}</td>
                   <td onClick={() => setActiveCellCol('payable_after')} onDoubleClick={() => openEditBillModal(r)} title="Double-click to edit fee breakdown" className={cellCls('payable_after', `text-right font-mono font-bold ${isSel ? '' : 'text-emerald-900 bg-emerald-50/60'}`)}>{r.payable_after}</td>
                   <td onClick={() => setActiveCellCol('issued_date')} className={cellCls('issued_date', 'text-center px-1.5 py-0.5')}>
-                    {(isEditing || (isSel && activeCellCol === 'issued_date')) ? (
-                      <input autoFocus={isSel && !isEditing && activeCellCol === 'issued_date'} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.issued_date} onChange={(e) => updateCell(r.admission_no, 'issued_date', e.target.value)} className="w-20 px-1 border rounded text-center font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
+                    {isEditing ? (
+                      <input onFocus={(e) => e.target.select()} value={r.issued_date} onChange={(e) => updateCell(r.admission_no, 'issued_date', e.target.value)} className="w-20 px-1 border rounded text-center font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
                     ) : r.issued_date}
                   </td>
                   <td onClick={() => setActiveCellCol('due_date')} className={cellCls('due_date', 'text-center px-1.5 py-0.5')}>
-                    {(isEditing || (isSel && activeCellCol === 'due_date')) ? (
-                      <input autoFocus={isSel && !isEditing && activeCellCol === 'due_date'} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.due_date} onChange={(e) => updateCell(r.admission_no, 'due_date', e.target.value)} className="w-20 px-1 border rounded text-center font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
+                    {isEditing ? (
+                      <input onFocus={(e) => e.target.select()} value={r.due_date} onChange={(e) => updateCell(r.admission_no, 'due_date', e.target.value)} className="w-20 px-1 border rounded text-center font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
                     ) : r.due_date}
                   </td>
                   <td onClick={() => setActiveCellCol('bill_no')} className={cellCls('bill_no', 'text-right font-mono px-1.5 py-0.5')}>
-                    {(isEditing || (isSel && activeCellCol === 'bill_no')) ? (
-                      <input autoFocus={isSel && !isEditing && activeCellCol === 'bill_no'} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.bill_no} onChange={(e) => updateCell(r.admission_no, 'bill_no', e.target.value)} className="w-16 px-1 border rounded text-right font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
+                    {isEditing ? (
+                      <input onFocus={(e) => e.target.select()} value={r.bill_no} onChange={(e) => updateCell(r.admission_no, 'bill_no', e.target.value)} className="w-16 px-1 border rounded text-right font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
                     ) : r.bill_no}
                   </td>
                   <td onClick={() => setActiveCellCol('fee_status')} className={cellCls('fee_status', 'px-1.5 py-0.5')}>
-                    {(isEditing || (isSel && activeCellCol === 'fee_status')) ? (
-                      <select autoFocus={isSel && !isEditing && activeCellCol === 'fee_status'} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.fee_status} onChange={(e) => updateCell(r.admission_no, 'fee_status', e.target.value)} className="border rounded text-[10px] bg-white text-slate-900 focus:outline-none">
+                    {isEditing ? (
+                      <select value={r.fee_status} onChange={(e) => updateCell(r.admission_no, 'fee_status', e.target.value)} className="border rounded text-[10px] bg-white text-slate-900 focus:outline-none">
                         {FEE_STATUS_OPTIONS.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                       </select>
                     ) : r.fee_status}
                   </td>
                   <td onClick={() => setActiveCellCol('name_ref')} className={cellCls('name_ref')}>{r.name}</td>
                   <td onClick={() => setActiveCellCol('family_no')} className={cellCls('family_no', 'font-mono text-xs px-1.5 py-0.5')}>
-                    {(isEditing || (isSel && activeCellCol === 'family_no')) ? (
-                      <input autoFocus={isSel && !isEditing && activeCellCol === 'family_no'} onFocus={(e) => e.target.select()} onBlur={() => { if (!isEditing) setActiveCellCol(''); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setActiveCellCol(''); }} value={r.family_no} onChange={(e) => updateCell(r.admission_no, 'family_no', e.target.value)} className="w-20 px-1 border rounded font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
+                    {isEditing ? (
+                      <input onFocus={(e) => e.target.select()} value={r.family_no} onChange={(e) => updateCell(r.admission_no, 'family_no', e.target.value)} className="w-20 px-1 border rounded font-mono text-[10px] text-slate-900 bg-white focus:outline-none" />
                     ) : (
                       <span className={isSel ? 'text-white font-bold' : hasExplicitFamily(r) ? 'text-indigo-700 font-bold' : 'text-slate-400'}>{r.family_no}</span>
                     )}
@@ -1657,7 +1705,14 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
             Bottom Note
           </button>
           <button onClick={() => { setTmpHeading(billSettings.bill_heading || 'Fee Bill'); setTmpSecondaryBank(billSettings.secondary_bank_text || ''); setActiveModal('heading'); }} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Bill Heading</button>
-          <button onClick={() => { setNewMonthName(''); setNewMonthMode('single'); setBulkConfirmShorter(false); setActiveModal('new_month'); }} className="px-2.5 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded shadow-xs">New Month/Term...</button>
+          <button onClick={() => { setIsRedoMonth(false); setNewMonthName(''); setNewMonthMode('single'); setBulkConfirmShorter(false); setActiveModal('new_month'); }} className="px-2.5 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded shadow-xs">New Month/Term...</button>
+          <button
+            onClick={openRedoMonthModal}
+            className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-500 rounded shadow-xs"
+            title="Redo / Recreate Month (Ctrl+Shift+Y) — deletes unpaid bills for this month and regenerates them fresh"
+          >
+            Redo Month (Ctrl+Shift+Y)
+          </button>
         </div>
       </div>
 
@@ -1723,7 +1778,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
               <h3 className="font-bold text-sm text-slate-900 flex-1 text-center">
                 {activeModal === 'note' && 'Show note on fee bill'}
                 {activeModal === 'heading' && 'Change Fee Bill Heading'}
-                {activeModal === 'new_month' && 'Make New Month / Term'}
+                {activeModal === 'new_month' && (isRedoMonth ? `Redo / Recreate ${newMonthName || month}` : 'Make New Month / Term')}
                 {activeModal === 'calc' && 'Fee Bill Calculation Tools'}
                 {activeModal === 'sms' && 'Send SIM or App SMS'}
                 {activeModal === 'whatsapp' && 'WhatsApp Text SMS'}
@@ -1875,7 +1930,13 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
             {activeModal === 'new_month' && (
               <form onSubmit={handleMakeNewMonth} className="space-y-3">
+                {isRedoMonth && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-semibold">
+                    Revert / Redo Mode: Clear all <strong>unpaid</strong> fee bills for <strong>{newMonthName || month}</strong> and return to the previous month (so auto-generate or <strong>New Month/Term...</strong> can create them later). Any bills with collected payments are preserved.
+                  </div>
+                )}
                 {/* Mode Switcher: Single vs Bulk Advance (Next 2 or 3 Months) */}
+                {!isRedoMonth && (
                 <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs">
                   <button
                     type="button"
@@ -1895,6 +1956,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                     Bulk Advance (2–3 Months)
                   </button>
                 </div>
+                )}
 
                 {newMonthMode === 'single' ? (
                   <>
@@ -2082,17 +2144,36 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                 </div>
 
                 <div className="flex gap-2 pt-1">
-                  <button
-                    type="submit"
-                    disabled={bulkGenLoading || (newMonthMode === 'bulk_advance' && (bulkAvailableMonths.length === 0 || (bulkIsTruncated && !bulkConfirmShorter)))}
-                    className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold"
-                  >
-                    {bulkGenLoading
-                      ? 'Generating...'
-                      : newMonthMode === 'bulk_advance'
-                      ? `Generate ${bulkTargetMonths.length} Advance Month(s)`
-                      : 'Save & Generate Vouchers'}
-                  </button>
+                  {isRedoMonth ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleRevertMonth}
+                        className="flex-1 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold"
+                      >
+                        Delete Unpaid &amp; Revert to Previous Month
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={bulkGenLoading}
+                        className="px-3 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl font-bold"
+                      >
+                        {bulkGenLoading ? 'Recreating...' : 'Recreate Now'}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={bulkGenLoading || (newMonthMode === 'bulk_advance' && (bulkAvailableMonths.length === 0 || (bulkIsTruncated && !bulkConfirmShorter)))}
+                      className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold"
+                    >
+                      {bulkGenLoading
+                        ? 'Generating...'
+                        : newMonthMode === 'bulk_advance'
+                        ? `Generate ${bulkTargetMonths.length} Advance Month(s)`
+                        : 'Save & Generate Vouchers'}
+                    </button>
+                  )}
                   <button type="button" onClick={() => setActiveModal(null)} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold">
                     Back
                   </button>

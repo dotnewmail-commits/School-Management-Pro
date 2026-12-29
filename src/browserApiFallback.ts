@@ -11,6 +11,7 @@ async function callApi(channel: string, arg?: any) {
 }
 
 if (!(window as any).api) {
+  (window as any).__SMP_BROWSER_PREVIEW__ = true;
   (window as any).api = {
     dashboardStats: () => callApi('dashboard:stats'),
     getSettings: () => callApi('settings:get'),
@@ -92,13 +93,15 @@ if (!(window as any).api) {
     saveFeeBillsBatch: (payload: any) => callApi('feeBills:saveBatch', payload),
     getFeePaymentHistory: (payload: any) => callApi('feeBills:history', payload),
     makeNewMonthTerm: (payload: any) => callApi('feeBills:makeNewMonth', payload),
+    redoMonthTerm: (payload: any) => callApi('feeBills:redoMonth', payload),
+    revertMonthTerm: (payload: any) => callApi('feeBills:revertMonth', payload),
     makeBulkAdvanceMonths: (payload: any) => callApi('feeBills:makeBulkAdvance', payload),
     getPrevMonthBalances: (payload: any) => callApi('feeBills:prevMonthBalances', payload),
     linkFamilySiblings: (payload: any) => callApi('feeBills:linkFamily', payload),
     autoLinkSiblings: () => callApi('feeBills:autoLinkSiblings'),
     getFamilyFeeReport: (payload: any) => callApi('fees:familyReport', payload),
     lookupFamilyDues: (payload: any) => callApi('fees:lookupFamilyDues', payload),
-    collectFamilyFeePayment: (payload: any) => callApi('fees:collectFamilyPayment', payload),
+    collectFamilyPayment: (payload: any) => callApi('fees:collectFamilyPayment', payload),
     reverseReceipt: (payload: any) => callApi('ledger:reverseReceipt', payload),
     editReceipt: (payload: any) => callApi('ledger:editReceipt', payload),
     getReconciliationSummary: (payload?: any) => callApi('ledger:reconciliationSummary', payload),

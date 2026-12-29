@@ -284,6 +284,10 @@ async function handleChannel(channel, arg) {
       return feeBillQueries.getStudentPaymentHistory(db, arg.admission_no, arg.session);
     case 'feeBills:makeNewMonth':
       return feeBillQueries.makeNewMonthTerm(db, arg);
+    case 'feeBills:redoMonth':
+      return feeBillQueries.redoMonthTerm(db, arg);
+    case 'feeBills:revertMonth':
+      return feeBillQueries.revertMonthTerm(db, arg);
     case 'feeBills:makeBulkAdvance':
       return feeBillQueries.makeBulkAdvanceMonths(db, arg);
     case 'feeBills:prevMonthBalances':

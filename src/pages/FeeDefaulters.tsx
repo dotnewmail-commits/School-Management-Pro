@@ -2,9 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Download,
+  Edit3,
   FileSpreadsheet,
   MessageCircle,
   Printer,
+  Save,
+  X,
 } from 'lucide-react';
 import { FeeBillDetailedRow, FeeBillSettings, FeeTransaction } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
@@ -100,6 +103,10 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
 
   const [printKind, setPrintKind] = useState<PrintKind>(null);
   const [paperSize, setPaperSize] = useState<PrintPaperSize>('A4 portrait');
+  const [isEditing, setIsEditing] = useState(false);
+  const [editedAdms, setEditedAdms] = useState<Record<number, boolean>>({});
+  const [savingEdits, setSavingEdits] = useState(false);
+  const hasEdits = Object.keys(editedAdms).length > 0;
 
   useEffect(() => {
     Promise.all([
@@ -148,11 +155,69 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
   };
 
   useEffect(() => {
+    setIsEditing(false);
+    setEditedAdms({});
     window.api.listFeeBillsDetailed({ month_name: month, session, include_left: false }).then((list) => {
       setRows(list);
       if (list.length > 0 && selectedAdm === null) setSelectedAdm(list[0].admission_no);
     });
   }, [month, session]);
+
+  const updateDefCell = (admNo: number, field: keyof FeeBillDetailedRow, rawVal: any) => {
+    const applyAllVisible =
+      field === 'late_fee_fine' && filtered.length > 0 && filtered[0].admission_no === admNo;
+    const visibleSet = applyAllVisible ? new Set(filtered.map((x) => x.admission_no)) : null;
+
+    setRows((prev) =>
+      prev.map((r) => {
+        const shouldUpdate = visibleSet ? visibleSet.has(r.admission_no) : r.admission_no === admNo;
+        if (!shouldUpdate) return r;
+        const next: FeeBillDetailedRow = { ...r, [field]: rawVal };
+        const before = calcBefore(next);
+        const after = Math.max(0, before + (Number(next.late_fee_fine) || 0));
+        const bal = Math.max(0, before - (Number(next.paid_amount) || 0));
+        return { ...next, payable_before: before, payable_after: after, balance: bal };
+      })
+    );
+    if (visibleSet) {
+      setEditedAdms((prev) => {
+        const next = { ...prev };
+        visibleSet.forEach((id) => { next[id] = true; });
+        return next;
+      });
+    } else {
+      setEditedAdms((prev) => (prev[admNo] ? prev : { ...prev, [admNo]: true }));
+    }
+  };
+
+  const handleSaveDefEdits = async () => {
+    const changedRows = rows.filter((r) => editedAdms[r.admission_no]);
+    if (changedRows.length === 0) {
+      setIsEditing(false);
+      return;
+    }
+    setSavingEdits(true);
+    try {
+      await window.api.saveFeeBillsBatch({ month_name: month, session, rows: changedRows });
+      setEditedAdms({});
+      setIsEditing(false);
+      const list = await window.api.listFeeBillsDetailed({ month_name: month, session, include_left: false });
+      setRows(list);
+      showToast(`Saved ${changedRows.length} defaulter bill(s) for ${month}.`);
+    } catch (e: any) {
+      showToast(e?.message || 'Failed to save edits', 'error');
+    } finally {
+      setSavingEdits(false);
+    }
+  };
+
+  const handleCancelDefEdits = async () => {
+    setIsEditing(false);
+    setEditedAdms({});
+    const list = await window.api.listFeeBillsDetailed({ month_name: month, session, include_left: false });
+    setRows(list);
+    showToast('Edits discarded.', 'info');
+  };
 
   const uniqueClasses = useMemo(
     () => Array.from(new Set(rows.map((r) => r.class_name).filter(Boolean))).sort(),
@@ -584,16 +649,39 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
                 <tr key={r.admission_no} onClick={() => setSelectedAdm(r.admission_no)} className={`cursor-pointer ${isSel ? 'bg-blue-100' : 'hover:bg-slate-50'}`}>
                   <td className="border-r border-slate-200 px-2 py-1 text-center font-mono font-bold">{r.admission_no}</td>
                   <td className="border-r border-slate-200 px-2 py-1 font-semibold">{r.name}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.arrears}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">{r.late_fee_fine}</td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-right font-mono">
+                    {isEditing ? (
+                      <input type="number" onFocus={(e) => e.target.select()} value={r.arrears} onChange={(e) => updateDefCell(r.admission_no, 'arrears', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                    ) : r.arrears}
+                  </td>
+                  <td
+                    title={isEditing && filtered[0]?.admission_no === r.admission_no ? 'Top student: editing Late Fee Fine here applies to all visible students' : undefined}
+                    className={`border-r border-slate-200 px-2 py-1 text-right font-mono ${isEditing && filtered[0]?.admission_no === r.admission_no ? 'bg-amber-50' : ''}`}
+                  >
+                    {isEditing ? (
+                      <input type="number" onFocus={(e) => e.target.select()} value={r.late_fee_fine} onChange={(e) => updateDefCell(r.admission_no, 'late_fee_fine', Number(e.target.value))} className="w-16 px-1 py-0.5 border border-amber-400 rounded text-right font-mono text-[11px] bg-white" />
+                    ) : r.late_fee_fine}
+                  </td>
                   <td className="border-r border-slate-200 px-2 py-1 text-right font-mono font-bold">{b}</td>
                   <td className="border-r border-slate-200 px-2 py-1 text-right font-mono font-bold">{a}</td>
                   <td className="border-r border-slate-200 px-2 py-1 text-right font-mono text-emerald-700 font-bold">{p}</td>
                   <td className="border-r border-slate-200 px-2 py-1 text-right font-mono text-red-700 font-bold">{bal}</td>
                   <td className="border-r border-slate-200 px-2 py-1">{r.class_name} {r.section}</td>
                   <td className="border-r border-slate-200 px-2 py-1 text-center">{month}</td>
-                  <td className="border-r border-slate-200 px-2 py-1 text-center">{r.fee_status}</td>
-                  <td className="px-2 py-1 text-center font-mono">{r.family_no}</td>
+                  <td className="border-r border-slate-200 px-2 py-1 text-center">
+                    {isEditing ? (
+                      <select value={r.fee_status} onChange={(e) => updateDefCell(r.admission_no, 'fee_status', e.target.value)} className="px-1 py-0.5 border border-amber-400 rounded text-[10.5px] bg-white">
+                        <option value="Full">Full</option>
+                        <option value="Half">Half</option>
+                        <option value="Free">Free</option>
+                      </select>
+                    ) : r.fee_status}
+                  </td>
+                  <td className="px-2 py-1 text-center font-mono">
+                    {isEditing ? (
+                      <input onFocus={(e) => e.target.select()} value={r.family_no} onChange={(e) => updateDefCell(r.admission_no, 'family_no', e.target.value)} className="w-20 px-1 py-0.5 border border-amber-400 rounded text-center font-mono text-[11px] bg-white" />
+                    ) : r.family_no}
+                  </td>
                 </tr>
               );
             })}
@@ -680,6 +768,34 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
         <button onClick={() => exportFile(true, 'csv')} className="px-2 py-1 bg-white hover:bg-emerald-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
           <Download className="w-3 h-3 text-emerald-700" /> CSV
         </button>
+        {!isEditing && !hasEdits ? (
+          <button
+            type="button"
+            onClick={() => { setEditedAdms({}); setIsEditing(true); }}
+            className="px-2 py-1 bg-white hover:bg-amber-50 border border-amber-500 text-amber-900 rounded flex items-center gap-1 whitespace-nowrap"
+            title="Enable inline editing for rows and columns"
+          >
+            <Edit3 className="w-3 h-3" /> Edit
+          </button>
+        ) : (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={savingEdits}
+              onClick={handleSaveDefEdits}
+              className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded flex items-center gap-1 whitespace-nowrap"
+            >
+              <Save className="w-3 h-3" /> {savingEdits ? 'Saving...' : `Save (${Object.keys(editedAdms).length})`}
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelDefEdits}
+              className="px-2 py-1 bg-white hover:bg-slate-100 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap"
+            >
+              <X className="w-3 h-3" /> Cancel
+            </button>
+          </div>
+        )}
         <button onClick={onBack} className="ml-auto px-3 py-1 bg-white hover:bg-slate-100 border border-slate-400 rounded flex items-center gap-1 font-extrabold whitespace-nowrap">
           <ArrowLeft className="w-3.5 h-3.5 text-amber-600" /> Back
         </button>

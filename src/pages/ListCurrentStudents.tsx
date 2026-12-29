@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Download, Printer, X } from 'lucide-react';
 import { ClassSection, Student } from '../types';
+import { useSchoolBranding } from '../components/OfficialSignature';
 
 interface ListCurrentStudentsProps {
   onBack: () => void;
@@ -8,6 +9,28 @@ interface ListCurrentStudentsProps {
 
 type PrintFormat = 'list' | 'family' | 'family_nic' | 'name_list' | 'all_students' | 'admitted_slip' | 'list_of_active' | 'board_wise' | 'tags' | 'academy';
 type PageSetup = 'A4 portrait' | 'A4 landscape' | 'legal portrait' | 'legal landscape';
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+function parseDateParts(dateStr: string): { day: string; month: string; year: string } {
+  if (!dateStr) return { day: '', month: '', year: '' };
+  const iso = String(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    const mIdx = Number(iso[2]) - 1;
+    return {
+      day: String(Number(iso[3])),
+      month: MONTH_NAMES[mIdx] || iso[2],
+      year: iso[1],
+    };
+  }
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return { day: '', month: '', year: '' };
+  return {
+    day: String(d.getDate()),
+    month: MONTH_NAMES[d.getMonth()] || '',
+    year: String(d.getFullYear()),
+  };
+}
 
 function calcExactAge(dob: string): string {
   if (!dob) return '';
@@ -30,42 +53,62 @@ function calcExactAge(dob: string): string {
 }
 
 export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack }) => {
+  const branding = useSchoolBranding();
+  const schoolName = branding?.school_name || 'School Management Pro';
+  const schoolAddress = branding?.address || '';
+  const schoolPhone = branding?.phone || '';
+  const activeSession = branding?.session || '2026-2027';
+
   const [students, setStudents] = useState<Student[]>([]);
   const [classes, setClasses] = useState<ClassSection[]>([]);
 
   const [statusMode, setStatusMode] = useState<'Active' | 'All'>('Active');
+  const [listOfFilter, setListOfFilter] = useState<'Active' | 'Left' | 'All'>('Active');
   const [cnicFilter, setCnicFilter] = useState('');
   const [admFilter, setAdmFilter] = useState('');
   const [nameFilter, setNameFilter] = useState('');
   const [fatherFilter, setFatherFilter] = useState('');
   const [classFilter, setClassFilter] = useState('All');
   const [sectionFilter, setSectionFilter] = useState('All');
+  const [groupFilter, setGroupFilter] = useState('All');
   const [genderFilter, setGenderFilter] = useState('All');
+  const [levelFilter, setLevelFilter] = useState('All');
+  const [sessionFilter, setSessionFilter] = useState('All');
   const [regFilter, setRegFilter] = useState('');
   const [mediumFilter, setMediumFilter] = useState('All');
   const [sortOrder, setSortOrder] = useState<'default' | 'az' | 'za'>('default');
   const [textCase, setTextCase] = useState<'normal' | 'upper' | 'lower'>('normal');
   const [ageMin, setAgeMin] = useState('0');
   const [ageMax, setAgeMax] = useState('0');
+  const [exportScope, setExportScope] = useState<'all' | 'class'>('all');
 
   const [previewFormat, setPreviewFormat] = useState<PrintFormat | null>(null);
   const [pageSetup, setPageSetup] = useState<PageSetup>('A4 landscape');
 
   useEffect(() => {
+    const queryStatus = listOfFilter === 'All' || statusMode === 'All' ? 'All' : 'Active';
     Promise.all([
-      window.api.listStudents({ status: statusMode }),
+      window.api.listStudents({ status: queryStatus }),
       window.api.listClasses(),
     ]).then(([st, cls]) => {
       setStudents(st);
       setClasses(cls);
     });
-  }, [statusMode]);
+  }, [statusMode, listOfFilter]);
 
   const uniqueClasses = Array.from(new Set(classes.map((c) => c.class_name))).sort();
+  const uniqueSections = Array.from(new Set(['A', 'B', 'C', ...students.map((s) => s.section).filter(Boolean)])).sort();
+  const uniqueGroups = Array.from(new Set(students.map((s) => s.group_name).filter(Boolean))).sort();
+  const uniqueSessions = Array.from(new Set(students.map((s) => s.session).filter(Boolean))).sort();
+  const uniqueLevels = Array.from(new Set(students.map((s) => s.level || '').filter(Boolean))).sort();
 
   const filtered = useMemo(() => {
     let list = students.filter((s) => {
-      if (cnicFilter && !(s.b_form_nic || '').toLowerCase().includes(cnicFilter.toLowerCase())) return false;
+      if (listOfFilter !== 'All' && String(s.status || 'Active').toLowerCase() !== listOfFilter.toLowerCase()) return false;
+      if (cnicFilter) {
+        const q = cnicFilter.toLowerCase();
+        if (!(s.b_form_nic || '').toLowerCase().includes(q) && !(s.father_nic || '').toLowerCase().includes(q)) return false;
+      }
       if (admFilter && String(s.admission_no) !== admFilter.trim()) return false;
       if (nameFilter) {
         const q = nameFilter.toLowerCase();
@@ -74,8 +117,11 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
       if (fatherFilter && !(s.father_name || '').toLowerCase().includes(fatherFilter.toLowerCase())) return false;
       if (classFilter !== 'All' && s.class_name !== classFilter) return false;
       if (sectionFilter !== 'All' && s.section !== sectionFilter) return false;
+      if (groupFilter !== 'All' && (s.group_name || '') !== groupFilter) return false;
       if (genderFilter !== 'All' && (s.gender || '').toLowerCase() !== genderFilter.toLowerCase()) return false;
-      if (regFilter && !String((s as any).reg_no || '').toLowerCase().includes(regFilter.toLowerCase())) return false;
+      if (levelFilter !== 'All' && (s.level || '') !== levelFilter) return false;
+      if (sessionFilter !== 'All' && (s.session || '') !== sessionFilter) return false;
+      if (regFilter && !String(s.reg_no || '').toLowerCase().includes(regFilter.toLowerCase())) return false;
       if (mediumFilter !== 'All' && (s.medium || '') !== mediumFilter) return false;
 
       const minA = Number(ageMin) || 0;
@@ -90,7 +136,7 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
     if (sortOrder === 'az') list = [...list].sort((a, b) => a.name.localeCompare(b.name));
     if (sortOrder === 'za') list = [...list].sort((a, b) => b.name.localeCompare(a.name));
     return list;
-  }, [students, cnicFilter, admFilter, nameFilter, fatherFilter, classFilter, sectionFilter, genderFilter, regFilter, mediumFilter, ageMin, ageMax, sortOrder]);
+  }, [students, listOfFilter, cnicFilter, admFilter, nameFilter, fatherFilter, classFilter, sectionFilter, groupFilter, genderFilter, levelFilter, sessionFilter, regFilter, mediumFilter, ageMin, ageMax, sortOrder]);
 
   const fmt = (val: string) => {
     if (!val) return '';
@@ -100,18 +146,30 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
   };
 
   const exportCsv = () => {
-    const headers = ['Sr#', 'Date of Admission', 'Admission No', 'Student Name', 'Father Name', 'Class', 'Section', 'Status', 'Gender', 'Contact No', 'NIC', 'DOB', 'Address', 'Medium'];
-    const rows = filtered.map((s, idx) => [
-      idx + 1, s.adm_date, s.admission_no, fmt(s.name), fmt(s.father_name),
-      s.class_name, s.section, s.status, s.gender, s.mobile || s.home_tel,
-      s.b_form_nic, s.dob, s.address, s.medium,
-    ]);
+    const headers = [
+      'Sr#', 'Day', 'Month', 'Year', 'Reg. No.', 'Admission No.', "Student's Name", "Father's Name",
+      'Class', 'Section', 'Remarks', 'Gender', 'Contact No.', 'Email', 'Address',
+      'Father/Guardian CNIC', 'B-Form', 'Family No.', 'Form No.', 'Session',
+      'Subject1', 'Subject2', 'Subject3', 'Subject4', 'Subject5', 'Subject6',
+      "Board's Name", 'Category', 'Age', 'Date of Birth', 'Cast', 'Date of Admission',
+    ];
+    const sourceList = exportScope === 'class' && classFilter !== 'All' ? filtered.filter((s) => s.class_name === classFilter) : filtered;
+    const rows = sourceList.map((s, idx) => {
+      const dob = parseDateParts(s.dob);
+      return [
+        idx + 1, dob.day, dob.month, dob.year, s.reg_no || '', s.admission_no, fmt(s.name), fmt(s.father_name),
+        s.class_name, s.section, s.status, s.gender, s.mobile || s.home_tel || '', s.email || '', fmt(s.address),
+        s.father_nic || s.b_form_nic || '', s.b_form_nic || '', s.family_no || '', s.form_no || '', s.session || '',
+        s.subject1 || '', s.subject2 || '', s.subject3 || '', s.subject4 || '', s.subject5 || '', s.subject6 || '',
+        s.board_name || '', s.medium || '', calcExactAge(s.dob) || s.age || '', s.dob || '', s.caste || '', s.adm_date || '',
+      ];
+    });
     const csv = [headers, ...rows].map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `current_students_${statusMode.toLowerCase()}.csv`;
+    a.download = `current_students_${listOfFilter.toLowerCase()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -153,11 +211,11 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
             <div className="flex items-center gap-4 pb-3 mb-4 border-b border-slate-300">
               <img src="/api/asset/mono.jpg" alt="Logo" className="w-12 h-12 object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
               <div className="flex-1 text-center">
-                <div className="text-base font-bold">Native School for Girls High School</div>
-                <div className="text-[11px]">34-I, A-2 Township, Lahore.</div>
-                <div className="text-[10px]">Phone: 04236303206</div>
+                <div className="text-base font-bold">{schoolName}</div>
+                <div className="text-[11px]">{schoolAddress}</div>
+                <div className="text-[10px]">Phone: {schoolPhone}</div>
                 <div className="text-xs font-bold mt-1">
-                  Tag of {classFilter === 'All' ? 'All Classes' : classFilter} {sectionFilter === 'All' ? '' : sectionFilter}, 2026-2027
+                  Tag of {classFilter === 'All' ? 'All Classes' : classFilter} {sectionFilter === 'All' ? '' : sectionFilter}, {activeSession}
                 </div>
               </div>
             </div>
@@ -198,8 +256,8 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
                 <div className="flex items-center gap-4 border-b border-black pb-2 mb-2">
                   <img src="/api/asset/mono.jpg" alt="Logo" className="w-12 h-12 object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
                   <div className="flex-1 text-center">
-                    <div className="font-bold text-sm">Native School for Girls High School</div>
-                    <div className="text-[11px]">34-I, A-2 Township, Lahore.</div>
+                    <div className="font-bold text-sm">{schoolName}</div>
+                    <div className="text-[11px]">{schoolAddress}</div>
                     <div className="font-bold underline mt-0.5">Admission Order</div>
                   </div>
                 </div>
@@ -235,20 +293,21 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
             <div className="flex items-start gap-4 pb-2 mb-2">
               <img src="/api/asset/mono.jpg" alt="Logo" className="w-12 h-12 object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
               <div className="flex-1 text-center">
-                <div className="text-base font-bold">Native School for Girls High School</div>
-                <div className="text-[11px]">34-I, A-2 Township, Lahore.</div>
-                <div className="text-[10px]">Ph: 04236303206</div>
+                <div className="text-base font-bold">{schoolName}</div>
+                <div className="text-[11px]">{schoolAddress}</div>
+                <div className="text-[10px]">Ph: {schoolPhone}</div>
                 <div className="mt-1 inline-block">
                   {previewFormat === 'board_wise' ? (
-                    <span className="bg-black text-white font-bold px-3 py-0.5 text-xs">List of students: 2026-2027</span>
+                    <span className="bg-black text-white font-bold px-3 py-0.5 text-xs">List of students: {activeSession}</span>
                   ) : (
                     <span className="text-xs font-bold">
                       {previewFormat === 'name_list' && `List of current Students of ${classFilter === 'All' ? 'All Classes' : classFilter} ${sectionFilter === 'All' ? '' : sectionFilter}`}
-                      {previewFormat === 'all_students' && 'List of 2026-2027 students'}
+                      {previewFormat === 'all_students' && `List of ${activeSession} students`}
                       {previewFormat === 'list_of_active' && 'List of Active students'}
-                      {previewFormat === 'family' && 'Family Wise Students List, 2026-2027'}
-                      {previewFormat === 'family_nic' && 'List of Current Students, 2026-2027'}
-                      {previewFormat === 'list' && 'List of Current Students, 2026-2027'}
+                      {previewFormat === 'family' && `Family Wise Students List, ${activeSession}`}
+                      {previewFormat === 'family_nic' && `List of Current Students, ${activeSession}`}
+                      {previewFormat === 'list' && `List of Current Students, ${activeSession}`}
+                      {previewFormat === 'academy' && `Academy Students List, ${activeSession}`}
                     </span>
                   )}
                 </div>
@@ -359,10 +418,18 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
             <h1 className="text-lg font-bold text-slate-900">List of Current Students</h1>
             <div className="flex items-center gap-3 text-xs font-semibold">
               <label className="flex items-center gap-1 cursor-pointer">
-                <input type="radio" checked={statusMode === 'Active'} onChange={() => setStatusMode('Active')} /> Active students
+                <input
+                  type="radio"
+                  checked={statusMode === 'Active' && listOfFilter === 'Active'}
+                  onChange={() => { setStatusMode('Active'); setListOfFilter('Active'); }}
+                /> Active students
               </label>
               <label className="flex items-center gap-1 cursor-pointer">
-                <input type="radio" checked={statusMode === 'All'} onChange={() => setStatusMode('All')} /> All students
+                <input
+                  type="radio"
+                  checked={statusMode === 'All' || listOfFilter === 'All'}
+                  onChange={() => { setStatusMode('All'); setListOfFilter('All'); }}
+                /> All students
               </label>
             </div>
           </div>
@@ -379,71 +446,136 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs">
-          <input value={cnicFilter} onChange={(e) => setCnicFilter(e.target.value)} placeholder="Father's CNIC" className="px-2.5 py-1.5 border border-slate-300 rounded-lg" />
-          <input value={admFilter} onChange={(e) => setAdmFilter(e.target.value)} placeholder="Admission No." className="px-2.5 py-1.5 border border-slate-300 rounded-lg" />
-          <input value={nameFilter} onChange={(e) => setNameFilter(e.target.value)} placeholder="Name or Mobile" className="px-2.5 py-1.5 border border-slate-300 rounded-lg" />
-          <input value={fatherFilter} onChange={(e) => setFatherFilter(e.target.value)} placeholder="Father's Name" className="px-2.5 py-1.5 border border-slate-300 rounded-lg" />
-          <select value={classFilter} onChange={(e) => setClassFilter(e.target.value)} className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white">
-            <option value="All">All Classes</option>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-11 gap-2 text-xs">
+          <input value={cnicFilter} onChange={(e) => setCnicFilter(e.target.value)} placeholder="Father's CNIC" className="px-2 py-1.5 border border-slate-300 rounded-lg" />
+          <input value={admFilter} onChange={(e) => setAdmFilter(e.target.value)} placeholder="Admission No." className="px-2 py-1.5 border border-slate-300 rounded-lg" />
+          <input value={nameFilter} onChange={(e) => setNameFilter(e.target.value)} placeholder="Name or Mobile" className="px-2 py-1.5 border border-slate-300 rounded-lg" />
+          <input value={fatherFilter} onChange={(e) => setFatherFilter(e.target.value)} placeholder="Father's Name" className="px-2 py-1.5 border border-slate-300 rounded-lg" />
+          <select value={classFilter} onChange={(e) => setClassFilter(e.target.value)} className="px-1.5 py-1.5 border border-slate-300 rounded-lg bg-white">
+            <option value="All">Class (All)</option>
             {uniqueClasses.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
-          <select value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)} className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white">
-            <option value="All">All Sections</option>
-            <option value="A">A</option><option value="B">B</option><option value="C">C</option>
+          <select value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)} className="px-1.5 py-1.5 border border-slate-300 rounded-lg bg-white">
+            <option value="All">Section (All)</option>
+            {uniqueSections.map((sec) => <option key={sec} value={sec}>{sec}</option>)}
           </select>
-          <select value={genderFilter} onChange={(e) => setGenderFilter(e.target.value)} className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white">
-            <option value="All">All Gender</option>
+          <select value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)} className="px-1.5 py-1.5 border border-slate-300 rounded-lg bg-white">
+            <option value="All">Group (All)</option>
+            {uniqueGroups.map((g) => <option key={g} value={g}>{g}</option>)}
+          </select>
+          <select value={genderFilter} onChange={(e) => setGenderFilter(e.target.value)} className="px-1.5 py-1.5 border border-slate-300 rounded-lg bg-white">
+            <option value="All">Gender (All)</option>
             <option value="Male">Male</option><option value="Female">Female</option>
           </select>
-          <div className="flex items-center justify-end font-semibold text-blue-700 px-2">
-            Total: {filtered.length}
-          </div>
+          <select
+            value={listOfFilter}
+            onChange={(e) => {
+              const v = e.target.value as 'Active' | 'Left' | 'All';
+              setListOfFilter(v);
+              setStatusMode(v === 'Active' ? 'Active' : 'All');
+            }}
+            className="px-1.5 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold"
+          >
+            <option value="Active">List of: Active</option>
+            <option value="Left">List of: Left</option>
+            <option value="All">List of: All</option>
+          </select>
+          <select value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)} className="px-1.5 py-1.5 border border-slate-300 rounded-lg bg-white">
+            <option value="All">Level (All)</option>
+            {uniqueLevels.map((lv) => <option key={lv} value={lv}>{lv}</option>)}
+          </select>
+          <select value={sessionFilter} onChange={(e) => setSessionFilter(e.target.value)} className="px-1.5 py-1.5 border border-slate-300 rounded-lg bg-white">
+            <option value="All">Session (All)</option>
+            {uniqueSessions.map((ss) => <option key={ss} value={ss}>{ss}</option>)}
+          </select>
+        </div>
+        <div className="flex justify-end text-xs font-semibold text-blue-700">
+          Total: {filtered.length}
         </div>
       </div>
 
       {/* Data Grid */}
       <div className="flex-1 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-auto">
-        <table className="w-full text-[11px] text-left whitespace-nowrap">
-          <thead className="bg-slate-100 text-slate-700 uppercase border-b border-slate-300 sticky top-0">
+        <table className="w-full text-[11px] text-left whitespace-nowrap border-collapse">
+          <thead className="bg-slate-100 text-slate-700 uppercase border-b border-slate-300 sticky top-0 z-10">
             <tr>
-              <th className="py-2 px-2.5">Sr#</th>
-              <th className="py-2 px-2.5">Date of Adm</th>
-              <th className="py-2 px-2.5">Adm No.</th>
-              <th className="py-2 px-2.5">Student's Name</th>
-              <th className="py-2 px-2.5">Father's Name</th>
-              <th className="py-2 px-2.5">Class</th>
-              <th className="py-2 px-2.5">Section</th>
-              <th className="py-2 px-2.5">Remarks</th>
-              <th className="py-2 px-2.5">Gender</th>
-              <th className="py-2 px-2.5">Contact No.</th>
-              <th className="py-2 px-2.5">NIC #</th>
-              <th className="py-2 px-2.5">Date of Birth</th>
-              <th className="py-2 px-2.5">Age</th>
-              <th className="py-2 px-2.5">Medium</th>
-              <th className="py-2 px-2.5">Address</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Sr#</th>
+              <th colSpan={3} className="py-1 px-2 text-center border-r border-b border-slate-200 text-[10px]">Date of Birth</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Reg. No.</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Admission No.</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Student's Name</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Father's Name</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Class</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Section</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Remarks</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Gender</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Contact No.</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Email</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Address</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Father/Guardian CNIC</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">B-Form</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Family No.</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Form No.</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Session</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Subject1</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Subject2</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Subject3</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Subject4</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Subject5</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Subject6</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Board's Name</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Category</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Age</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Date of Birth</th>
+              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Cast</th>
+              <th rowSpan={2} className="py-1.5 px-2 align-bottom">Date of Adm</th>
+            </tr>
+            <tr>
+              <th className="py-1 px-2 border-r border-slate-200 text-[10px]">Day</th>
+              <th className="py-1 px-2 border-r border-slate-200 text-[10px]">Month</th>
+              <th className="py-1 px-2 border-r border-slate-200 text-[10px]">Year</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filtered.map((s, idx) => (
-              <tr key={s.id} className="hover:bg-blue-50/40">
-                <td className="py-1.5 px-2.5 font-mono">{idx + 1}</td>
-                <td className="py-1.5 px-2.5">{s.adm_date || '-'}</td>
-                <td className="py-1.5 px-2.5 font-mono font-bold text-blue-700">{s.admission_no}</td>
-                <td className="py-1.5 px-2.5 font-semibold text-slate-900">{fmt(s.name)}</td>
-                <td className="py-1.5 px-2.5 text-slate-700">{fmt(s.father_name)}</td>
-                <td className="py-1.5 px-2.5">{s.class_name}</td>
-                <td className="py-1.5 px-2.5">{s.section}</td>
-                <td className="py-1.5 px-2.5">{s.status}</td>
-                <td className="py-1.5 px-2.5">{s.gender}</td>
-                <td className="py-1.5 px-2.5 font-mono">{s.mobile || s.home_tel || '-'}</td>
-                <td className="py-1.5 px-2.5 font-mono">{s.b_form_nic || '-'}</td>
-                <td className="py-1.5 px-2.5">{s.dob || '-'}</td>
-                <td className="py-1.5 px-2.5 text-slate-600">{calcExactAge(s.dob) || s.age || '-'}</td>
-                <td className="py-1.5 px-2.5">{s.medium}</td>
-                <td className="py-1.5 px-2.5 max-w-[200px] truncate">{fmt(s.address)}</td>
-              </tr>
-            ))}
+            {filtered.map((s, idx) => {
+              const dob = parseDateParts(s.dob);
+              return (
+                <tr key={s.id} className="hover:bg-blue-50/40">
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono">{idx + 1}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono text-center">{dob.day || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{dob.month || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono text-center">{dob.year || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono">{s.reg_no || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono font-bold text-blue-700">{s.admission_no}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-semibold text-slate-900">{fmt(s.name)}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 text-slate-700">{fmt(s.father_name)}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.class_name}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 text-center">{s.section}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.status}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.gender}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono">{s.mobile || s.home_tel || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.email || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 max-w-[220px] truncate">{fmt(s.address)}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono">{s.father_nic || s.b_form_nic || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono">{s.b_form_nic || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono text-center">{s.family_no || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono">{s.form_no || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono">{s.session || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.subject1 || ''}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.subject2 || ''}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.subject3 || ''}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.subject4 || ''}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.subject5 || ''}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.subject6 || ''}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.board_name || ''}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.medium || ''}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 text-slate-600">{calcExactAge(s.dob) || s.age || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100 font-mono">{s.dob || '-'}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-100">{s.caste || ''}</td>
+                  <td className="py-1.5 px-2 font-mono">{s.adm_date || '-'}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -468,6 +600,12 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
           <span className="text-slate-600">-</span>
           <input type="number" value={ageMax} onChange={(e) => setAgeMax(e.target.value)} className="w-11 px-1.5 py-1 border rounded-lg text-center" />
           <label className="flex items-center gap-1 ml-2 cursor-pointer">
+            <input type="radio" name="exportScope" checked={exportScope === 'all'} onChange={() => setExportScope('all')} /> All
+          </label>
+          <label className="flex items-center gap-1 cursor-pointer">
+            <input type="radio" name="exportScope" checked={exportScope === 'class'} onChange={() => setExportScope('class')} /> Class wise
+          </label>
+          <label className="flex items-center gap-1 ml-2 cursor-pointer">
             <input type="radio" name="quickPage" checked={pageSetup === 'A4 landscape'} onChange={() => setPageSetup('A4 landscape')} /> A4 Landscape
           </label>
           <label className="flex items-center gap-1 cursor-pointer">
@@ -477,10 +615,11 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button onClick={exportCsv} className="px-2.5 py-1.5 border border-slate-300 rounded-xl hover:bg-slate-50 font-semibold flex items-center gap-1">
-            <Download className="w-3.5 h-3.5 text-emerald-600" /> Export all records to CSV
+            <Download className="w-3.5 h-3.5 text-emerald-600" /> Export to CSV
           </button>
+          <button onClick={() => setPreviewFormat('list')} className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 rounded-xl font-semibold">Print List</button>
           <button onClick={() => setPreviewFormat('name_list')} className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 rounded-xl font-semibold">Print Name List</button>
-          <button onClick={() => setPreviewFormat('list_of_active')} className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 rounded-xl font-semibold">Print List of</button>
+          <button onClick={() => setPreviewFormat('list_of_active')} className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 rounded-xl font-semibold">Print List of Active</button>
           <button onClick={() => setPreviewFormat('all_students')} className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold">Print All Students</button>
           <button onClick={() => setPreviewFormat('admitted_slip')} className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 rounded-xl font-semibold">Print Admitted Slip</button>
           <button onClick={() => setPreviewFormat('academy')} className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 rounded-xl font-semibold">Print Academy list</button>

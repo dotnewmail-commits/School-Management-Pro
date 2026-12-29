@@ -4,7 +4,8 @@ import { getVoucherTemplate, VOUCHER_TEMPLATES } from '../utils/voucherTemplates
 import { AdmissionBarcode } from './AdmissionBarcode';
 import { PageSetupBar, PrintPaperSize } from './PageSetupBar';
 import { OfficialSignature } from './OfficialSignature';
-import { buildStudentDocTitle } from '../utils/printTitle';
+import { Printer } from 'lucide-react';
+import { buildStudentDocTitle, printWithTitle } from '../utils/printTitle';
 
 export type BillPrintType =
   | 'bank3'
@@ -100,8 +101,10 @@ export const FeeBillPrintView: React.FC<Props> = ({
   const [historyByAdm, setHistoryByAdm] = useState<
     Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string; pay_date?: string; payments?: { amount: number; date: string }[] }[]>
   >({});
+  const [paidDateByAdm, setPaidDateByAdm] = useState<Record<number, string>>({});
 
   const isPos80 = printType === 'pos80_1' || printType === 'pos80_2';
+  const [posSideBySideA4, setPosSideBySideA4] = useState(false);
   const isChallan = ['bank3', 'bank4', 'single', 'two', 'a4_single', 'empty_bill'].includes(printType);
   const challanList = bulkRows && bulkRows.length > 0 ? bulkRows : (activeRow ? [activeRow] : []);
   const isFamilyReport = ['family_detail', 'family_portrait', 'master_family'].includes(printType);
@@ -120,7 +123,32 @@ export const FeeBillPrintView: React.FC<Props> = ({
     setPreviewPage(1);
     setRenderAllForPrint(false);
     setPreparingPrint(false);
+    setPosSideBySideA4(false);
   }, [printType, challanList.length]);
+
+  useEffect(() => {
+    if (isChallan || isPos80) return;
+    let active = true;
+    const formatPayDate = (raw: string): string => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+      const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+      if (dmy) return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}/${dmy[3]}`;
+      return s;
+    };
+    window.api.listTransactions({ month_name: month, session }).then((txs) => {
+      if (!active) return;
+      const map: Record<number, string> = {};
+      for (const tx of txs || []) {
+        const d = formatPayDate(tx.pay_date);
+        if (d) map[tx.admission_no] = d;
+      }
+      setPaidDateByAdm(map);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [isChallan, isPos80, month, session]);
 
   useEffect(() => {
     const onBefore = () => setRenderAllForPrint((prev) => (prev ? prev : true));
@@ -150,27 +178,23 @@ export const FeeBillPrintView: React.FC<Props> = ({
   }, [isChallan, challanList.length, renderAllForPrint]);
 
   const defaultPaper: PrintPaperSize =
-    printType === 'single' || printType === 'a4_single' || printType === 'family_portrait'
+    printType === 'family_portrait'
       ? 'A4 portrait'
-      : isChallan
-      ? 'legal landscape'
       : 'A4 landscape';
 
   const [paperSize, setPaperSize] = useState<PrintPaperSize>(defaultPaper);
+  const isPosA4SideBySide = isPos80 && ((printType === 'pos80_2' && paperSize.includes('landscape')) || posSideBySideA4);
   const [voucherPageMode, setVoucherPageMode] = useState<'separate' | 'same_page'>('separate');
   const [activeTemplate, setActiveTemplate] = useState<VoucherTemplateId>((settings.voucher_template as VoucherTemplateId) || 'classic');
   const [issuedMeta, setIssuedMeta] = useState<{ version?: number; is_reprint?: boolean; is_revised?: boolean; revision_note?: string } | null>(null);
   const [fitToScreen, setFitToScreen] = useState(true);
   const [previewZoom, setPreviewZoom] = useState(1);
+  const [printZoom, setPrintZoom] = useState(0.9);
   const containerRef = useRef<HTMLDivElement>(null);
   const sheetWrapRef = useRef<HTMLDivElement>(null);
 
   const recalcFitZoom = useCallback(() => {
     if (renderAllForPrint) return;
-    if (!fitToScreen) {
-      setPreviewZoom(1);
-      return;
-    }
     const container = containerRef.current;
     const wrap = sheetWrapRef.current;
     if (!container || !wrap) return;
@@ -180,6 +204,20 @@ export const FeeBillPrintView: React.FC<Props> = ({
     const sheetH = firstSheet.offsetHeight;
     if (!sheetW || !sheetH) return;
 
+    // Fit cleanly inside 0.3in (7.62mm) margins on A4 landscape (0.6in on portrait/legal)
+    const pxPerMm = 96 / 25.4;
+    const isLand = paperSize.includes('landscape');
+    const isLeg = paperSize.includes('legal');
+    const printMmW = isLand ? (isLeg ? 323 : 281.76) : (isLeg ? 184 : 178);
+    const printMmH = isLand ? (isLeg ? 184 : 194.76) : (isLeg ? 323 : 264);
+    const nextPrint = Math.max(0.4, Math.min(1, (printMmW * pxPerMm) / sheetW, (printMmH * pxPerMm) / sheetH));
+    const roundedPrint = Math.round(nextPrint * 1000) / 1000;
+    setPrintZoom((prev) => (prev === roundedPrint ? prev : roundedPrint));
+
+    if (!fitToScreen) {
+      setPreviewZoom(1);
+      return;
+    }
     const availW = Math.max(280, container.clientWidth - 28);
     const wrapTop = wrap.getBoundingClientRect().top;
     const containerRect = container.getBoundingClientRect();
@@ -187,11 +225,55 @@ export const FeeBillPrintView: React.FC<Props> = ({
     const next = Math.max(0.35, Math.min(1, availW / sheetW, availH / sheetH));
     const rounded = Math.round(next * 1000) / 1000;
     setPreviewZoom((prev) => (prev === rounded ? prev : rounded));
-  }, [fitToScreen, renderAllForPrint]);
+  }, [fitToScreen, renderAllForPrint, paperSize]);
+
+  const fitVoucherArticles = useCallback(() => {
+    const wrap = sheetWrapRef.current;
+    if (!wrap) return;
+    const sheets = wrap.querySelectorAll('.vsheet');
+    sheets.forEach((sheetEl) => {
+      const sheet = sheetEl as HTMLElement;
+      const cs = window.getComputedStyle(sheet);
+      const availH = sheet.clientHeight - parseFloat(cs.paddingTop || '0') - parseFloat(cs.paddingBottom || '0');
+      if (availH <= 40) return;
+      const articles = sheet.querySelectorAll('.varticle');
+      articles.forEach((artEl) => {
+        const art = artEl as HTMLElement;
+        art.style.zoom = '1';
+        const neededH = art.scrollHeight;
+        if (neededH > availH) {
+          const s = Math.max(0.62, Math.floor(((availH - 1) / neededH) * 1000) / 1000);
+          art.style.zoom = String(s);
+        }
+      });
+    });
+  }, []);
 
   useLayoutEffect(() => {
     recalcFitZoom();
-    const t = setTimeout(recalcFitZoom, 80);
+    fitVoucherArticles();
+    const t = setTimeout(() => {
+      recalcFitZoom();
+      fitVoucherArticles();
+    }, 80);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        fitVoucherArticles();
+        recalcFitZoom();
+      }).catch(() => {});
+    }
+    const wrap = sheetWrapRef.current;
+    const imgs = wrap ? Array.from(wrap.querySelectorAll('img')) : [];
+    const onImgLoad = () => {
+      fitVoucherArticles();
+      recalcFitZoom();
+    };
+    imgs.forEach((img) => {
+      if (!img.complete) {
+        img.addEventListener('load', onImgLoad, { once: true });
+        img.addEventListener('error', onImgLoad, { once: true });
+      }
+    });
     const container = containerRef.current;
     let ro: ResizeObserver | null = null;
     if (container && typeof ResizeObserver !== 'undefined') {
@@ -201,10 +283,14 @@ export const FeeBillPrintView: React.FC<Props> = ({
     window.addEventListener('resize', recalcFitZoom);
     return () => {
       clearTimeout(t);
+      imgs.forEach((img) => {
+        img.removeEventListener('load', onImgLoad);
+        img.removeEventListener('error', onImgLoad);
+      });
       if (ro) ro.disconnect();
       window.removeEventListener('resize', recalcFitZoom);
     };
-  }, [recalcFitZoom, printType, paperSize, voucherPageMode, activeTemplate, challanList.length]);
+  }, [recalcFitZoom, fitVoucherArticles, printType, paperSize, voucherPageMode, activeTemplate, challanList.length, issuedMeta, historyByAdm]);
 
   useEffect(() => {
     if (settings.voucher_template) {
@@ -282,7 +368,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
     hour: 'numeric', minute: '2-digit', second: '2-digit',
   });
 
-  // Render a single voucher column tailored to PDF 2 (single), PDF 3 (two), PDF 4 (bank3), PDF 6 (bank4)
+  // Render a single voucher column in the 297x210mm CSS Grid layout while keeping all app options & cells
   const renderVoucherCopy = (r: FeeBillDetailedRow, copyLabel: string, idx: number, variant: 'single' | 'two' | 'bank3' | 'bank4') => {
     const isEmpty = printType === 'empty_bill';
     const v = (x: any) => (isEmpty ? '' : (x ?? ''));
@@ -290,13 +376,16 @@ export const FeeBillPrintView: React.FC<Props> = ({
     const numZero = (x: number) => (isEmpty ? '' : String(Number(x) || 0));
     const numBlank = (x: number) => (isEmpty || !Number(x) ? '' : String(Number(x)));
 
+    const isLandscape = paperSize.includes('landscape');
     const isBank = variant === 'bank3' || variant === 'bank4';
     const isBank3 = variant === 'bank3';
     const isBank4 = variant === 'bank4';
+    const isSinglePort = variant === 'single' && !isLandscape;
+    const isTwoPortCut = variant === 'two' && idx === 0 && !isLandscape;
+    const isLandCut = isLandscape && !isBank4 && (!isBank3 || idx < 2);
+    const useFourStyle = isBank4 || isLandscape || isSinglePort;
     const isTwo = variant === 'two';
 
-    const compactText = isBank4 ? 'text-[12px]' : isBank3 ? 'text-[12px]' : 'text-[12.5px]';
-    const cellPad = isBank4 ? 'px-1.5 py-[2px]' : isBank3 ? 'px-1.5 py-[2px]' : 'px-2 py-[3px]';
     const studentHistory = historyByAdm[r.admission_no] || [];
     const defaultCols = ['Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb'].map((s) => ({
       short: s,
@@ -311,479 +400,326 @@ export const FeeBillPrintView: React.FC<Props> = ({
       .split('+')
       .map((s) => s.trim().slice(0, 3))
       .filter(Boolean);
-    const slipMinH = isBank4 ? 'min-h-[182mm]' : isBank || isTwo ? 'min-h-[186mm]' : 'min-h-[182mm]';
     const tpl = getVoucherTemplate(activeTemplate);
     const isModernTpl = activeTemplate !== 'classic';
 
+    const feeAfterSub = Math.max(0, (Number(r.tuition_fee) || 0) + (Number(r.discount) || 0));
+    const showPaidSection = (isReceipt || Number(r.paid_amount) > 0 || Number(r.credit_balance) > 0) && !isEmpty;
+
     return (
-      <div
-        key={idx}
-        className={`min-w-0 flex flex-col bg-white text-black ${compactText} leading-tight break-inside-avoid ${
-          idx > 0 && isTwo ? 'pl-2 border-l border-dashed border-black' : ''
-        }`}
-      >
-        <div className="flex flex-col flex-1">
-          {/* Copy Label */}
-          <div className="h-[18px] flex items-center justify-between gap-1 mb-0.5 whitespace-nowrap">
-            {copyLabel ? (
-              isModernTpl ? (
-                <span
-                  className="font-bold px-1.5 py-[1px] rounded text-[10.5px] uppercase tracking-tight shrink-0 whitespace-nowrap leading-none"
-                  style={{ backgroundColor: tpl.badgeBg, color: tpl.badgeText }}
-                >
-                  {copyLabel}
-                </span>
-              ) : (
-                <span className="font-bold underline text-[11px] shrink-0 whitespace-nowrap leading-none">{copyLabel}</span>
-              )
+      <article key={idx} className={`varticle ${(isLandCut || isTwoPortCut) ? 'vsingle-cut' : ''}`}>
+        {/* Copy Label */}
+        <div className="vcopy">
+          {copyLabel ? (
+            isModernTpl ? (
+              <span
+                className="font-bold px-1.5 py-[1px] rounded uppercase tracking-tight"
+                style={{ backgroundColor: tpl.badgeBg, color: tpl.badgeText, fontSize: '0.9em' }}
+              >
+                {copyLabel}
+              </span>
             ) : (
-              <span />
+              <span className="underline">{copyLabel}</span>
+            )
+          ) : (
+            <span />
+          )}
+          <span className="flex items-center gap-1">
+            {issuedMeta?.is_revised ? (
+              <span className="px-1 rounded bg-amber-100 border border-amber-600 text-amber-900 font-extrabold uppercase" style={{ fontSize: '0.75em' }}>
+                REVISED (v{issuedMeta.version || 2})
+              </span>
+            ) : (issuedMeta?.version && issuedMeta.version > 1) ? (
+              <span className="px-1 rounded bg-slate-100 border border-slate-600 text-slate-800 font-extrabold uppercase" style={{ fontSize: '0.75em' }}>
+                REPRINT (v{issuedMeta.version})
+              </span>
+            ) : issuedMeta ? (
+              <span className="px-1 rounded bg-slate-100 border border-slate-400 text-slate-700 font-bold uppercase" style={{ fontSize: '0.75em' }}>
+                v1
+              </span>
+            ) : null}
+            {reminderTag && <span className="underline" style={{ fontSize: '0.8em' }}>{reminderTag}</span>}
+            {settings.print_family_no && !isEmpty && !isBank && (
+              <span style={{ fontSize: '0.8em' }}>Family No.: {r.family_no}</span>
             )}
-            <span className="flex items-center gap-1 shrink-0 whitespace-nowrap">
-              {issuedMeta?.is_revised ? (
-                <span className="px-1 py-[1px] rounded bg-amber-100 border border-amber-600 text-amber-900 font-extrabold text-[7.5px] uppercase leading-none whitespace-nowrap">
-                  REVISED (v{issuedMeta.version || 2})
-                </span>
-              ) : (issuedMeta?.version && issuedMeta.version > 1) ? (
-                <span className="px-1 py-[1px] rounded bg-slate-100 border border-slate-600 text-slate-800 font-extrabold text-[7.5px] uppercase leading-none whitespace-nowrap">
-                  REPRINT (v{issuedMeta.version})
-                </span>
-              ) : issuedMeta ? (
-                <span className="px-1 py-[1px] rounded bg-slate-100 border border-slate-400 text-slate-700 font-bold text-[7.5px] uppercase leading-none whitespace-nowrap">
-                  v1
-                </span>
-              ) : null}
-              {reminderTag && (
-                <span className="font-bold underline text-[8px] leading-none whitespace-nowrap">{reminderTag}</span>
+          </span>
+        </div>
+
+        <section className="vbox" style={{ borderColor: tpl.borderColor }}>
+          {/* Row 1 (17mm): Header */}
+          <div className="vhead" style={{ backgroundColor: tpl.headerBg, color: tpl.headerText }}>
+            <img
+              src="/api/asset/mono.jpg"
+              alt=""
+              className={`vlogo ${isModernTpl ? 'bg-white rounded p-0.5' : ''}`}
+              onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+            />
+            <div className="vhtext">
+              {(activeTemplate === 'british_international' || activeTemplate === 'ib_royal') && (
+                <div style={{ fontSize: '0.7em', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                  {activeTemplate === 'british_international' ? 'Tuition Fee Invoice' : 'Official Fee Challan'}
+                </div>
               )}
-              {settings.print_family_no && !isEmpty && !isBank && (
-                <span className="text-[8px] font-bold leading-none whitespace-nowrap">Family No.: {r.family_no}</span>
+              <strong className="vschool">{schoolName}</strong>
+              <div style={{ fontSize: '0.86em', opacity: isModernTpl ? 0.9 : 1 }}>{schoolAddress}</div>
+              {isBank ? (
+                <div style={{ fontSize: '0.82em', fontWeight: 700 }}>{bankAccountNo}</div>
+              ) : (
+                !isEmpty && <div style={{ fontSize: '0.86em', fontWeight: 700 }}>Family No.: {r.family_no}</div>
               )}
-            </span>
+              {secondaryBankText && <div style={{ fontSize: '0.76em' }}>{secondaryBankText}</div>}
+            </div>
+            {settings.print_picture && !isEmpty && (
+              <img
+                src={`/api/photo/${r.admission_no}`}
+                alt=""
+                className="vphoto"
+                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+              />
+            )}
           </div>
 
+          {/* Row 2 (6mm): Bill Pill */}
           <div
-            className={`flex flex-col ${slipMinH} ${isModernTpl ? 'border-2 rounded-sm overflow-hidden' : 'border border-black'}`}
-            style={{ borderColor: tpl.borderColor }}
+            className="vbill"
+            style={{
+              backgroundColor: isModernTpl ? tpl.badgeBg : '#111111',
+              color: isModernTpl ? tpl.badgeText : '#ffffff',
+              borderColor: tpl.borderColor,
+            }}
           >
-            <div className="shrink-0">
-              {/* Header */}
-              <div
-                className="p-1.5 flex items-center gap-1.5 border-b"
-                style={{
-                  backgroundColor: tpl.headerBg,
-                  color: tpl.headerText,
-                  borderBottomColor: tpl.borderColor,
-                }}
-              >
-                {(isBank3 || variant === 'single') && (
-                  <img
-                    src="/api/asset/mono.jpg"
-                    alt=""
-                    className={`${isBank3 ? 'w-9 h-9' : 'w-11 h-11'} object-contain shrink-0 ${isModernTpl ? 'bg-white rounded p-0.5' : ''}`}
-                    onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                  />
-                )}
-                <div className="flex-1 text-center min-w-0">
-                  {(activeTemplate === 'british_international' || activeTemplate === 'ib_royal') && (
-                    <div className="text-[7px] font-bold uppercase tracking-widest opacity-90">
-                      {activeTemplate === 'british_international' ? 'Tuition Fee Invoice' : 'Official Fee Challan'}
-                    </div>
-                  )}
-                  <div className={`font-bold leading-snug ${isBank4 ? 'text-[13.5px]' : 'text-[14px]'}`}>
-                    {schoolName}
-                  </div>
-                  <div className={`${isBank4 ? 'text-[10.5px]' : 'text-[11px]'} ${isModernTpl ? 'opacity-90' : ''}`}>{schoolAddress}</div>
-                  {isBank && (
-                    <div className={`${isBank4 ? 'text-[10px]' : 'text-[10.5px]'} font-bold break-words`}>
-                      {bankAccountNo}
-                    </div>
-                  )}
-                  {secondaryBankText && (
-                    <div className="text-[9.5px]">{secondaryBankText}</div>
-                  )}
-                  {!isBank && !isEmpty && (
-                    <div className="text-[10.5px] font-bold">Family No. : {r.family_no}</div>
-                  )}
-                </div>
-                {settings.print_picture && !isEmpty && (isBank3 || variant === 'single') && (
-                  <img
-                    src={`/api/photo/${r.admission_no}`}
-                    alt=""
-                    className="w-8 h-9 object-cover border border-black shrink-0 bg-white"
-                    onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                  />
-                )}
-              </div>
+            {settings.bill_heading || 'Fee Bill'} of {month}, {useFourStyle ? session : session.slice(0, 4)}
+          </div>
 
-              {/* Pill / Term Title */}
+          {/* Row 3: Student Info */}
+          <section className="vrows vinfo">
+            {useFourStyle ? (
+              <>
+                <div className="vrow">
+                  <b>Student’s Name</b>
+                  <span className="font-bold">{v(r.name)}</span>
+                </div>
+                <div className="vrow">
+                  <b>Father’s Name</b>
+                  <span>{v(r.father_name)}</span>
+                </div>
+                <div className="vrow">
+                  <b>Admission No.</b>
+                  <span className="font-mono font-bold">{isEmpty ? '' : r.admission_no}</span>
+                </div>
+                <div className="vrow">
+                  <b>Class</b>
+                  <span>{isEmpty ? '' : `${r.class_name} ${r.section}`}</span>
+                </div>
+                <div className="vrow vsplit">
+                  <b>Issued Date</b>
+                  <span className="vc font-mono">{v(r.issued_date)}</span>
+                  <b>Due Date</b>
+                  <span className="vc font-mono">{v(r.due_date)}</span>
+                </div>
+                <div className="vrow">
+                  <b>Voucher No.</b>
+                  <span className="font-mono font-bold">{voucherNo}</span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="vrow vsplit">
+                  <b>Admission No.</b>
+                  <span className="vc font-mono">{isEmpty ? '' : r.admission_no}</span>
+                  <b>Voucher No.</b>
+                  <span className="vc font-mono">{voucherNo}</span>
+                </div>
+                <div className="vrow">
+                  <b>Student’s Name</b>
+                  <span className="font-bold">{v(r.name)}</span>
+                </div>
+                <div className="vrow">
+                  <b>Father’s Name</b>
+                  <span>{v(r.father_name)}</span>
+                </div>
+                <div className="vrow vsplit">
+                  <b>Class</b>
+                  <span className="vc">{isEmpty ? '' : `${r.class_name} ${r.section}`}</span>
+                  <b>Expiry Date</b>
+                  <span className="vc font-mono">{isEmpty ? '' : formatExpiry(expiryDate)}</span>
+                </div>
+                <div className="vrow vsplit">
+                  <b>Issued Date</b>
+                  <span className="vc font-mono">{v(r.issued_date)}</span>
+                  <b>Due Date</b>
+                  <span className="vc font-mono">{v(r.due_date)}</span>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Row 4 (56mm): Fee Rows + Watermark + Paid/Settlement */}
+          <section className="vrows vfees">
+            {challanList.length <= 30 && (
+              <img
+                src="/api/asset/mono.jpg"
+                alt=""
+                className="pointer-events-none select-none absolute inset-0 m-auto w-20 h-20 object-contain opacity-[0.10]"
+                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+              />
+            )}
+            {isReceipt && !isEmpty && (
               <div
-                className="text-center py-1 border-b"
-                style={{
-                  backgroundColor: isModernTpl ? tpl.accentBg : '#ffffff',
-                  borderBottomColor: tpl.borderColor,
-                }}
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-[5]"
               >
                 <span
-                  className="font-bold px-2.5 py-0.5 text-[12px] inline-block rounded-sm"
                   style={{
-                    backgroundColor: isModernTpl ? tpl.badgeBg : '#000000',
-                    color: isModernTpl ? tpl.badgeText : '#ffffff',
+                    transform: 'rotate(-28deg)',
+                    fontSize: '26px',
+                    fontWeight: 900,
+                    letterSpacing: '0.16em',
+                    color: 'rgba(5, 150, 105, 0.22)',
+                    border: '2.5px solid rgba(5, 150, 105, 0.24)',
+                    padding: '2px 10px',
+                    borderRadius: '4px',
+                    lineHeight: 1.1,
                   }}
                 >
-                  {settings.bill_heading || 'Fee Bill'} of {month}, {isBank4 ? session : session.slice(0, 4)}
+                  PAID
                 </span>
               </div>
-
-              {/* Student Info Table */}
-              <table className="w-full border-collapse table-fixed">
-                <tbody>
-                  {isBank3 ? (
-                    <>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold w-[34%]`}>Admission No.</td>
-                        <td className={`${cellPad} border-r border-black font-mono font-bold text-center text-[10px] w-[36%]`}>{isEmpty ? '' : r.admission_no}</td>
-                        <td className={`${cellPad} font-mono font-bold text-center w-[30%]`}>
-                          {voucherNo ? `Vch # ${voucherNo}` : ''}
-                        </td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Student's Name</td>
-                        <td colSpan={2} className={`${cellPad} font-bold truncate`}>{v(r.name)}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Father's Name</td>
-                        <td colSpan={2} className={`${cellPad} truncate`}>{v(r.father_name)}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`} colSpan={1}>
-                          Class: {isEmpty ? '' : `${r.class_name} ${r.section}`}
-                        </td>
-                        <td className={`${cellPad} font-bold text-center`} colSpan={2}>
-                          Expiry Date: {isEmpty ? '' : formatExpiry(expiryDate)}
-                        </td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Issued Date</td>
-                        <td className={`${cellPad} border-r border-black font-mono text-center`}>{v(r.issued_date)}</td>
-                        <td className={`${cellPad} font-mono font-bold text-center`}>
-                          <span className="font-normal mr-1">Due Date</span> {v(r.due_date)}
-                        </td>
-                      </tr>
-                    </>
-                  ) : isBank4 ? (
-                    <>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold w-[34%]`}>Student's Name</td>
-                        <td colSpan={3} className={`${cellPad} font-bold truncate`}>{v(r.name)}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Father's Name</td>
-                        <td colSpan={3} className={`${cellPad} truncate`}>{v(r.father_name)}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Adm No.</td>
-                        <td className={`${cellPad} border-r border-black font-mono font-bold text-center`}>{isEmpty ? '' : r.admission_no}</td>
-                        <td className={`${cellPad} border-r border-black font-bold text-center`}>Vch #</td>
-                        <td className={`${cellPad} font-mono font-bold text-center`}>{voucherNo}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Class</td>
-                        <td colSpan={3} className={`${cellPad}`}>{isEmpty ? '' : `${r.class_name} ${r.section}`}</td>
-                      </tr>
-                      <tr className="border-b border-black text-[11px]">
-                        <td colSpan={2} className={`${cellPad} border-r border-black whitespace-nowrap`}>
-                          <span className="font-bold mr-1">Issued:</span>
-                          <span className="font-mono">{v(r.issued_date)}</span>
-                        </td>
-                        <td colSpan={2} className={`${cellPad} whitespace-nowrap`}>
-                          <span className="font-bold mr-1">Due:</span>
-                          <span className="font-mono font-bold">{v(r.due_date)}</span>
-                        </td>
-                      </tr>
-                    </>
-                  ) : isTwo ? (
-                    <>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold w-[34%]`}>Student's Name</td>
-                        <td colSpan={2} className={`${cellPad} font-bold truncate`}>{v(r.name)}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Father's Name</td>
-                        <td colSpan={2} className={`${cellPad} truncate`}>{v(r.father_name)}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Admission No.</td>
-                        <td colSpan={2} className={`${cellPad} font-mono font-bold text-center`}>{isEmpty ? '' : r.admission_no}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Class</td>
-                        <td colSpan={2} className={`${cellPad}`}>{isEmpty ? '' : `${r.class_name} ${r.section}`}</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold w-[34%]`}>Issued Date</td>
-                        <td className={`${cellPad} border-r border-black font-mono w-[44%]`}>{v(r.issued_date)}</td>
-                        <td className={`${cellPad} font-bold text-center w-[22%]`}>Voucher #</td>
-                      </tr>
-                      <tr className="border-b border-black">
-                        <td className={`${cellPad} border-r border-black font-bold`}>Due Date</td>
-                        <td className={`${cellPad} border-r border-black font-mono font-bold`}>{v(r.due_date)}</td>
-                        <td className={`${cellPad} font-mono font-bold text-center`}>{voucherNo}</td>
-                      </tr>
-                    </>
-                  ) : (
-                  <>
-                    <tr className="border-b border-black">
-                      <td className={`${cellPad} border-r border-black font-bold w-[34%]`}>Student's Name</td>
-                      <td colSpan={3} className={`${cellPad} font-bold truncate`}>{v(r.name)}</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className={`${cellPad} border-r border-black font-bold`}>Father's Name</td>
-                      <td colSpan={3} className={`${cellPad} truncate`}>{v(r.father_name)}</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className={`${cellPad} border-r border-black font-bold`}>Admission No.</td>
-                      <td className={`${cellPad} border-r border-black font-mono font-bold text-center`}>{isEmpty ? '' : r.admission_no}</td>
-                      <td className={`${cellPad} border-r border-black font-bold w-[16%]`}>Class</td>
-                      <td className={`${cellPad}`}>{isEmpty ? '' : `${r.class_name} ${r.section}`}</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className={`${cellPad} border-r border-black font-bold`}>Issued Date</td>
-                      <td colSpan={2} className={`${cellPad} border-r border-black font-mono`}>{v(r.issued_date)}</td>
-                      <td className={`${cellPad} font-bold text-center`}>Voucher #</td>
-                    </tr>
-                    <tr className="border-b border-black">
-                      <td className={`${cellPad} border-r border-black font-bold`}>Due Date</td>
-                      <td colSpan={2} className={`${cellPad} border-r border-black font-mono font-bold`}>{v(r.due_date)}</td>
-                      <td className={`${cellPad} font-mono font-bold text-center`}>{voucherNo}</td>
-                    </tr>
-                  </>
+            )}
+            <div className="vrow relative z-10"><span>Tuition Fee</span><span>{numZero(r.tuition_fee)}</span></div>
+            <div className="vrow relative z-10"><span>Discount / Subsidy</span><span className="text-red-700">{isEmpty ? '' : String(Math.abs(Number(r.discount) || 0))}</span></div>
+            <div className="vrow relative z-10 bg-slate-50"><span>Fee After Subsidy</span><span>{isEmpty ? '' : feeAfterSub}</span></div>
+            <div className="vrow relative z-10"><span>Other Charges</span><span>{numBlank(r.other_charges)}</span></div>
+            <div className="vrow relative z-10"><span>Admission Fee</span><span>{numBlank(r.admission_fee)}</span></div>
+            <div className="vrow relative z-10"><span>Annual Exam Charges</span><span>{numBlank(r.annual_exam_charges)}</span></div>
+            <div className="vrow relative z-10"><span>Annual Science Charges</span><span>{numBlank(r.annual_science_charges)}</span></div>
+            <div className="vrow relative z-10"><span>Arrears{!isEmpty && r.arrears_from_month ? ` (from ${r.arrears_from_month.slice(0, 3)})` : ''}</span><span>{numBlank(r.arrears)}</span></div>
+            <div
+              className="vrow vstrong relative z-10"
+              style={isModernTpl ? { backgroundColor: tpl.totalBg, color: tpl.totalText } : undefined}
+            >
+              <span>Payable before Due Date</span>
+              <span>{isEmpty ? '' : calcBefore(r)}</span>
+            </div>
+            <div className="vrow vstrong relative z-10"><span>Late Fee Fine</span><span>{numBlank(r.late_fee_fine)}</span></div>
+            <div
+              className="vrow vstrong relative z-10"
+              style={isModernTpl ? { backgroundColor: tpl.accentBg, color: tpl.accentText } : { backgroundColor: '#f0f2f3' }}
+            >
+              <span>Payable after Due Date</span>
+              <span>{isEmpty ? '' : calcAfter(r)}</span>
+            </div>
+            {showPaidSection && (
+              <>
+                <div className="vrow relative z-10 bg-emerald-50"><span>Received / Paid</span><span className="text-emerald-800">{Number(r.paid_amount) || 0}</span></div>
+                {(Number(r.credit_balance) > 0 || isReceipt) && (
+                  <div className="vrow relative z-10 bg-blue-50"><span>Credit Left</span><span className="text-blue-800">{Number(r.credit_balance) || 0}</span></div>
                 )}
-              </tbody>
-            </table>
-
-            {/* Fee Rows with faint school watermark (skipped on large bulk runs to prevent PDF compositor hang) */}
-            <div className="relative">
-              {challanList.length <= 30 && (
-                <img
-                  src="/api/asset/mono.jpg"
-                  alt=""
-                  className="pointer-events-none select-none absolute inset-0 m-auto w-24 h-24 object-contain opacity-[0.12]"
-                  onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                />
-              )}
-              <table className="w-full border-collapse relative z-10">
-                <tbody>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Tuition Fee</td><td className={`${cellPad} text-right font-mono w-[28%]`}>{numZero(r.tuition_fee)}</td></tr>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Discount/Subsidy</td><td className={`${cellPad} text-right font-mono text-red-700`}>{isEmpty ? '' : String(Math.abs(Number(r.discount) || 0))}</td></tr>
-                  <tr className="border-b border-black bg-slate-50 font-bold">
-                    <td className={`${cellPad} border-r border-black font-bold`}>Fee After Subsidy</td>
-                    <td className={`${cellPad} text-right font-mono font-bold`}>
-                      {isEmpty ? '' : Math.max(0, (Number(r.tuition_fee) || 0) + (Number(r.discount) || 0))}
-                    </td>
-                  </tr>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black h-3.5`}>{r.other_charges ? 'Other Charges' : '\u00A0'}</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.other_charges)}</td></tr>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Admission Fee</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.admission_fee)}</td></tr>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Annual Exam Charges</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.annual_exam_charges)}</td></tr>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Annual Science Charges</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.annual_science_charges)}</td></tr>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Arrears{!isEmpty && r.arrears_from_month ? ` (from ${r.arrears_from_month.slice(0, 3)})` : ''}</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.arrears)}</td></tr>
-                  <tr
-                    className="border-b border-black font-bold"
-                    style={isModernTpl ? { backgroundColor: tpl.totalBg, color: tpl.totalText } : undefined}
-                  >
-                    <td className={`${cellPad} border-r border-black`}>Payable before Due Date</td>
-                    <td className={`${cellPad} text-right font-mono text-[10px]`}>{isEmpty ? '' : calcBefore(r)}</td>
-                  </tr>
-                  <tr className="border-b border-black"><td className={`${cellPad} border-r border-black font-bold`}>Late Fee Fine</td><td className={`${cellPad} text-right font-mono`}>{numBlank(r.late_fee_fine)}</td></tr>
-                  <tr
-                    className="border-b border-black font-bold"
-                    style={isModernTpl ? { backgroundColor: tpl.accentBg, color: tpl.accentText } : undefined}
-                  >
-                    <td className={`${cellPad} border-r border-black`}>Payable after Due Date</td>
-                    <td className={`${cellPad} text-right font-mono text-[10px]`}>{isEmpty ? '' : calcAfter(r)}</td>
-                  </tr>
-                  {(isReceipt || Number(r.paid_amount) > 0 || Number(r.credit_balance) > 0) && !isEmpty && (
-                    <>
-                      <tr className="border-b border-black font-bold bg-emerald-50">
-                        <td className={`${cellPad} border-r border-black`}>Received / Paid</td>
-                        <td className={`${cellPad} text-right font-mono text-[10px] text-emerald-800`}>{Number(r.paid_amount) || 0}</td>
-                      </tr>
-                      {(Number(r.credit_balance) > 0 || isReceipt) && (
-                        <tr className="border-b border-black font-bold bg-blue-50">
-                          <td className={`${cellPad} border-r border-black`}>Credit Left</td>
-                          <td className={`${cellPad} text-right font-mono text-[10px] text-blue-800`}>{Number(r.credit_balance) || 0}</td>
-                        </tr>
-                      )}
-                      <tr className="border-b border-black font-bold">
-                        <td className={`${cellPad} border-r border-black`}>Amount Due Now ({r.balance === 0 ? 'PAID' : (r.settlement_state === 'CARRIED_FORWARD_OUT' ? 'TRANSFERRED' : 'DUE')})</td>
-                        <td className={`${cellPad} text-right font-mono text-[10px] ${r.balance === 0 ? 'text-emerald-700' : 'text-red-700'}`}>{Number(r.balance) || 0}</td>
-                      </tr>
-                    </>
-                  )}
-                </tbody>
-              </table>
-              {!isEmpty && (r.transfer_note || r.settlement_state) && (
-                <div className="border-b border-black bg-slate-50 px-1.5 py-1 text-[10.5px] leading-tight">
-                  <span className="font-bold uppercase text-slate-700">Settlement / Transfer Note: </span>
-                  <span className="font-semibold text-slate-900">
-                    {r.transfer_note ||
-                      (r.settlement_state === 'PAID_IN_FULL' ? `Current Due (${r.month_name}): 0` :
-                       r.settlement_state === 'PARTIALLY_PAID' ? `Paid: ${Number(r.paid_amount) || 0} | Remaining Due (${r.month_name}): ${Number(r.balance) || 0}` :
-                       `Amount Due Now: ${Number(r.balance) || 0}`)}
-                  </span>
+                <div className="vrow relative z-10">
+                  <span>Amount Due Now ({r.balance === 0 ? 'PAID' : (r.settlement_state === 'CARRIED_FORWARD_OUT' ? 'TRANSFERRED' : 'DUE')})</span>
+                  <span className={r.balance === 0 ? 'text-emerald-700' : 'text-red-700'}>{Number(r.balance) || 0}</span>
                 </div>
-              )}
-              {issuedMeta?.is_revised && issuedMeta.revision_note && !isEmpty && (
-                <div className="px-1.5 py-0.5 bg-amber-50 border-t border-black text-[7.5px] font-bold text-amber-950">
-                  Changes Made: {issuedMeta.revision_note}
-                </div>
-              )}
-            </div>
-            </div>
-
-            {/* Payment Terms / Payment Method Box (stretches cleanly down to 12-month table, matching original) */}
-            <div className="p-1 border-b border-black flex-1 flex flex-col">
-              <div className="font-bold underline text-[10.5px] mb-0.5 shrink-0">
-                {isBank3 ? 'PAYMENT METHOD' : 'PAYMENT TERMS'}
-              </div>
-              <div
-                dir={/[\u0600-\u06FF]/.test(settings.bottom_note || '') ? 'rtl' : 'ltr'}
-                className={`border border-black p-1 text-[10px] leading-snug flex-1 ${/[\u0600-\u06FF]/.test(settings.bottom_note || '') ? 'text-right' : ''}`}
-              >
-                {(settings.bottom_note && settings.bottom_note.trim()
-                  ? settings.bottom_note.split(/\r?\n/).filter((l) => l.trim().length > 0)
-                  : PAYMENT_TERMS
-                ).map((line, li) => (
-                  <div key={li} className="font-semibold">{line}</div>
-                ))}
-              </div>
-            </div>
-
-            <div className="shrink-0">
-            {/* 12-Month Payment History Strip (PDF 1, 2, 3 — omitted on PDF 4 / bank4) */}
-            {!isBank4 && (
-              <div className="border-b border-black overflow-hidden">
-                <table className="w-full border-collapse table-fixed text-[8px] text-center">
-                  <thead>
-                    <tr className="border-b border-black font-bold">
-                      {historyCols.map((h, hi) => (
-                        <td key={hi} className="border-r border-black last:border-r-0 py-0.5">{h.short}</td>
-                      ))}
-                      {variant === 'single' && (
-                        <>
-                          <td className="border-l border-black py-0.5 w-2.5"></td>
-                          <td className="border-l border-black py-0.5 w-2.5"></td>
-                        </>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className="border-b border-black">
-                      {historyCols.map((h: any, hi: number) => {
-                        const monthFee = studentBulkFees[h.short] ?? 0;
-                        const isSelectedSingle = selectedShorts.length === 1 && selectedShorts[0] === h.short;
-                        const selectedFee = monthFee > 0 ? monthFee : (isSelectedSingle ? (Number(r.payable_before) || 0) : 0);
-                        const cellVal = h.paid > 0 ? h.paid : (selectedFee > 0 ? selectedFee : '');
-                        const multiPayments = Array.isArray(h.payments) && h.payments.length > 1 ? h.payments : null;
-                        return (
-                          <td key={hi} className="border-r border-black last:border-r-0 py-0.5 font-mono leading-tight align-middle">
-                            {isEmpty ? '\u00A0' : multiPayments ? (
-                              multiPayments.map((p: { amount: number; date: string }, pi: number) => (
-                                <div key={pi}>{p.amount}</div>
-                              ))
-                            ) : cellVal}
-                          </td>
-                        );
-                      })}
-                      {variant === 'single' && (
-                        <>
-                          <td className="border-l border-black py-0.5"></td>
-                          <td className="border-l border-black py-0.5"></td>
-                        </>
-                      )}
-                    </tr>
-                    <tr>
-                      {historyCols.map((h: any, hi: number) => {
-                        const multiPayments = Array.isArray(h.payments) && h.payments.length > 1 ? h.payments : null;
-                        return (
-                          <td key={hi} className="border-r border-black last:border-r-0 py-0.5 text-[7px] text-black font-semibold font-mono leading-tight align-middle">
-                            {isEmpty ? '/ /' : multiPayments ? (
-                              multiPayments.map((p: { amount: number; date: string }, pi: number) => (
-                                <div key={pi}>{p.date || '/ /'}</div>
-                              ))
-                            ) : (h.pay_date ? h.pay_date : '/ /')}
-                          </td>
-                        );
-                      })}
-                      {variant === 'single' && (
-                        <>
-                          <td className="border-l border-black py-0.5"></td>
-                          <td className="border-l border-black py-0.5"></td>
-                        </>
-                      )}
-                    </tr>
-                  </tbody>
-                </table>
+              </>
+            )}
+            {!isEmpty && (r.transfer_note || r.settlement_state) && (
+              <div className="vrow vwrap relative z-10 bg-slate-50" style={{ gridTemplateColumns: '100%', fontSize: '0.84em' }}>
+                <span>
+                  {r.transfer_note ||
+                    (r.settlement_state === 'PAID_IN_FULL' ? `Settled: Current Due (${r.month_name}): 0` :
+                     r.settlement_state === 'PARTIALLY_PAID' ? `Paid: ${Number(r.paid_amount) || 0} | Remaining: ${Number(r.balance) || 0}` :
+                     `Amount Due Now: ${Number(r.balance) || 0}`)}
+                </span>
               </div>
             )}
+            {issuedMeta?.is_revised && issuedMeta.revision_note && !isEmpty && (
+              <div className="vrow vwrap relative z-10 bg-amber-50 text-amber-950 font-bold" style={{ gridTemplateColumns: '100%', fontSize: '0.8em' }}>
+                <span>Changes Made: {issuedMeta.revision_note}</span>
+              </div>
+            )}
+          </section>
 
-            {/* Footer Signatures & Barcode */}
+          {/* Row 5 (25mm): Payment Method / Terms */}
+          <div
+            dir={/[\u0600-\u06FF]/.test(settings.bottom_note || '') ? 'rtl' : 'ltr'}
+            className={`vrules ${/[\u0600-\u06FF]/.test(settings.bottom_note || '') ? 'text-right' : ''}`}
+          >
+            <b className="vrb">{isBank3 ? 'PAYMENT METHOD' : 'PAYMENT TERMS'}</b>
+            {(settings.bottom_note && settings.bottom_note.trim()
+              ? settings.bottom_note.split(/\r?\n/).filter((l) => l.trim().length > 0)
+              : PAYMENT_TERMS
+            ).map((line, li) => (
+              <div key={li} className="font-semibold">{line}</div>
+            ))}
+          </div>
+
+          {/* Row 6 (13mm): 12-Month Payment History Strip (shown on 3-copy Bank Challan and Receiving/Paid vouchers; omitted on 4-col compact) */}
+          {(!useFourStyle || (isReceipt && !isBank4)) ? (
+            <div className="vhistory">
+              {historyCols.map((h: any, hi: number) => {
+                const hasPaid = !isEmpty && Number(h.paid) > 0;
+                const multiPayments = hasPaid && Array.isArray(h.payments) && h.payments.length > 1 ? h.payments : null;
+                return (
+                  <div key={hi} className="vmonth">
+                    <b>{h.short}</b>
+                    <span className="font-mono">
+                      {!hasPaid ? '\u00A0' : multiPayments ? multiPayments.map((p: any, pi: number) => <div key={pi}>{p.amount}</div>) : h.paid}
+                    </span>
+                    <span className="font-mono" style={{ fontSize: '0.88em' }}>
+                      {!hasPaid ? '\u00A0' : multiPayments ? multiPayments.map((p: any, pi: number) => <div key={pi}>{p.date || '\u00A0'}</div>) : (h.pay_date || '\u00A0')}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div />
+          )}
+
+          {/* Row 7 (1fr): Bottom Signatures, Barcode & Print Stamp */}
+          <div className="vbottom">
             {isBank3 ? (
-              <div className="p-1.5 grid grid-cols-2 gap-2 items-end text-[7.5px] font-bold">
-                <div className="space-y-2.5 pt-2">
-                  <div className="border-t border-black pt-0.5">Depositor's Name</div>
-                  <div className="border-t border-black pt-0.5">Depositor's CNIC</div>
-                  <div className="border-t border-black pt-0.5">Depositor's Signature</div>
+              <div className="vbottom-cols">
+                <div className="vlines">
+                  <div>Depositor’s Name</div>
+                  <div>Depositor’s CNIC</div>
+                  <div>Depositor’s Signature</div>
                 </div>
-                <div className="space-y-1.5 text-center">
-                  <div className="border-t border-black pt-0.5">Depositor's Mobile</div>
-                  <div className="pt-1 flex justify-center">
+                <div className="vauth">
+                  <div className="vmob">Depositor’s Mobile</div>
+                  <div className="flex justify-center">
                     <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
                   </div>
-                  <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={28} />
+                  <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={18} />
                 </div>
               </div>
-            ) : isBank4 ? (
-              <div className="p-1 pt-1.5 text-[7.5px] font-bold">
-                <div className="flex justify-end mb-0.5">
+            ) : useFourStyle ? (
+              <div className="flex flex-col items-center justify-end gap-1 pt-0.5">
+                <div className="w-full flex justify-end">
                   <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
                 </div>
-                <div className="flex justify-center">
+                <div className="flex justify-center w-full">
                   <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={24} />
                 </div>
               </div>
             ) : isTwo ? (
-              <div className="flex items-stretch justify-between gap-1.5 text-[8px] font-bold">
-                <table className="border-collapse border-r border-black w-12 shrink-0">
-                  <tbody>
-                    <tr className="border-b border-black h-4"><td className="border-r border-black w-6"></td><td></td></tr>
-                    <tr className="h-4"><td className="border-r border-black"></td><td></td></tr>
-                  </tbody>
-                </table>
-                <div className="flex-1 flex items-end justify-between gap-2 p-1.5">
-                  <OfficialSignature role="accountant" label="Signatures" showStamp compact />
-                  <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={28} />
-                </div>
+              <div className="flex items-end justify-between gap-2 flex-1">
+                <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
+                <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={22} />
               </div>
             ) : (
-              <div className="p-2 flex flex-col gap-1.5 text-[9px] font-bold">
-                <div className="flex justify-between items-end">
-                  <span>Stamp</span>
-                  <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
-                </div>
-                <div className="flex justify-center">
-                  <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={32} />
-                </div>
+              <div className="flex items-end justify-between gap-2 flex-1">
+                <span className="font-bold">Stamp</span>
+                <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={24} />
+                <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
               </div>
             )}
-            <div className="border-t border-black px-1.5 py-0.5 text-[6.5px] text-slate-700 flex justify-between items-center font-mono">
+            <div className="vstamp">
               <span>Printed: {new Date().toLocaleDateString('en-GB')} {new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</span>
               <span className="font-bold">{isEmpty ? '' : (r.payment_status || 'Unpaid')}</span>
             </div>
-            </div>
           </div>
-        </div>
-      </div>
+        </section>
+      </article>
     );
   };
 
@@ -845,10 +781,232 @@ export const FeeBillPrintView: React.FC<Props> = ({
           .fee-voucher-zoom-wrap { zoom: var(--preview-zoom, 1); }
         }
         @media print {
-          .fee-voucher-zoom-wrap { zoom: 1 !important; }
+          html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+            height: auto !important;
+          }
+          .fee-voucher-zoom-wrap {
+            zoom: 1 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
+          .vsheet {
+            width: 297mm !important;
+            height: 209.4mm !important;
+            padding: 7.62mm !important;
+            margin: 0 !important;
+            border: none !important;
+            box-shadow: none !important;
+            print-color-adjust: exact !important;
+            -webkit-print-color-adjust: exact !important;
+          }
+          .vsheet.vsheet-legal-land { width: 355.6mm !important; height: 215.2mm !important; padding: 15.24mm !important; }
+          .vsheet.vsheet-a4-port { width: 210mm !important; height: 296.4mm !important; padding: 7.62mm !important; }
+          .vsheet.vsheet-legal-port { width: 215.9mm !important; height: 355mm !important; padding: 15.24mm !important; }
+        }
+        .vsheet {
+          width: 297mm;
+          height: 209.4mm;
+          padding: 7.62mm;
+          background: #ffffff;
+          color: #111111;
+          box-sizing: border-box;
+          margin: 0 auto;
+        }
+        .vsheet.vsheet-legal-land { width: 355.6mm; height: 215.2mm; padding: 15.24mm; }
+        .vsheet.vsheet-a4-port { width: 210mm; height: 296.4mm; padding: 7.62mm; }
+        .vsheet.vsheet-legal-port { width: 215.9mm; height: 355mm; padding: 15.24mm; }
+        .vgrid {
+          display: grid;
+          grid-template-columns: repeat(var(--vn, 3), minmax(0, 1fr));
+          gap: var(--vgap, 4mm);
+          height: 100%;
+          grid-template-rows: 100%;
+          align-items: stretch;
+        }
+        .vgrid[data-vn="1"] { --vfs: 10pt; }
+        .vgrid[data-vn="2"] { --vfs: 8.6pt; }
+        .vgrid[data-vn="3"] { --vfs: 7.4pt; --vgap: 3mm; }
+        .vgrid[data-vn="3"] .vbox { grid-template-rows: auto auto auto auto auto auto 1fr; }
+        .vgrid[data-vn="3"] .vhead { padding: 1.2mm 1.2mm; }
+        .vgrid[data-vn="3"] .vhead img.vlogo,
+        .vgrid[data-vn="3"] .vhead img.vphoto { width: 10mm; height: 11.5mm; }
+        .vgrid[data-vn="3"] .vbill { padding: .85mm 1mm; }
+        .vgrid[data-vn="3"] .vrow > * { padding: .48mm .9mm; }
+        .vgrid[data-vn="3"] .vrules { margin: 1.1mm; padding: 1.1mm 1.3mm; font-size: .84em; line-height: 1.32; }
+        .vgrid[data-vn="3"] .vrules b.vrb { margin-bottom: .5mm; }
+        .vgrid[data-vn="3"] .vhistory { margin: 0 1.1mm .8mm; border-left: .2mm solid #111; border-right: .2mm solid #111; font-size: .74em; }
+        .vgrid[data-vn="3"] .vbottom { padding: .8mm 1.2mm .6mm; }
+        .vgrid[data-vn="4"] { --vfs: 6.65pt; --vgap: 3mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vhead, .vgrid.vgrid-port-single-center .vhead { padding: 1.4mm 1.2mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vhead img.vlogo,
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vhead img.vphoto,
+        .vgrid.vgrid-port-single-center .vhead img.vlogo,
+        .vgrid.vgrid-port-single-center .vhead img.vphoto { width: 10mm; height: 11.5mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vbill, .vgrid.vgrid-port-single-center .vbill { padding: .9mm 1mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrow > *, .vgrid.vgrid-port-single-center .vrow > * { padding: .52mm .85mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrules, .vgrid.vgrid-port-single-center .vrules { margin: 1.2mm; padding: 1.3mm 1.4mm; font-size: .88em; line-height: 1.42; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrules b.vrb, .vgrid.vgrid-port-single-center .vrules b.vrb { margin-bottom: .8mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vbottom, .vgrid.vgrid-port-single-center .vbottom { min-height: 21mm; padding: .8mm 1.2mm .5mm; }
+        .vgrid.vgrid-port-single-center {
+          display: flex;
+          align-items: flex-start;
+          justify-content: flex-start;
+          width: 100%;
+          height: 100%;
+          --vfs: 6.65pt;
+        }
+        .vgrid.vgrid-port-single-center .varticle {
+          width: 68.19mm;
+          height: 194.16mm;
+          flex: 0 0 68.19mm;
+        }
+        .vgrid.vgrid-2x2 {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          grid-template-rows: repeat(2, minmax(0, 1fr));
+          --vfs: 6.4pt;
+          --vgap: 3mm;
+        }
+        .vgrid.vgrid-port-compact {
+          height: 180mm;
+          --vgap: 4mm;
+          --vfs: 7.4pt;
+        }
+        .varticle {
+          display: grid;
+          grid-template-rows: 4.5mm 1fr;
+          min-width: 0;
+          min-height: 0;
+          font: var(--vfs, 7.2pt)/1.12 Arial, sans-serif;
+        }
+        .varticle.vsingle-cut {
+          position: relative;
+        }
+        .varticle.vsingle-cut::after {
+          content: '';
+          position: absolute;
+          top: 0;
+          bottom: 0;
+          right: -1.5mm;
+          border-right: .25mm dashed #555;
+          pointer-events: none;
+        }
+        .vcopy {
+          font-weight: 700;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 1mm;
+          white-space: nowrap;
+        }
+        .vbox {
+          border: .28mm solid #111;
+          display: grid;
+          grid-template-rows: auto auto auto auto 1fr auto auto;
+          min-width: 0;
+          min-height: 0;
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .vhead {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          text-align: center;
+          padding: .8mm 1mm;
+          gap: 1mm;
+          min-width: 0;
+        }
+        .vhead img.vlogo { width: 8.5mm; height: 10mm; object-fit: contain; flex-shrink: 0; }
+        .vhead img.vphoto { width: 8.5mm; height: 10mm; object-fit: cover; border: .2mm solid #111; flex-shrink: 0; background: #fff; }
+        .vhead .vhtext { flex: 1; min-width: 0; line-height: 1.2; }
+        .vhead .vschool { font-size: 1.12em; font-weight: 700; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .vbill {
+          font-size: 1.05em;
+          text-align: center;
+          font-weight: 700;
+          padding: .6mm 1mm;
+          border-top: .28mm solid #111;
+          border-bottom: .28mm solid #111;
+          display: grid;
+          align-items: center;
+        }
+        .vrows { display: grid; grid-auto-rows: minmax(3.8mm, auto); min-width: 0; }
+        .vrow {
+          display: grid;
+          grid-template-columns: 70% 30%;
+          border-bottom: .17mm solid #555;
+          min-width: 0;
+        }
+        .vrow > * {
+          display: flex;
+          align-items: center;
+          padding: .35mm .8mm;
+          min-width: 0;
+          white-space: nowrap;
+        }
+        .vrow.vwrap > * {
+          white-space: normal;
+          line-height: 1.15;
+          padding: .45mm .8mm;
+        }
+        .vrow > * + * { border-left: .17mm solid #555; }
+        .vinfo .vrow { grid-template-columns: 32% 68%; }
+        .vinfo .vsplit { grid-template-columns: 27% 23% 25% 25%; }
+        .vinfo .vsplit span.vc { justify-content: center; font-weight: 700; }
+        .vfees { position: relative; font-weight: 700; }
+        .vfees .vrow span:nth-child(2) { justify-content: flex-end; padding-right: 1.6mm; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+        .vfees .vrow.vstrong { border-bottom: .32mm solid #111; }
+        .vrules {
+          margin: .8mm;
+          border: .17mm solid #666;
+          padding: .6mm 1mm;
+          font-size: .8em;
+          line-height: 1.18;
+        }
+        .vrules b.vrb { display: block; text-decoration: underline; margin-bottom: .25mm; }
+        .vhistory {
+          display: grid;
+          grid-template-columns: repeat(12, minmax(0, 1fr));
+          border-top: .2mm solid #111;
+          border-bottom: .2mm solid #111;
+          font-size: .7em;
+          text-align: center;
+        }
+        .vmonth { display: grid; grid-template-rows: auto auto auto; min-width: 0; }
+        .vmonth + .vmonth { border-left: .15mm solid #555; }
+        .vmonth > * { display: grid; align-items: center; padding: .2mm 0; min-width: 0; }
+        .vmonth > * + * { border-top: .14mm solid #777; }
+        .vbottom {
+          display: flex;
+          flex-direction: column;
+          justify-content: flex-end;
+          padding: .6mm 1.2mm .4mm;
+          font-size: .84em;
+        }
+        .vbottom-cols {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          text-align: center;
+          gap: 2mm;
+          align-items: end;
+        }
+        .vlines, .vauth { display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+        .vlines div { border-top: .17mm solid #111; padding-top: .35mm; margin-top: 3mm; font-weight: 700; white-space: nowrap; }
+        .vauth .vmob { border-top: .17mm solid #111; padding-top: .35mm; margin-bottom: .6mm; font-weight: 700; white-space: nowrap; }
+        .vstamp {
+          border-top: .14mm solid #555;
+          padding-top: .25mm;
+          margin-top: .4mm;
+          font-size: .72em;
+          display: flex;
+          justify-content: space-between;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         }
       `}</style>
       <PageSetupBar
+        noPageMargin={isChallan}
         title={challanList.length > 1 ? `${titleLabel} — ${challanList.length} Students (${month})` : titleLabel}
         documentTitle={(() => {
           const getBatchClassLabel = (list: FeeBillDetailedRow[]) => {
@@ -889,8 +1047,31 @@ export const FeeBillPrintView: React.FC<Props> = ({
               : undefined,
           },
         }}
-        defaultSize={defaultPaper}
-        onSizeChange={setPaperSize}
+        defaultSize={posSideBySideA4 ? 'A4 landscape' : defaultPaper}
+        onSizeChange={(sz) => {
+          setPaperSize(sz);
+          if (!sz.includes('landscape')) setPosSideBySideA4(false);
+        }}
+        extraPrintActions={isPos80 ? (
+          <button
+            type="button"
+            onClick={() => {
+              setPosSideBySideA4(true);
+              setPaperSize('A4 landscape');
+              setTimeout(() => {
+                printWithTitle(
+                  challanList.length === 1
+                    ? buildStudentDocTitle(challanList[0], `${titleLabel} - ${month}`)
+                    : `${titleLabel} - ${month}`
+                );
+              }, 80);
+            }}
+            className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center gap-1.5"
+            title="Print School's Copy and Student's Copy side by side on ONE A4 landscape sheet"
+          >
+            <Printer className="w-3.5 h-3.5" /> Print Side by Side (A4)
+          </button>
+        ) : undefined}
         onDocIssued={setIssuedMeta}
         whatsappPhone={
           challanList.length >= 1
@@ -944,9 +1125,9 @@ export const FeeBillPrintView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 80mm POS THERMAL RECEIPT (1 Copy or 2 Copies) */}
+      {/* 80mm POS THERMAL RECEIPT (1 Copy or 2 Copies; horizontal A4 side-by-side when A4 landscape / Side-by-Side A4) */}
       {isPos80 && challanList.length > 0 && (() => {
-        const copies = printType === 'pos80_2' ? ["School's Copy", "Student's Copy"] : ["Student's Copy"];
+        const copies = (printType === 'pos80_2' || isPosA4SideBySide) ? ["School's Copy", "Student's Copy"] : ["Student's Copy"];
         const renderPosSlip = (r: FeeBillDetailedRow, copyLabel: string, keyIdx: number) => {
           const tuition = Number(r.tuition_fee) || 0;
           const discount = Number(r.discount) || 0;
@@ -1055,6 +1236,45 @@ export const FeeBillPrintView: React.FC<Props> = ({
             </div>
           );
         };
+        if (isPosA4SideBySide) {
+          return (
+            <div className="pos80-a4-wrap space-y-4 print:space-y-0">
+              <style>{`
+                @media print {
+                  @page { size: A4 landscape; margin: 0; }
+                  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+                  .pos80-a4-wrap { margin: 0 !important; padding: 0 !important; }
+                  .pos80-a4-sheet { width: 297mm !important; min-height: 0 !important; padding: 7.62mm !important; margin: 0 !important; border: 0 !important; box-shadow: none !important; box-sizing: border-box !important; page-break-after: always; break-after: page; }
+                  .pos80-a4-sheet:last-child { page-break-after: auto; break-after: auto; }
+                  .pos80-a4-row { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important; }
+                  .pos80-slip { width: 74mm !important; flex: 0 0 74mm !important; margin: 0 !important; padding: 2mm !important; border: 1px dashed #000 !important; box-sizing: border-box !important; }
+                  .pos80-vcut { border-left: 1px dashed #64748b !important; align-self: stretch !important; margin: 0 8mm !important; }
+                }
+              `}</style>
+              {challanList.map((r) => (
+                <div
+                  key={r.admission_no}
+                  className="print-sheet voucher-print-sheet pos80-a4-sheet mx-auto bg-white text-black shadow-sm border border-slate-300"
+                  style={{ width: '297mm', minHeight: '208mm', padding: '7.62mm', boxSizing: 'border-box' }}
+                >
+                  <div className="pos80-a4-row" style={{ display: 'flex', flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+                    {copies.map((lbl, ci) => (
+                      <React.Fragment key={lbl}>
+                        {ci > 0 && (
+                          <div
+                            className="pos80-vcut"
+                            style={{ borderLeft: '1px dashed #64748b', alignSelf: 'stretch', margin: '0 8mm' }}
+                          />
+                        )}
+                        {renderPosSlip(r, lbl, ci)}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        }
         return (
           <div className="pos80-wrap space-y-4 print:space-y-0 flex flex-col items-start">
             <style>{`
@@ -1088,77 +1308,64 @@ export const FeeBillPrintView: React.FC<Props> = ({
       {isChallan && challanList.length > 0 && (() => {
         const isLandscape = paperSize.includes('landscape');
         const isLegal = paperSize.includes('legal');
-        const pageMaxW = isLandscape ? (isLegal ? '345mm' : '287mm') : (isLegal ? '206mm' : '200mm');
-        const slipBoxStyle = (w: string): React.CSSProperties => ({ width: w, flex: '0 0 auto' });
-        const bank3W = isLandscape ? '80mm' : '64mm';
-        const bank4W = isLandscape ? (isLegal ? '81mm' : '69mm') : '78mm';
+        const sheetCls = `print-sheet voucher-print-sheet vsheet shadow-sm border border-slate-300 print:border-0 print:shadow-none ${
+          isLandscape
+            ? (isLegal ? 'vsheet-legal-land' : '')
+            : (isLegal ? 'vsheet-legal-port' : 'vsheet-a4-port')
+        }`;
+
+        const isSingleOnPort = (printType === 'single' || printType === 'a4_single') && !isLandscape;
+        const isTwoOnPort = printType === 'two' && !isLandscape;
+        const is2x2 = printType === 'bank4' && !isLandscape;
+        const isBank3Land = (printType === 'bank3' || printType === 'empty_bill') && isLandscape;
+        const copyCount =
+          isBank3Land ? 3 :
+          isLandscape ? 4 :
+          (is2x2 || isTwoOnPort || isSingleOnPort) ? 2 : 1;
 
         const renderStudentSlips = (voucherRow: FeeBillDetailedRow) => (
-          <>
+          <div
+            className={`vgrid ${is2x2 ? 'vgrid-2x2' : ''} ${isSingleOnPort ? 'vgrid-port-single-center' : (isTwoOnPort ? 'vgrid-port-compact' : '')}`}
+            data-vn={isSingleOnPort ? 4 : copyCount}
+            style={{ '--vn': is2x2 ? 2 : (isSingleOnPort ? 4 : copyCount) } as React.CSSProperties}
+          >
             {(printType === 'single' || printType === 'a4_single') && (
-              <div className="flex items-start justify-start">
-                <div style={slipBoxStyle('76mm')} className="pr-2 border-r border-dashed border-black">
-                  {renderVoucherCopy(voucherRow, '', 0, 'single')}
-                </div>
-              </div>
+              renderVoucherCopy(voucherRow, '', 0, 'single')
             )}
 
             {printType === 'two' && (
-              <div className="flex items-start justify-start gap-2">
-                <div style={slipBoxStyle('76mm')}>
-                  {renderVoucherCopy(voucherRow, "School's Copy", 0, 'two')}
-                </div>
-                <div style={slipBoxStyle('76mm')} className="pr-2 border-r border-dashed border-black">
-                  {renderVoucherCopy(voucherRow, "Student's Copy", 1, 'two')}
-                </div>
-              </div>
+              <>
+                {renderVoucherCopy(voucherRow, "School’s Copy", 0, 'two')}
+                {renderVoucherCopy(voucherRow, "Student’s Copy", 1, 'two')}
+              </>
             )}
 
             {(printType === 'bank3' || printType === 'empty_bill') && (
-              <div className="flex items-start justify-start gap-2">
-                {["School's Copy", 'Banks Copy', "Student's Copy"].map((lbl, i) => (
-                  <div
-                    key={lbl}
-                    style={slipBoxStyle(bank3W)}
-                    className={i < 2 ? 'pr-2 border-r border-dashed border-black' : ''}
-                  >
-                    {renderVoucherCopy(voucherRow, lbl, i, 'bank3')}
-                  </div>
-                ))}
-              </div>
+              <>
+                {renderVoucherCopy(voucherRow, "School’s Copy", 0, 'bank3')}
+                {renderVoucherCopy(voucherRow, "Bank’s Copy", 1, 'bank3')}
+                {renderVoucherCopy(voucherRow, "Student’s Copy", 2, 'bank3')}
+              </>
             )}
 
             {printType === 'bank4' && (
-              isLandscape ? (
-                <div className="flex items-start justify-start gap-1.5">
-                  {["School's Copy", 'Banks Copy', "Student's Copy", ''].map((lbl, i) => (
-                    <div
-                      key={i}
-                      style={slipBoxStyle(bank4W)}
-                      className={i < 3 ? 'pr-1.5 border-r border-dashed border-black' : ''}
-                    >
-                      {renderVoucherCopy(voucherRow, lbl, i, 'bank4')}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-3" style={{ width: 'fit-content' }}>
-                  {["School's Copy", 'Banks Copy', "Student's Copy", ''].map((lbl, i) => (
-                    <div key={i} style={slipBoxStyle(bank4W)}>
-                      {renderVoucherCopy(voucherRow, lbl, i, 'bank4')}
-                    </div>
-                  ))}
-                </div>
-              )
+              <>
+                {renderVoucherCopy(voucherRow, "School’s Copy", 0, 'bank4')}
+                {renderVoucherCopy(voucherRow, "Bank’s Copy", 1, 'bank4')}
+                {renderVoucherCopy(voucherRow, "Student’s Copy", 2, 'bank4')}
+                {renderVoucherCopy(voucherRow, 'Office Copy', 3, 'bank4')}
+              </>
             )}
-          </>
+          </div>
         );
 
         return (
           <div
             ref={sheetWrapRef}
             className="fee-voucher-zoom-wrap space-y-4 print:space-y-0"
-            style={{ '--preview-zoom': fitToScreen ? previewZoom : 1 } as React.CSSProperties}
+            style={{
+              '--preview-zoom': fitToScreen ? previewZoom : 1,
+            } as React.CSSProperties}
           >
             {challanList.length > 1 && (
               <div className="no-print bg-white border border-slate-300 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm">
@@ -1175,7 +1382,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                         : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
                     }`}
                   >
-                    Same Page (Side-by-Side)
+                    Same Page (Stacked)
                   </button>
                   <button
                     type="button"
@@ -1193,17 +1400,10 @@ export const FeeBillPrintView: React.FC<Props> = ({
             )}
 
             {voucherPageMode === 'same_page' && challanList.length > 1 ? (
-              <div
-                className="print-sheet bg-white p-2 border border-slate-300 shadow-sm box-border"
-                style={{
-                  width: 'fit-content',
-                  maxWidth: pageMaxW,
-                  margin: 0,
-                }}
-              >
-                <div className="flex flex-wrap items-start justify-start gap-3">
+              <div className={sheetCls} style={{ height: 'auto', minHeight: isLandscape ? '210mm' : '297mm' }}>
+                <div className="flex flex-col gap-4">
                   {visibleChallanList.map((voucherRow, rowIdx) => (
-                    <div key={`${voucherRow.admission_no}-${rowIdx}`} className="break-inside-avoid">
+                    <div key={`${voucherRow.admission_no}-${rowIdx}`} className="break-inside-avoid" style={{ height: isLandscape ? '179mm' : '266mm' }}>
                       {renderStudentSlips(voucherRow)}
                     </div>
                   ))}
@@ -1213,11 +1413,8 @@ export const FeeBillPrintView: React.FC<Props> = ({
               visibleChallanList.map((voucherRow, rowIdx) => (
                 <div
                   key={`${voucherRow.admission_no}-${rowIdx}`}
-                  className="print-sheet bg-white p-2 border border-slate-300 shadow-sm box-border break-inside-avoid"
+                  className={`${sheetCls} break-inside-avoid`}
                   style={{
-                    width: 'fit-content',
-                    maxWidth: pageMaxW,
-                    margin: 0,
                     pageBreakAfter: rowIdx < visibleChallanList.length - 1 ? 'always' : 'auto',
                     breakAfter: rowIdx < visibleChallanList.length - 1 ? 'page' : 'auto',
                   }}
@@ -1370,14 +1567,14 @@ export const FeeBillPrintView: React.FC<Props> = ({
                               <td className="border border-black px-0.5 py-0.5 text-right font-mono whitespace-nowrap">{paid.toLocaleString()}</td>
                               <td className="border border-black px-0.5 py-0.5 text-right font-mono font-bold whitespace-nowrap">{bal.toLocaleString()}</td>
                               <td className="border border-black px-0.5 py-0.5 text-center font-mono whitespace-nowrap">{paid > 0 ? r.bill_no : ''}</td>
-                              <td className="border border-black px-0.5 py-0.5 text-center whitespace-nowrap">{paid > 0 ? r.issued_date : ''}</td>
+                              <td className="border border-black px-0.5 py-0.5 text-center whitespace-nowrap">{paid > 0 ? (paidDateByAdm[r.admission_no] || '') : ''}</td>
                             </>
                           ) : (
                             <>
                               <td className="border border-black p-0.5 text-right font-mono font-bold">{before}</td>
                               <td className="border border-black p-0.5 text-right font-mono font-bold">{after}</td>
                               <td className="border border-black p-0.5 text-right font-mono">{paid || ''}</td>
-                              <td className="border border-black p-0.5 text-center">{paid > 0 ? r.issued_date.slice(0, 8) : ''}</td>
+                              <td className="border border-black p-0.5 text-center whitespace-nowrap">{paid > 0 ? (paidDateByAdm[r.admission_no] || '') : ''}</td>
                               <td className="border border-black p-0.5 text-center">{r.fee_status}</td>
                             </>
                           )}

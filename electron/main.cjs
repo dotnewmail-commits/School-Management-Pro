@@ -1485,7 +1485,9 @@ function registerIpcHandlers() {
       printBackground: true,
       landscape,
       pageSize,
-      margins: { top: 0.2, bottom: 0.2, left: 0.2, right: 0.2 },
+      margins: payload.noMargin
+        ? { top: 0, bottom: 0, left: 0, right: 0 }
+        : { top: 0.15, bottom: 0.15, left: 0.15, right: 0.15 },
     });
     fs.writeFileSync(res.filePath, pdfBuffer);
     return { canceled: false, filePath: res.filePath };
@@ -1508,7 +1510,9 @@ function registerIpcHandlers() {
       printBackground: true,
       landscape,
       pageSize,
-      margins: { top: 0.2, bottom: 0.2, left: 0.2, right: 0.2 },
+      margins: payload.noMargin
+        ? { top: 0, bottom: 0, left: 0, right: 0 }
+        : { top: 0.15, bottom: 0.15, left: 0.15, right: 0.15 },
     });
     fs.writeFileSync(filePath, pdfBuffer);
     shell.showItemInFolder(filePath);
@@ -1599,6 +1603,16 @@ function registerIpcHandlers() {
   ipcMain.handle('feeBills:history', (_e, payload) => feeBillQueries.getStudentPaymentHistory(db, payload.admission_no, payload.session));
   ipcMain.handle('feeBills:makeNewMonth', (_e, payload) => {
     const res = feeBillQueries.makeNewMonthTerm(db, payload);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('feeBills:redoMonth', (_e, payload) => {
+    const res = feeBillQueries.redoMonthTerm(db, payload);
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('feeBills:revertMonth', (_e, payload) => {
+    const res = feeBillQueries.revertMonthTerm(db, payload);
     infinityFree.schedulePortalSync(db, app.getPath('userData'));
     return res;
   });

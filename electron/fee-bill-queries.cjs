@@ -275,6 +275,14 @@ function isFutureCalendarMonth(monthName, session) {
   return targetYM > curYM;
 }
 
+function getMaxNumericBillNo(db) {
+  const row = db.queryOne(
+    "SELECT COALESCE(MAX(CAST(bill_no AS INTEGER)), 0) as m FROM fee_bills WHERE bill_no IS NOT NULL AND TRIM(bill_no) != '' AND bill_no NOT GLOB '*[^0-9]*'"
+  );
+  const maxBill = row ? Number(row.m) : 0;
+  return maxBill > 0 ? maxBill : 8800;
+}
+
 function listFeeBillsDetailed(db, payload = {}) {
   ensureFeeBillTables(db);
   runAutoMonthlyGenerationIfDue(db);
@@ -317,8 +325,7 @@ function listFeeBillsDetailed(db, payload = {}) {
       .map((r) => Number(r.admission_no))
   );
   const dates = defaultMonthDates(monthName, session);
-  const maxBillIdRow = db.queryOne('SELECT COALESCE(MAX(id), 0) as m FROM fee_bills');
-  const baseBillNum = 8500 + (maxBillIdRow ? Number(maxBillIdRow.m) : 0);
+  let nextPreviewBillNo = getMaxNumericBillNo(db);
 
   const openOutByBill = new Map();
   const settledOutByBill = new Map();
@@ -361,7 +368,12 @@ function listFeeBillsDetailed(db, payload = {}) {
       annual_exam_charges, annual_science_charges, arrears, late_fee_fine, paid_amount, arrears_transferred,
     });
 
-    const billNo = b && b.bill_no ? String(b.bill_no) : String(b ? (8700 + Number(b.id)) : (baseBillNum + Number(s.admission_no)));
+    const billNo = b && b.bill_no
+      ? String(b.bill_no)
+      : (() => {
+          nextPreviewBillNo += 1;
+          return String(nextPreviewBillNo);
+        })();
     const feeStatus = balance === 0 && payableBefore > 0 ? 'Paid' : (b && b.fee_status ? b.fee_status : (b && b.status && b.status !== 'Unpaid' ? b.status : 'Full'));
     const openOut = b ? openOutByBill.get(Number(b.id)) || null : null;
     const settledOut = b ? settledOutByBill.get(Number(b.id)) || null : null;
@@ -647,8 +659,7 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
     : new Map();
 
   const dates = defaultMonthDates(mName, sess);
-  const maxIdRow = db.queryOne('SELECT COALESCE(MAX(id), 0) as m FROM fee_bills');
-  let nextBillNo = 8800 + (maxIdRow ? Number(maxIdRow.m) : 0);
+  let nextBillNo = getMaxNumericBillNo(db);
   let created = 0;
   let skipped = 0;
 
@@ -734,6 +745,87 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
   return { created, skipped, month_name: mName };
 }
 
+function redoMonthTerm(db, payload) {
+  ensureFeeBillTables(db);
+  const mName = String(payload?.month_name || '').trim();
+  if (!mName) throw new Error('Month/Term name is required');
+  const sess = payload?.session || '2026-2027';
+
+  const existing = db.queryAll(
+    'SELECT id, admission_no, paid_amount FROM fee_bills WHERE month_name = ? AND session = ?',
+    [mName, sess]
+  );
+  const paidTxAdms = new Set(
+    db.queryAll(
+      'SELECT DISTINCT admission_no FROM fee_transactions WHERE month_name = ? AND session = ? AND COALESCE(amount, 0) > 0',
+      [mName, sess]
+    ).map((r) => Number(r.admission_no))
+  );
+
+  const deletableIds = [];
+  let preservedPaid = 0;
+  for (const b of existing) {
+    if (Number(b.paid_amount) > 0 || paidTxAdms.has(Number(b.admission_no))) {
+      preservedPaid++;
+    } else {
+      deletableIds.push(b.id);
+    }
+  }
+
+  if (deletableIds.length > 0) {
+    db.runBatch(() => {
+      const ph = deletableIds.map(() => '?').join(',');
+      try {
+        db.getDb().run(`DELETE FROM fee_ledger WHERE bill_id IN (${ph}) OR to_bill_id IN (${ph})`, [...deletableIds, ...deletableIds]);
+      } catch {}
+      db.getDb().run(`DELETE FROM fee_bills WHERE id IN (${ph})`, deletableIds);
+    });
+  }
+
+  const res = makeNewMonthTerm(db, payload);
+  return { ...res, deletedUnpaid: deletableIds.length, preservedPaid };
+}
+
+function revertMonthTerm(db, { month_name, session }) {
+  ensureFeeBillTables(db);
+  const mName = String(month_name || '').trim();
+  if (!mName) throw new Error('Month/Term name is required');
+  const sess = session || '2026-2027';
+
+  const existing = db.queryAll(
+    'SELECT id, admission_no, paid_amount FROM fee_bills WHERE month_name = ? AND session = ?',
+    [mName, sess]
+  );
+  const paidTxAdms = new Set(
+    db.queryAll(
+      'SELECT DISTINCT admission_no FROM fee_transactions WHERE month_name = ? AND session = ? AND COALESCE(amount, 0) > 0',
+      [mName, sess]
+    ).map((r) => Number(r.admission_no))
+  );
+
+  const deletableIds = [];
+  let preservedPaid = 0;
+  for (const b of existing) {
+    if (Number(b.paid_amount) > 0 || paidTxAdms.has(Number(b.admission_no))) {
+      preservedPaid++;
+    } else {
+      deletableIds.push(b.id);
+    }
+  }
+
+  if (deletableIds.length > 0) {
+    db.runBatch(() => {
+      const ph = deletableIds.map(() => '?').join(',');
+      try {
+        db.getDb().run(`DELETE FROM fee_ledger WHERE bill_id IN (${ph}) OR to_bill_id IN (${ph})`, [...deletableIds, ...deletableIds]);
+      } catch {}
+      db.getDb().run(`DELETE FROM fee_bills WHERE id IN (${ph})`, deletableIds);
+    });
+  }
+
+  return { ok: true, month_name: mName, deletedUnpaid: deletableIds.length, preservedPaid };
+}
+
 function makeBulkAdvanceMonths(db, {
   reference_month,
   months_count = 3,
@@ -789,8 +881,7 @@ function makeBulkAdvanceMonths(db, {
       due_date: dueStr,
       expiry_date: expiry_date || '',
       copy_from_month: prevMonth,
-      // Option B: only the first advance month carries reference_month arrears; later batch months show their own monthly fees
-      carry_arrears: i === 0 ? Boolean(carry_arrears) : false,
+      carry_arrears: Boolean(carry_arrears),
       use_define_fee: Boolean(use_define_fee),
     });
     per_month.push(res);
@@ -872,8 +963,7 @@ function ensureBillRowForPayment(db, { admission_no, month_name, session, bill_i
   });
 
   const dates = defaultMonthDates(mName, sess);
-  const maxIdRow = db.queryOne('SELECT COALESCE(MAX(id), 0) as m FROM fee_bills');
-  const billNo = snap.bill_no ? String(snap.bill_no) : String(8500 + (maxIdRow ? Number(maxIdRow.m) : 0) + admNo);
+  const billNo = snap.bill_no ? String(snap.bill_no) : String(getMaxNumericBillNo(db) + 1);
   const familyNo = snap.family_no || (s ? s.family_no : '') || String(admNo);
 
   db.getDb().run(
@@ -2120,12 +2210,15 @@ function collectFamilyFeePayment(db, payload = {}) {
 
 module.exports = {
   ensureFeeBillTables,
+  getMaxNumericBillNo,
   getFeeBillSettings,
   saveFeeBillSettings,
   listFeeBillsDetailed,
   saveFeeBillsBatch,
   getStudentPaymentHistory,
   makeNewMonthTerm,
+  redoMonthTerm,
+  revertMonthTerm,
   makeBulkAdvanceMonths,
   getPreviousMonthBillsMap,
   collectFeePayment,

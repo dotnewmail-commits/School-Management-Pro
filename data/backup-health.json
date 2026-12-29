@@ -1,0 +1,20 @@
+{
+  "lastStatus": "ok",
+  "lastAttemptAt": "2026-12-29T21:58:15.006Z",
+  "lastSuccessAt": "2026-12-29T21:58:15.006Z",
+  "lastError": "",
+  "lastBackupFile": "D:\\.gemini\\antigravity\\scratch\\school-management-pro\\data\\Daily_Backups\\school_2026-12-30.db",
+  "lastBackupSize": 2170880,
+  "lastRestoreTest": {
+    "status": "never",
+    "testedAt": "",
+    "backupFile": "",
+    "backupModifiedAt": "",
+    "sizeBytes": 0,
+    "tableCount": 0,
+    "integrityOk": false,
+    "coreTablesFound": [],
+    "rowCounts": {},
+    "error": ""
+  }
+}

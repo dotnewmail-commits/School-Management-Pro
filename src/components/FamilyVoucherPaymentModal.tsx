@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Calculator, CheckCircle2, Printer, Search, Users, Wallet, X } from 'lucide-react';
 import { PageSetupBar, PrintPaperSize } from './PageSetupBar';
 import { OfficialSignature, useSchoolBranding } from './OfficialSignature';
+import { printWithTitle } from '../utils/printTitle';
 
 interface ChildDueRow {
   admission_no: number;
@@ -104,6 +105,7 @@ export const FamilyVoucherPaymentModal: React.FC<Props> = ({
   const [manualOverride, setManualOverride] = useState(false);
 
   const [viewMode, setViewMode] = useState<'form' | 'voucher_pdf' | 'receipt_pdf'>('form');
+  const [receiptCopyMode, setReceiptCopyMode] = useState<'single' | 'two'>('two');
   const [receiptData, setReceiptData] = useState<any>(null);
   const [paperSize, setPaperSize] = useState<PrintPaperSize>('A4 portrait');
 
@@ -305,34 +307,50 @@ export const FamilyVoucherPaymentModal: React.FC<Props> = ({
 
   if (viewMode === 'receipt_pdf' && receiptData) {
     const breakdown: any[] = receiptData.breakdown || [];
-    return (
-      <div className="fixed inset-0 z-50 bg-slate-100 overflow-y-auto print:static print:bg-white print:overflow-visible">
-        <PageSetupBar
-          title={`Family Receipt — ${receiptData.receipt_no}`}
-          documentTitle={`Family Receipt - ${receiptData.receipt_no} - ${receiptData.family_no}`}
-          defaultSize={paperSize}
-          onSizeChange={setPaperSize}
-          onClose={onClose}
-        />
-        <div className="print-sheet max-w-[195mm] mx-auto my-4 bg-white border border-black p-5 text-black text-xs space-y-4 print:my-0 print:border-0">
-          <div className="flex items-center justify-between border-b-2 border-black pb-3">
-            <div className="flex items-center gap-3">
-              <img src="/api/asset/mono.jpg" alt="" className="w-12 h-12 object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-              <div>
-                <h1 className="text-base font-extrabold uppercase">{branding?.school_name || 'School Management Pro'}</h1>
-                {branding?.address && <div className="text-[11px]">{branding.address}</div>}
-                {branding?.phone && <div className="text-[11px]">Tel: {branding.phone}</div>}
+    const renderReceiptCopy = (copyLabel: string) => (
+      <div className="relative border border-black p-3 bg-white text-black text-[10px] space-y-2.5 flex flex-col justify-between min-w-0">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-0"
+        >
+          <span
+            style={{
+              transform: 'rotate(-24deg)',
+              fontSize: '34px',
+              fontWeight: 900,
+              letterSpacing: '0.18em',
+              color: 'rgba(5, 150, 105, 0.16)',
+              border: '3px solid rgba(5, 150, 105, 0.18)',
+              padding: '3px 14px',
+              borderRadius: '6px',
+              lineHeight: 1.1,
+            }}
+          >
+            PAID
+          </span>
+        </div>
+        <div className="relative z-10 space-y-2.5">
+          <div className="flex items-center justify-between border-b border-black pb-1.5">
+            <span className="font-bold underline text-[10.5px] uppercase">{copyLabel}</span>
+            <span className="font-mono font-bold text-[10px]">Receipt #: {receiptData.receipt_no}</span>
+          </div>
+          <div className="flex items-center justify-between border-b-2 border-black pb-2 gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <img src="/api/asset/mono.jpg" alt="" className="w-9 h-9 object-contain shrink-0" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+              <div className="min-w-0">
+                <h1 className="text-xs font-extrabold uppercase truncate">{branding?.school_name || 'School Management Pro'}</h1>
+                {branding?.address && <div className="text-[9.5px] truncate">{branding.address}</div>}
+                {branding?.phone && <div className="text-[9.5px]">Tel: {branding.phone}</div>}
               </div>
             </div>
-            <div className="text-right">
-              <div className="inline-block bg-emerald-700 text-white px-3 py-1 font-bold text-xs uppercase rounded-sm print:bg-black">
+            <div className="text-right shrink-0">
+              <div className="inline-block bg-emerald-700 text-white px-2 py-0.5 font-bold text-[9.5px] uppercase rounded-sm print:bg-black">
                 Family Fee Receipt
               </div>
-              <div className="font-mono font-bold text-xs mt-1">Receipt #: {receiptData.receipt_no}</div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 border border-black p-2.5 bg-slate-50 text-[11px]">
+          <div className="grid grid-cols-2 gap-x-2 gap-y-1 border border-black p-1.5 bg-slate-50 text-[9.5px]">
             <div><strong>Family No.:</strong> <span className="font-mono font-bold">{receiptData.family_no}</span></div>
             <div><strong>Father:</strong> {receiptData.father_name || '--'}</div>
             <div><strong>Month / Session:</strong> {receiptData.month_name} {receiptData.session}</div>
@@ -341,51 +359,121 @@ export const FamilyVoucherPaymentModal: React.FC<Props> = ({
             <div><strong>Received By:</strong> {receiptData.received_by || 'Admin'}</div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="border border-black p-2">
-              <div className="text-[10px] uppercase font-bold text-slate-600">Total Family Due</div>
-              <div className="font-mono font-extrabold text-sm">Rs. {Number(receiptData.total_due_before || 0).toLocaleString()}</div>
+          <div className="grid grid-cols-3 gap-1.5 text-center">
+            <div className="border border-black p-1.5">
+              <div className="text-[8.5px] uppercase font-bold text-slate-600">Total Family Due</div>
+              <div className="font-mono font-extrabold text-[11px]">Rs. {Number(receiptData.total_due_before || 0).toLocaleString()}</div>
             </div>
-            <div className="border border-black p-2 bg-emerald-50 print:bg-white">
-              <div className="text-[10px] uppercase font-bold text-emerald-800 print:text-black">Amount Received</div>
-              <div className="font-mono font-extrabold text-sm text-emerald-800 print:text-black">Rs. {Number(receiptData.amount_received || 0).toLocaleString()}</div>
+            <div className="border border-black p-1.5 bg-emerald-50 print:bg-white">
+              <div className="text-[8.5px] uppercase font-bold text-emerald-800 print:text-black">Amount Received</div>
+              <div className="font-mono font-extrabold text-[11px] text-emerald-800 print:text-black">Rs. {Number(receiptData.amount_received || 0).toLocaleString()}</div>
             </div>
-            <div className="border border-black p-2 bg-amber-50 print:bg-white">
-              <div className="text-[10px] uppercase font-bold text-amber-900 print:text-black">Remaining Balance</div>
-              <div className="font-mono font-extrabold text-sm text-rose-700 print:text-black">Rs. {Number(receiptData.remaining_balance || 0).toLocaleString()}</div>
+            <div className="border border-black p-1.5 bg-amber-50 print:bg-white">
+              <div className="text-[8.5px] uppercase font-bold text-amber-900 print:text-black">Remaining Balance</div>
+              <div className="font-mono font-extrabold text-[11px] text-rose-700 print:text-black">Rs. {Number(receiptData.remaining_balance || 0).toLocaleString()}</div>
             </div>
           </div>
 
-          <table className="w-full border-collapse border border-black text-[11px]">
+          <table className="w-full border-collapse border border-black text-[9.5px]">
             <thead>
               <tr className="bg-slate-100 border-b border-black font-bold">
-                <th className="border-r border-black px-2 py-1.5 text-center">Adm #</th>
-                <th className="border-r border-black px-2 py-1.5 text-left">Child Name</th>
-                <th className="border-r border-black px-2 py-1.5 text-left">Class</th>
-                <th className="border-r border-black px-2 py-1.5 text-right">Due Before</th>
-                <th className="border-r border-black px-2 py-1.5 text-right">Paid Now</th>
-                <th className="border-r border-black px-2 py-1.5 text-right">Remaining</th>
-                <th className="px-2 py-1.5 text-center">Status</th>
+                <th className="border-r border-black px-1 py-1 text-center">Adm #</th>
+                <th className="border-r border-black px-1 py-1 text-left">Child Name</th>
+                <th className="border-r border-black px-1 py-1 text-left">Class</th>
+                <th className="border-r border-black px-1 py-1 text-right">Due</th>
+                <th className="border-r border-black px-1 py-1 text-right">Paid</th>
+                <th className="border-r border-black px-1 py-1 text-right">Rem.</th>
+                <th className="px-1 py-1 text-center">Status</th>
               </tr>
             </thead>
             <tbody>
               {breakdown.map((b) => (
                 <tr key={b.admission_no} className="border-b border-black">
-                  <td className="border-r border-black px-2 py-1.5 text-center font-mono font-bold">{b.admission_no}</td>
-                  <td className="border-r border-black px-2 py-1.5 font-semibold">{b.name}</td>
-                  <td className="border-r border-black px-2 py-1.5">{b.class_name} {b.section}</td>
-                  <td className="border-r border-black px-2 py-1.5 text-right font-mono">{Number(b.due_before || 0).toLocaleString()}</td>
-                  <td className="border-r border-black px-2 py-1.5 text-right font-mono font-bold text-emerald-700 print:text-black">{Number(b.paid_now || 0).toLocaleString()}</td>
-                  <td className="border-r border-black px-2 py-1.5 text-right font-mono font-bold">{Number(b.remaining_after || 0).toLocaleString()}</td>
-                  <td className="px-2 py-1.5 text-center font-bold">{b.status_after}</td>
+                  <td className="border-r border-black px-1 py-1 text-center font-mono font-bold">{b.admission_no}</td>
+                  <td className="border-r border-black px-1 py-1 font-semibold">{b.name}</td>
+                  <td className="border-r border-black px-1 py-1">{b.class_name} {b.section}</td>
+                  <td className="border-r border-black px-1 py-1 text-right font-mono">{Number(b.due_before || 0).toLocaleString()}</td>
+                  <td className="border-r border-black px-1 py-1 text-right font-mono font-bold text-emerald-700 print:text-black">{Number(b.paid_now || 0).toLocaleString()}</td>
+                  <td className="border-r border-black px-1 py-1 text-right font-mono font-bold">{Number(b.remaining_after || 0).toLocaleString()}</td>
+                  <td className="px-1 py-1 text-center font-bold">{b.status_after}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
 
-          <div className="flex items-end justify-between pt-6 text-[11px]">
-            <div>Printed: {new Date().toLocaleString()}</div>
-            <OfficialSignature role="accountant" label="Cashier / Accountant" showStamp compact />
+        <div className="flex items-end justify-between pt-3 text-[9px] border-t border-slate-300">
+          <div>Printed: {new Date().toLocaleDateString('en-GB')} {new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</div>
+          <OfficialSignature role="accountant" label="Cashier / Accountant" showStamp compact />
+        </div>
+      </div>
+    );
+
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-100 overflow-y-auto print:static print:bg-white print:overflow-visible">
+        <PageSetupBar
+          title={`Family Receipt — ${receiptData.receipt_no}`}
+          documentTitle={`Family Receipt - ${receiptData.receipt_no} - ${receiptData.family_no}`}
+          defaultSize="A4 landscape"
+          noPageMargin
+          onSizeChange={setPaperSize}
+          extraPrintActions={(
+            <button
+              type="button"
+              onClick={() => {
+                setReceiptCopyMode('two');
+                setPaperSize('A4 landscape');
+                setTimeout(() => {
+                  printWithTitle(`Family Receipt - ${receiptData.receipt_no} - ${receiptData.family_no}`);
+                }, 80);
+              }}
+              className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center gap-1.5"
+              title="Print School's Copy and Parent's Copy side by side on ONE A4 landscape sheet"
+            >
+              <Printer className="w-3.5 h-3.5" /> Print Side by Side (A4)
+            </button>
+          )}
+          whatsappPhone={familyData?.mobile || undefined}
+          onClose={onClose}
+        />
+        <div className="no-print max-w-[297mm] mx-auto mt-2 px-3 flex items-center justify-end gap-2 text-xs">
+          <span className="font-bold text-slate-700">Receipt Layout:</span>
+          <button
+            type="button"
+            onClick={() => setReceiptCopyMode('single')}
+            className={`px-3 py-1 rounded-lg font-bold border transition ${
+              receiptCopyMode === 'single'
+                ? 'bg-indigo-600 text-white border-indigo-700'
+                : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+            }`}
+          >
+            Single Copy
+          </button>
+          <button
+            type="button"
+            onClick={() => setReceiptCopyMode('two')}
+            className={`px-3 py-1 rounded-lg font-bold border transition ${
+              receiptCopyMode === 'two'
+                ? 'bg-indigo-600 text-white border-indigo-700'
+                : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+            }`}
+          >
+            2 copies – side by side
+          </button>
+        </div>
+        <div
+          className="print-sheet voucher-print-sheet mx-auto my-3 bg-white shadow-sm border border-slate-300 text-black box-border print:my-0 print:border-0 print:shadow-none print:min-h-0"
+          style={{ width: '297mm', minHeight: '208mm', padding: '7.62mm' }}
+        >
+          <div className="grid grid-cols-2 gap-4 items-stretch">
+            <div className="pr-2 border-r border-dashed border-slate-500 min-w-0">
+              {renderReceiptCopy(receiptCopyMode === 'single' ? "Parent's Copy" : "School's Copy")}
+            </div>
+            {receiptCopyMode === 'two' && (
+              <div className="pl-2 min-w-0">
+                {renderReceiptCopy("Parent's Copy")}
+              </div>
+            )}
           </div>
         </div>
       </div>
