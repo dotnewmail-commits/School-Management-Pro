@@ -60,6 +60,8 @@ contextBridge.exposeInMainWorld('api', {
   reimportDbf: () => ipcRenderer.invoke('system:reimportDbf'),
   getPrinters: () => ipcRenderer.invoke('system:getPrinters'),
   printPage: (options) => ipcRenderer.invoke('system:print', options),
+  preparePdfCache: (payload) => ipcRenderer.invoke('system:preparePdfCache', payload),
+  clearPdfCache: () => ipcRenderer.invoke('system:clearPdfCache'),
   savePdf: (payload) => ipcRenderer.invoke('system:savePdf', payload),
   exportPdfForWhatsApp: (payload) => ipcRenderer.invoke('system:exportPdfForWhatsApp', payload),
 

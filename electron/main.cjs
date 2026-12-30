@@ -1479,6 +1479,66 @@ function registerIpcHandlers() {
     }
   });
 
+  const pdfBufferCache = new Map();
+  const MAX_PDF_CACHE = 12;
+
+  async function getOrRenderPdfBuffer(win, payload = {}) {
+    const paper = String(payload.paperSize || payload.pageSize || 'A4 landscape').toLowerCase();
+    const landscape = typeof payload.landscape === 'boolean' ? payload.landscape : paper.includes('landscape');
+    const pageSize = (typeof payload.pageSize === 'string' && /^(a4|legal)$/i.test(payload.pageSize.trim()))
+      ? (payload.pageSize.trim().toLowerCase() === 'legal' ? 'Legal' : 'A4')
+      : (paper.includes('legal') ? 'Legal' : 'A4');
+    const noMargin = Boolean(payload.noMargin !== false);
+    const cacheKey = payload.cacheKey ? `${payload.cacheKey}:${pageSize}:${landscape ? 'land' : 'port'}:${noMargin ? '0' : '1'}` : '';
+
+    if (cacheKey && pdfBufferCache.has(cacheKey)) {
+      const hit = pdfBufferCache.get(cacheKey);
+      pdfBufferCache.delete(cacheKey);
+      pdfBufferCache.set(cacheKey, hit);
+      return { buffer: hit, cached: true, renderMs: 0, pageSize, landscape };
+    }
+
+    const t0 = Date.now();
+    const pdfOpts = {
+      printBackground: payload.printBackground !== false,
+      landscape,
+      pageSize,
+      preferCSSPageSize: true,
+      margins: noMargin
+        ? { top: 0, bottom: 0, left: 0, right: 0 }
+        : { top: 0.15, bottom: 0.15, left: 0.15, right: 0.15 },
+    };
+    console.log('[PRINT_PIPELINE:PDF]', JSON.stringify({ pageSize, landscape, noMargin, cacheKey: cacheKey || null }));
+    const buffer = await win.webContents.printToPDF(pdfOpts);
+    const renderMs = Date.now() - t0;
+
+    if (cacheKey) {
+      pdfBufferCache.set(cacheKey, buffer);
+      while (pdfBufferCache.size > MAX_PDF_CACHE) {
+        const oldest = pdfBufferCache.keys().next().value;
+        if (!oldest) break;
+        pdfBufferCache.delete(oldest);
+      }
+    }
+    return { buffer, cached: false, renderMs, pageSize, landscape };
+  }
+
+  ipcMain.handle('system:clearPdfCache', () => {
+    pdfBufferCache.clear();
+    return { ok: true };
+  });
+
+  ipcMain.handle('system:preparePdfCache', async (event, payload = {}) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (!win) return { ok: false };
+    try {
+      const res = await getOrRenderPdfBuffer(win, payload);
+      return { ok: true, cached: res.cached, renderMs: res.renderMs, bytes: res.buffer.length };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'PDF pre-render failed.' };
+    }
+  });
+
   ipcMain.handle('system:print', async (event, payload = {}) => {
     const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
     if (!win) return { ok: false, error: 'No active window.' };
@@ -1493,6 +1553,36 @@ function registerIpcHandlers() {
     const scaleFactor = Number.isFinite(Number(payload.scaleFactor))
       ? Math.max(50, Math.min(150, Math.round(Number(payload.scaleFactor))))
       : 100;
+
+    // Bypass Windows 11 Print Dialog Portrait/Letter override when printing to Microsoft Print to PDF
+    const isMsPrintToPdf = /microsoft\s+print\s+to\s+pdf/i.test(deviceName);
+    if (isMsPrintToPdf && payload.usePdfBackend !== false && !payload.forceNativeDialog) {
+      const safeName = String(payload.title || 'School-Voucher')
+        .replace(/[\\/:*?"<>|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || 'School-Voucher';
+      let targetPath = payload.outPath ? String(payload.outPath) : '';
+      if (!targetPath) {
+        const res = await dialog.showSaveDialog(win, {
+          title: `Microsoft Print to PDF (${pageSize} ${landscape ? 'Landscape' : 'Portrait'})`,
+          defaultPath: `${safeName}.pdf`,
+          filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+        });
+        if (res.canceled || !res.filePath) {
+          return { ok: false, canceled: true, error: 'Print canceled.' };
+        }
+        targetPath = res.filePath;
+      }
+      const { buffer, cached, renderMs } = await getOrRenderPdfBuffer(win, {
+        ...payload,
+        pageSize,
+        landscape,
+        noMargin: payload.noMargin !== false,
+      });
+      fs.writeFileSync(targetPath, buffer);
+      console.log('[PRINT_PIPELINE:MS_PDF_SAVED]', JSON.stringify({ targetPath, pageSize, landscape, cached, renderMs, bytes: buffer.length }));
+      return { ok: true, filePath: targetPath, cached, renderMs, usedPdfBackend: true };
+    }
 
     if (silent) {
       if (!deviceName) {
@@ -1512,7 +1602,6 @@ function registerIpcHandlers() {
             error: `Saved printer "${deviceName}" is unavailable on this computer. Please use Normal Print or select another printer.`,
           };
         }
-        // Windows printer status flags: 0 = Ready; offline/error bits (0x80 = Offline, 0x400 = Error, 0x1000 = Not Available)
         const st = Number(match.status || 0);
         if ((st & 0x80) !== 0 || (st & 0x400) !== 0 || (st & 0x1000) !== 0) {
           return {
@@ -1521,9 +1610,7 @@ function registerIpcHandlers() {
             error: `Saved printer "${match.displayName || deviceName}" appears offline or in an error state. Please use Normal Print.`,
           };
         }
-      } catch {
-        // Proceed with caution if printer query fails, or fail safely
-      }
+      } catch {}
     }
 
     const printOptions = {
@@ -1539,16 +1626,19 @@ function registerIpcHandlers() {
       printOptions.deviceName = deviceName;
     }
 
+    console.log('[PRINT_PIPELINE:NATIVE]', JSON.stringify(printOptions));
+
     return await new Promise((resolve) => {
       try {
         win.webContents.print(printOptions, (success, failureReason) => {
           resolve({
             ok: Boolean(success),
+            printOptions,
             error: success ? undefined : (failureReason || 'Print cancelled or failed.'),
           });
         });
       } catch (err) {
-        resolve({ ok: false, error: err?.message || 'Print failed.' });
+        resolve({ ok: false, printOptions, error: err?.message || 'Print failed.' });
       }
     });
   });
@@ -1566,20 +1656,9 @@ function registerIpcHandlers() {
       filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
     });
     if (res.canceled || !res.filePath) return { canceled: true };
-    const paper = String(payload.paperSize || 'A4 portrait').toLowerCase();
-    const landscape = paper.includes('landscape');
-    const pageSize = paper.includes('legal') ? 'Legal' : 'A4';
-    const pdfBuffer = await win.webContents.printToPDF({
-      printBackground: true,
-      landscape,
-      pageSize,
-      preferCSSPageSize: Boolean(payload.noMargin || payload.preferCSSPageSize),
-      margins: payload.noMargin
-        ? { top: 0, bottom: 0, left: 0, right: 0 }
-        : { top: 0.15, bottom: 0.15, left: 0.15, right: 0.15 },
-    });
-    fs.writeFileSync(res.filePath, pdfBuffer);
-    return { canceled: false, filePath: res.filePath };
+    const { buffer, cached, renderMs } = await getOrRenderPdfBuffer(win, payload);
+    fs.writeFileSync(res.filePath, buffer);
+    return { canceled: false, filePath: res.filePath, cached, renderMs };
   });
 
   ipcMain.handle('system:exportPdfForWhatsApp', async (event, payload = {}) => {
@@ -1592,19 +1671,8 @@ function registerIpcHandlers() {
     const outDir = path.join(app.getPath('documents'), 'School-Vouchers');
     fs.mkdirSync(outDir, { recursive: true });
     const filePath = path.join(outDir, `${safeName}.pdf`);
-    const paper = String(payload.paperSize || 'A4 portrait').toLowerCase();
-    const landscape = paper.includes('landscape');
-    const pageSize = paper.includes('legal') ? 'Legal' : 'A4';
-    const pdfBuffer = await win.webContents.printToPDF({
-      printBackground: true,
-      landscape,
-      pageSize,
-      preferCSSPageSize: Boolean(payload.noMargin || payload.preferCSSPageSize),
-      margins: payload.noMargin
-        ? { top: 0, bottom: 0, left: 0, right: 0 }
-        : { top: 0.15, bottom: 0.15, left: 0.15, right: 0.15 },
-    });
-    fs.writeFileSync(filePath, pdfBuffer);
+    const { buffer, cached, renderMs } = await getOrRenderPdfBuffer(win, payload);
+    fs.writeFileSync(filePath, buffer);
     shell.showItemInFolder(filePath);
     const digits = String(payload.phone || '').replace(/\D/g, '');
     const intl = digits.startsWith('0') ? `92${digits.slice(1)}` : digits;
@@ -1614,7 +1682,7 @@ function registerIpcHandlers() {
     if (payload.openExternal) {
       await shell.openExternal(waExternalUrl);
     }
-    return { ok: true, filePath, waWebUrl, waExternalUrl };
+    return { ok: true, filePath, waWebUrl, waExternalUrl, cached, renderMs };
   });
 
   // --- DEFINE FORM FIELDS ---

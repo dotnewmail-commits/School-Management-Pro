@@ -229,9 +229,10 @@ export const FeeBillPrintView: React.FC<Props> = ({
     if (isChallan && challanList.length > 10 && !renderAllForPrint) {
       setPreparingPrint(true);
       try {
-        await new Promise((r) => window.setTimeout(r, 20));
         setRenderAllForPrint(true);
-        await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => window.setTimeout(r, 80))));
+        await new Promise<void>((resolve) =>
+          window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+        );
       } finally {
         setPreparingPrint(false);
       }
@@ -291,6 +292,10 @@ export const FeeBillPrintView: React.FC<Props> = ({
     const wrap = sheetWrapRef.current;
     if (!wrap) return;
     const sheets = wrap.querySelectorAll('.vsheet');
+    if (sheets.length === 0) return;
+
+    // Phase 1: Batch DOM reads (zero interleaved writes / layout thrashing)
+    const pendingWrites: { art: HTMLElement; targetZoom: string }[] = [];
     sheets.forEach((sheetEl) => {
       const sheet = sheetEl as HTMLElement;
       const cs = window.getComputedStyle(sheet);
@@ -299,58 +304,53 @@ export const FeeBillPrintView: React.FC<Props> = ({
       const articles = sheet.querySelectorAll('.varticle');
       articles.forEach((artEl) => {
         const art = artEl as HTMLElement;
-        art.style.zoom = '1';
-        const neededH = art.scrollHeight;
+        const currZoom = parseFloat(art.style.zoom || '1') || 1;
+        // Measure unscaled height using current zoom ratio without writing zoom='1' first
+        const neededH = currZoom !== 1 ? Math.ceil(art.scrollHeight * currZoom) : art.scrollHeight;
         if (neededH > availH) {
-          const s = Math.max(0.62, Math.floor(((availH - 1) / neededH) * 1000) / 1000);
-          art.style.zoom = String(s);
+          const s = String(Math.max(0.62, Math.floor(((availH - 1) / neededH) * 1000) / 1000));
+          if (art.style.zoom !== s) pendingWrites.push({ art, targetZoom: s });
+        } else if (art.style.zoom && art.style.zoom !== '1') {
+          pendingWrites.push({ art, targetZoom: '1' });
         }
       });
     });
+
+    // Phase 2: Batch DOM writes
+    for (let i = 0; i < pendingWrites.length; i++) {
+      pendingWrites[i].art.style.zoom = pendingWrites[i].targetZoom;
+    }
   }, []);
 
   useLayoutEffect(() => {
-    recalcFitZoom();
-    fitVoucherArticles();
-    const t = setTimeout(() => {
+    let rafId = window.requestAnimationFrame(() => {
       recalcFitZoom();
       fitVoucherArticles();
-    }, 80);
+    });
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
-        fitVoucherArticles();
-        recalcFitZoom();
+        window.requestAnimationFrame(() => {
+          fitVoucherArticles();
+          recalcFitZoom();
+        });
       }).catch(() => {});
     }
-    const wrap = sheetWrapRef.current;
-    const imgs = wrap ? Array.from(wrap.querySelectorAll('img')) : [];
-    const onImgLoad = () => {
-      fitVoucherArticles();
-      recalcFitZoom();
-    };
-    imgs.forEach((img) => {
-      if (!img.complete) {
-        img.addEventListener('load', onImgLoad, { once: true });
-        img.addEventListener('error', onImgLoad, { once: true });
-      }
-    });
     const container = containerRef.current;
     let ro: ResizeObserver | null = null;
     if (container && typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => recalcFitZoom());
+      ro = new ResizeObserver(() => {
+        window.cancelAnimationFrame(rafId);
+        rafId = window.requestAnimationFrame(() => recalcFitZoom());
+      });
       ro.observe(container);
     }
     window.addEventListener('resize', recalcFitZoom);
     return () => {
-      clearTimeout(t);
-      imgs.forEach((img) => {
-        img.removeEventListener('load', onImgLoad);
-        img.removeEventListener('error', onImgLoad);
-      });
+      window.cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
       window.removeEventListener('resize', recalcFitZoom);
     };
-  }, [recalcFitZoom, fitVoucherArticles, printType, paperSize, voucherPageMode, activeTemplate, challanList.length, issuedMeta, historyByAdm]);
+  }, [recalcFitZoom, fitVoucherArticles, printType, paperSize, voucherPageMode, activeTemplate, challanList.length, renderAllForPrint, previewPage]);
 
   useEffect(() => {
     if (settings.voucher_template) {
@@ -1287,6 +1287,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
       {!embeddedPreview && (
       <PageSetupBar
         noPageMargin={isChallan}
+        cacheKey={`${printType}:${activeTemplate}:${month}:${session}:${challanList.length}:${challanList[0]?.bill_no || ''}:${challanList[challanList.length - 1]?.bill_no || ''}:${issuedMeta?.version || 1}:${reportSort.sortBy}:${reportSort.direction}`}
         title={challanList.length > 1 ? `${titleLabel} — ${challanList.length} Students (${month})` : titleLabel}
         documentTitle={(() => {
           const getBatchClassLabel = (list: FeeBillDetailedRow[]) => {

@@ -476,6 +476,7 @@ declare global {
       reimportDbf: () => Promise<any>;
       getPrinters: () => Promise<{ name: string; displayName: string; description: string; status: number; isDefault: boolean }[]>;
       printPage: (options?: {
+        title?: string;
         paperSize?: string;
         pageSize?: 'A4' | 'Legal';
         landscape?: boolean;
@@ -483,10 +484,17 @@ declare global {
         deviceName?: string;
         printBackground?: boolean;
         scaleFactor?: number;
+        noMargin?: boolean;
+        cacheKey?: string;
+        usePdfBackend?: boolean;
+        forceNativeDialog?: boolean;
+        outPath?: string;
         margins?: { marginType?: 'default' | 'none' | 'printableArea' | 'custom' };
-      }) => Promise<{ ok: boolean; unavailable?: boolean; error?: string }>;
-      savePdf: (payload?: { title?: string; paperSize?: string; noMargin?: boolean }) => Promise<{ canceled: boolean; filePath?: string; browserPrint?: boolean }>;
-      exportPdfForWhatsApp: (payload?: { title?: string; paperSize?: string; noMargin?: boolean; phone?: string; text?: string; openExternal?: boolean }) => Promise<{ ok: boolean; filePath?: string; waWebUrl?: string; waExternalUrl?: string; browserFallback?: boolean }>;
+      }) => Promise<{ ok: boolean; unavailable?: boolean; canceled?: boolean; filePath?: string; cached?: boolean; renderMs?: number; usedPdfBackend?: boolean; error?: string }>;
+      preparePdfCache: (payload?: { paperSize?: string; pageSize?: 'A4' | 'Legal'; landscape?: boolean; noMargin?: boolean; cacheKey?: string }) => Promise<{ ok: boolean; cached?: boolean; renderMs?: number; bytes?: number; error?: string }>;
+      clearPdfCache: () => Promise<{ ok: boolean }>;
+      savePdf: (payload?: { title?: string; paperSize?: string; noMargin?: boolean; cacheKey?: string }) => Promise<{ canceled: boolean; filePath?: string; browserPrint?: boolean; cached?: boolean; renderMs?: number }>;
+      exportPdfForWhatsApp: (payload?: { title?: string; paperSize?: string; noMargin?: boolean; cacheKey?: string; phone?: string; text?: string; openExternal?: boolean }) => Promise<{ ok: boolean; filePath?: string; waWebUrl?: string; waExternalUrl?: string; browserFallback?: boolean; cached?: boolean; renderMs?: number }>;
       getFormFields: () => Promise<{ config: any; rows: any[] }>;
       saveFormFields: (payload: { config: any; rows: any[] }) => Promise<any>;
       getMedicalHistory: (admNo: number) => Promise<any>;

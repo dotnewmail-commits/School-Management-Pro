@@ -69,6 +69,7 @@ export async function waitForPrintReady(timeoutMs = 1500): Promise<void> {
 }
 
 export interface PrintPageOptions {
+  title?: string;
   paperSize?: string;
   pageSize?: 'A4' | 'Legal';
   landscape?: boolean;
@@ -76,13 +77,17 @@ export interface PrintPageOptions {
   deviceName?: string;
   printBackground?: boolean;
   scaleFactor?: number;
+  noMargin?: boolean;
+  cacheKey?: string;
+  usePdfBackend?: boolean;
+  forceNativeDialog?: boolean;
   margins?: { marginType?: 'default' | 'none' | 'printableArea' | 'custom' };
 }
 
 export async function printWithTitle(
   title?: string,
   options?: PrintPageOptions
-): Promise<{ ok: boolean; unavailable?: boolean; error?: string }> {
+): Promise<{ ok: boolean; unavailable?: boolean; canceled?: boolean; filePath?: string; cached?: boolean; renderMs?: number; usedPdfBackend?: boolean; error?: string }> {
   const prev = document.title;
   if (title) {
     document.title = sanitizePdfFilename(title);
@@ -90,7 +95,10 @@ export async function printWithTitle(
   try {
     await waitForPrintReady();
     if (window.api?.printPage) {
-      const res = await window.api.printPage(options);
+      const res = await window.api.printPage({
+        title: title ? sanitizePdfFilename(title) : undefined,
+        ...options,
+      });
       if (res && typeof res === 'object' && 'ok' in res) {
         return res;
       }

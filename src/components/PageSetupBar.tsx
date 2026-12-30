@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { printWithTitle, useDocumentPrintTitle, waitForPrintReady } from '../utils/printTitle';
 import { showToast } from '../utils/toast';
+import { CustomPrintConfirmPayload, CustomPrintDialog } from './CustomPrintDialog';
 import {
   getPhysicalPageDimensionsMm,
   getPrinterPreferences,
@@ -47,6 +48,7 @@ interface PageSetupBarProps {
   onExternalPageChange?: (page: number) => void;
   onBeforePrintOrExport?: () => Promise<void> | void;
   noPageMargin?: boolean;
+  cacheKey?: string;
   extraPrintActions?: React.ReactNode;
   loading?: boolean;
 }
@@ -81,6 +83,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   onExternalPageChange,
   onBeforePrintOrExport,
   noPageMargin = false,
+  cacheKey,
   extraPrintActions,
   loading = false,
 }) => {
@@ -91,6 +94,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   const [paperSize, setPaperSize] = useState<PrintPaperSize>(defaultSize);
   const [savingPdf, setSavingPdf] = useState(false);
   const [printing, setPrinting] = useState(false);
+  const [customPrintOpen, setCustomPrintOpen] = useState(false);
   const [printerPrefs, setPrinterPrefs] = useState(() => getPrinterPreferences());
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -437,7 +441,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
     }
   };
 
-  const executePrint = async (silentMode = false) => {
+  const executePrint = async (silentMode = false, override?: CustomPrintConfirmPayload) => {
     if (loading) {
       showToast('Please wait for data to finish loading before printing.', 'info');
       return;
@@ -449,39 +453,64 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
       showToast('Quick Print requires Direct Print enabled and a Default Printer selected in Settings → Printer Settings.', 'info');
       return;
     }
+    const targetPaperSize = override?.paperSize || paperSize;
+    const targetDevice = override ? override.deviceName : (prefs.defaultPrinter || undefined);
+    const useSilent = override ? (!override.forceNativeDialog && Boolean(targetDevice) && !/microsoft\s+print\s+to\s+pdf/i.test(targetDevice || '')) : silentMode;
+
     setPrinting(true);
     try {
       await onBeforePrintOrExport?.();
       await bumpPrintVersion('PRINT');
-      const dims = getPhysicalPageDimensionsMm(paperSize, prefs.marginsInches);
+      const dims = getPhysicalPageDimensionsMm(targetPaperSize, prefs.marginsInches);
       const res = await printWithTitle(documentTitle, {
-        paperSize,
-        pageSize: dims.pageSize,
-        landscape: dims.landscape,
-        silent: silentMode,
-        deviceName: prefs.defaultPrinter || undefined,
-        printBackground: prefs.printBackground,
-        scaleFactor: prefs.scalingPercent,
+        title: documentTitle || title,
+        paperSize: targetPaperSize,
+        pageSize: override?.pageSize || dims.pageSize,
+        landscape: override ? override.landscape : dims.landscape,
+        silent: useSilent,
+        deviceName: targetDevice,
+        printBackground: override ? override.printBackground : prefs.printBackground,
+        scaleFactor: override ? override.scaleFactor : prefs.scalingPercent,
+        noMargin: noPageMargin,
+        cacheKey,
+        usePdfBackend: true,
+        forceNativeDialog: override?.forceNativeDialog,
         margins: { marginType: noPageMargin ? 'none' : 'default' },
       });
+      setCustomPrintOpen(false);
       if (!res.ok) {
-        if (silentMode) {
-          showToast(
-            res.error || 'Quick Print failed on the saved printer. Use Normal Print to choose another printer.',
-            'error'
-          );
-        } else if (res.error && !/cancel/i.test(res.error)) {
-          showToast(res.error, 'error');
+        if (!res.canceled) {
+          if (silentMode) {
+            showToast(
+              res.error || 'Quick Print failed on the saved printer. Use Normal Print to choose another printer.',
+              'error'
+            );
+          } else if (res.error && !/cancel/i.test(res.error)) {
+            showToast(res.error, 'error');
+          }
         }
-      } else if (silentMode) {
-        showToast(`Sent to ${prefs.defaultPrinter} (${paperSize}).`, 'success');
+      } else if (res.usedPdfBackend && res.filePath) {
+        showToast(`Printed (${targetPaperSize}) to ${res.filePath}${res.cached ? ' [Cached]' : ''}`, 'success');
+      } else if (useSilent) {
+        showToast(`Sent to ${targetDevice} (${targetPaperSize}).`, 'success');
       }
     } finally {
       setPrinting(false);
     }
   };
 
-  const handlePrint = () => executePrint(false);
+  const handlePrint = () => {
+    if (loading) {
+      showToast('Please wait for data to finish loading before printing.', 'info');
+      return;
+    }
+    const prefs = getPrinterPreferences();
+    if (typeof window.api?.getPrinters === 'function' && prefs.showPrintDialog) {
+      setCustomPrintOpen(true);
+      return;
+    }
+    executePrint(false);
+  };
   const handleQuickPrint = () => executePrint(true);
   const handlePrintRef = useRef(handlePrint);
   handlePrintRef.current = handlePrint;
@@ -656,7 +685,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
                 await onBeforePrintOrExport?.();
                 await waitForPrintReady();
                 await bumpPrintVersion('PDF_EXPORT');
-                const res = await window.api.savePdf({ title: documentTitle || title, paperSize, noMargin: true });
+                const res = await window.api.savePdf({ title: documentTitle || title, paperSize, noMargin: true, cacheKey });
                 if (res?.browserPrint) {
                   showToast('Select "Save as PDF" as the destination in the print dialog.', 'info');
                 } else if (res && !res.canceled && res.filePath) {
@@ -686,6 +715,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
                   title: documentTitle || title,
                   paperSize,
                   noMargin: true,
+                  cacheKey,
                   phone: whatsappPhone,
                   text: whatsappText || `Assalam-o-Alaikum, please find attached ${documentTitle || title}.pdf`,
                 });
@@ -731,6 +761,15 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           </button>
         </div>
       </div>
+      <CustomPrintDialog
+        open={customPrintOpen}
+        paperSize={paperSize}
+        documentTitle={documentTitle || title}
+        busy={printing}
+        onPaperSizeChange={handleChange}
+        onConfirm={(payload) => executePrint(false, payload)}
+        onClose={() => setCustomPrintOpen(false)}
+      />
     </>
   );
 };
