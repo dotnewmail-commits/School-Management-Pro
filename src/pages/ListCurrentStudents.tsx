@@ -3,6 +3,8 @@ import { ArrowLeft, Download, Printer, X } from 'lucide-react';
 import { ClassSection, Student } from '../types';
 import { useSchoolBranding } from '../components/OfficialSignature';
 import { printWithTitle } from '../utils/printTitle';
+import { compareStudentsDefault, nextSortSpecs, sortRecords, type SortColumnDef } from '../utils/sorting/sortRecords';
+import { type SortSpecItem } from '../utils/sorting/sortingPreferences';
 
 interface ListCurrentStudentsProps {
   onBack: () => void;
@@ -103,6 +105,11 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
   const uniqueSessions = Array.from(new Set(students.map((s) => s.session).filter(Boolean))).sort();
   const uniqueLevels = Array.from(new Set(students.map((s) => s.level || '').filter(Boolean))).sort();
 
+  const [sortSpecs, setSortSpecs] = useState<SortSpecItem[]>([]);
+  const handleColSort = (key: string, shiftKey: boolean) => {
+    setSortSpecs((prev) => nextSortSpecs(prev, key, shiftKey));
+  };
+
   const filtered = useMemo(() => {
     let list = students.filter((s) => {
       if (listOfFilter !== 'All' && String(s.status || 'Active').toLowerCase() !== listOfFilter.toLowerCase()) return false;
@@ -134,10 +141,22 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
       return true;
     });
 
-    if (sortOrder === 'az') list = [...list].sort((a, b) => a.name.localeCompare(b.name));
-    if (sortOrder === 'za') list = [...list].sort((a, b) => b.name.localeCompare(a.name));
-    return list;
-  }, [students, listOfFilter, cnicFilter, admFilter, nameFilter, fatherFilter, classFilter, sectionFilter, groupFilter, genderFilter, levelFilter, sessionFilter, regFilter, mediumFilter, ageMin, ageMax, sortOrder]);
+    if (sortSpecs.length > 0) {
+      const cols: Record<string, SortColumnDef<Student>> = {
+        reg_no: { key: 'reg_no', type: 'natural', accessor: (s) => s.reg_no },
+        admission_no: { key: 'admission_no', type: 'natural', accessor: (s) => s.admission_no },
+        name: { key: 'name', type: 'text', accessor: (s) => s.name },
+        father_name: { key: 'father_name', type: 'text', accessor: (s) => s.father_name },
+        class_name: { key: 'class_name', type: 'academic_class', accessor: (s) => s.class_name },
+        section: { key: 'section', type: 'section', accessor: (s) => s.section },
+        family_no: { key: 'family_no', type: 'numeric', accessor: (s) => s.family_no },
+      };
+      return sortRecords(list, sortSpecs, cols, compareStudentsDefault);
+    }
+    if (sortOrder === 'az') return [...list].sort((a, b) => a.name.localeCompare(b.name));
+    if (sortOrder === 'za') return [...list].sort((a, b) => b.name.localeCompare(a.name));
+    return [...list].sort(compareStudentsDefault);
+  }, [students, listOfFilter, cnicFilter, admFilter, nameFilter, fatherFilter, classFilter, sectionFilter, groupFilter, genderFilter, levelFilter, sessionFilter, regFilter, mediumFilter, ageMin, ageMax, sortOrder, sortSpecs]);
 
   const fmt = (val: string) => {
     if (!val) return '';
@@ -502,12 +521,12 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
             <tr>
               <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Sr#</th>
               <th colSpan={3} className="py-1 px-2 text-center border-r border-b border-slate-200 text-[10px]">Date of Birth</th>
-              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Reg. No.</th>
-              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Admission No.</th>
-              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Student's Name</th>
-              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Father's Name</th>
-              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Class</th>
-              <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Section</th>
+              <th rowSpan={2} onClick={(e) => handleColSort('reg_no', e.shiftKey)} className="py-1.5 px-2 border-r border-slate-200 align-bottom cursor-pointer hover:bg-slate-200 select-none">Reg. No. ↕</th>
+              <th rowSpan={2} onClick={(e) => handleColSort('admission_no', e.shiftKey)} className="py-1.5 px-2 border-r border-slate-200 align-bottom cursor-pointer hover:bg-slate-200 select-none">Admission No. ↕</th>
+              <th rowSpan={2} onClick={(e) => handleColSort('name', e.shiftKey)} className="py-1.5 px-2 border-r border-slate-200 align-bottom cursor-pointer hover:bg-slate-200 select-none">Student&apos;s Name ↕</th>
+              <th rowSpan={2} onClick={(e) => handleColSort('father_name', e.shiftKey)} className="py-1.5 px-2 border-r border-slate-200 align-bottom cursor-pointer hover:bg-slate-200 select-none">Father&apos;s Name ↕</th>
+              <th rowSpan={2} onClick={(e) => handleColSort('class_name', e.shiftKey)} className="py-1.5 px-2 border-r border-slate-200 align-bottom cursor-pointer hover:bg-slate-200 select-none">Class ↕</th>
+              <th rowSpan={2} onClick={(e) => handleColSort('section', e.shiftKey)} className="py-1.5 px-2 border-r border-slate-200 align-bottom cursor-pointer hover:bg-slate-200 select-none">Section ↕</th>
               <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Remarks</th>
               <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Gender</th>
               <th rowSpan={2} className="py-1.5 px-2 border-r border-slate-200 align-bottom">Contact No.</th>

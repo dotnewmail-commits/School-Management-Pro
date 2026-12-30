@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { printCacheManager } from '../utils/printCacheManager';
+import { summarizeFeeBills, summarizeTransactions } from '../utils/financialCalculations';
 import {
   AlertCircle,
   ArrowLeft,
@@ -244,6 +246,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
         actor_id: 'Admin',
       });
       setEditingTx(null);
+      printCacheManager.invalidateAll();
       await loadAll();
       showToast('Receipt updated and student bill balance recalculated.');
     } catch (err: any) {
@@ -792,6 +795,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
     if (!confirmDeleteTx) return;
     try {
       await window.api.deleteTransaction(confirmDeleteTx.id);
+      printCacheManager.invalidateAll();
       setSelectedTxId(null);
       setConfirmDeleteTx(null);
       showToast(`Deleted receipt ${confirmDeleteTx.invoice_id} and restored balance.`);
@@ -1496,6 +1500,22 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                     </tr>
                   )}
                 </tbody>
+                <tfoot className="sticky bottom-0 z-10 bg-slate-200 border-t-2 border-slate-500 text-xs font-extrabold text-slate-900">
+                  {(() => {
+                    const s = summarizeFeeBills(filteredDue);
+                    return (
+                      <tr>
+                        <td colSpan={4} className="border-r border-slate-400 px-2 py-1.5 text-right uppercase">
+                          Grand Total ({s.studentCount} Students: {s.fullyPaidCount} Paid / {s.partialCount} Partial / {s.unpaidCount} Unpaid)
+                        </td>
+                        <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono">{s.payableBefore.toLocaleString()}</td>
+                        <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono text-emerald-800">{s.paid.toLocaleString()}</td>
+                        <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono text-red-700">{s.balance.toLocaleString()}</td>
+                        <td colSpan={2} className="px-2 py-1.5 text-center text-[10px] text-slate-600">Reconciled</td>
+                      </tr>
+                    );
+                  })()}
+                </tfoot>
               </table>
             </div>
 
@@ -1955,6 +1975,22 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                     </tr>
                   )}
                 </tbody>
+                <tfoot className="sticky bottom-0 z-10 bg-slate-200 border-t-2 border-slate-500 text-xs font-extrabold text-slate-900">
+                  {(() => {
+                    const ts = summarizeTransactions(filteredTx);
+                    return (
+                      <tr>
+                        <td colSpan={9} className="border-r border-slate-400 px-2 py-1.5 text-right uppercase">
+                          Grand Total ({ts.receiptCount} Receipts &bull; {ts.uniqueStudentCount} Students &bull; Cash: Rs. {ts.cashReceived.toLocaleString()} | Bank/Online: Rs. {(ts.bankReceived + ts.onlineReceived).toLocaleString()})
+                        </td>
+                        <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono text-emerald-800">{ts.totalReceived.toLocaleString()}</td>
+                        <td colSpan={3} className="px-2 py-1.5 text-left text-[10px] text-slate-600">
+                          {ts.reversalCount > 0 ? `Reversals: ${ts.reversalCount} (Rs. ${ts.reversalAmount.toLocaleString()})` : 'Active Receipts Only'}
+                        </td>
+                      </tr>
+                    );
+                  })()}
+                </tfoot>
               </table>
             </div>
 

@@ -14,8 +14,15 @@ import {
 } from 'lucide-react';
 import { printWithTitle, useDocumentPrintTitle, waitForPrintReady } from '../utils/printTitle';
 import { showToast } from '../utils/toast';
+import {
+  getPhysicalPageDimensionsMm,
+  getPrinterPreferences,
+  parsePrintPaperSize,
+  savePrinterPreferences,
+  type PrintPaperSize,
+} from '../utils/printerPreferences';
 
-export type PrintPaperSize = 'A4 portrait' | 'A4 landscape' | 'legal portrait' | 'legal landscape';
+export type { PrintPaperSize };
 
 export interface PdfMetaSpec {
   doc_type: string;
@@ -83,6 +90,8 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   const moTimerRef = useRef<number | null>(null);
   const [paperSize, setPaperSize] = useState<PrintPaperSize>(defaultSize);
   const [savingPdf, setSavingPdf] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [printerPrefs, setPrinterPrefs] = useState(() => getPrinterPreferences());
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [sheetCount, setSheetCount] = useState(0);
@@ -418,17 +427,62 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   const handleChange = (val: PrintPaperSize) => {
     setPaperSize(val);
     onSizeChange?.(val);
+    const prefs = getPrinterPreferences();
+    const parsed = parsePrintPaperSize(val);
+    const patch: Partial<typeof prefs> = {};
+    if (prefs.rememberLastPaperSize) patch.paperSize = parsed.paper;
+    if (prefs.rememberLastOrientation) patch.orientation = parsed.orientation;
+    if (Object.keys(patch).length > 0) {
+      setPrinterPrefs(savePrinterPreferences(patch));
+    }
   };
 
-  const handlePrint = async () => {
+  const executePrint = async (silentMode = false) => {
     if (loading) {
       showToast('Please wait for data to finish loading before printing.', 'info');
       return;
     }
-    await onBeforePrintOrExport?.();
-    await bumpPrintVersion('PRINT');
-    await printWithTitle(documentTitle);
+    if (printing) return;
+    const prefs = getPrinterPreferences();
+    setPrinterPrefs(prefs);
+    if (silentMode && (!prefs.directPrintEnabled || !prefs.defaultPrinter)) {
+      showToast('Quick Print requires Direct Print enabled and a Default Printer selected in Settings → Printer Settings.', 'info');
+      return;
+    }
+    setPrinting(true);
+    try {
+      await onBeforePrintOrExport?.();
+      await bumpPrintVersion('PRINT');
+      const dims = getPhysicalPageDimensionsMm(paperSize, prefs.marginsInches);
+      const res = await printWithTitle(documentTitle, {
+        paperSize,
+        pageSize: dims.pageSize,
+        landscape: dims.landscape,
+        silent: silentMode,
+        deviceName: prefs.defaultPrinter || undefined,
+        printBackground: prefs.printBackground,
+        scaleFactor: prefs.scalingPercent,
+        margins: { marginType: noPageMargin ? 'none' : 'default' },
+      });
+      if (!res.ok) {
+        if (silentMode) {
+          showToast(
+            res.error || 'Quick Print failed on the saved printer. Use Normal Print to choose another printer.',
+            'error'
+          );
+        } else if (res.error && !/cancel/i.test(res.error)) {
+          showToast(res.error, 'error');
+        }
+      } else if (silentMode) {
+        showToast(`Sent to ${prefs.defaultPrinter} (${paperSize}).`, 'success');
+      }
+    } finally {
+      setPrinting(false);
+    }
   };
+
+  const handlePrint = () => executePrint(false);
+  const handleQuickPrint = () => executePrint(true);
   const handlePrintRef = useRef(handlePrint);
   handlePrintRef.current = handlePrint;
 
@@ -448,7 +502,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
     <>
       <style>{`
         @media print {
-          @page { size: ${paperSize}; margin: ${noPageMargin ? '0' : '6mm'}; }
+          @page { size: ${paperSize}; margin: ${noPageMargin ? '0' : '7.62mm'}; }
           .print-sheet:not(.voucher-print-sheet) { content-visibility: visible !important; box-shadow: none !important; border: none !important; }
           .print-sheet[data-preview-hidden="true"] { display: block !important; }
           .print-sheet[data-preview-zoomed="true"] { zoom: 1 !important; }
@@ -657,13 +711,23 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
             <MessageCircle className="w-3.5 h-3.5" /> WhatsApp PDF
           </button>
           {extraPrintActions}
+          {printerPrefs.directPrintEnabled && printerPrefs.defaultPrinter && (
+            <button
+              onClick={handleQuickPrint}
+              disabled={loading || printing}
+              title={`Quick Print directly to ${printerPrefs.defaultPrinter} (${paperSize})`}
+              className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5" /> Quick Print
+            </button>
+          )}
           <button
             onClick={handlePrint}
-            disabled={loading}
+            disabled={loading || printing}
             title="Print (Ctrl+P)"
             className="px-3.5 py-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5"
           >
-            <Printer className="w-3.5 h-3.5" /> Print ({paperSize})
+            <Printer className="w-3.5 h-3.5" /> {printing ? 'Printing...' : `Print (${paperSize})`}
           </button>
         </div>
       </div>

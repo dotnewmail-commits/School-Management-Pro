@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { compareAcademicClasses, compareSections } from '../utils/sorting/academicOrder';
+import { compareStudentsDefault } from '../utils/sorting/sortRecords';
 import {
   ArrowLeft,
   Download,
@@ -254,6 +256,10 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
       return true;
     }).sort((a, b) => {
       const mul = sortDir === 'asc' ? 1 : -1;
+      if (sortCol === 'class_name') {
+        const cmp = compareAcademicClasses(a.class_name, b.class_name, sortDir) || compareSections(a.section, b.section, sortDir);
+        return cmp || compareStudentsDefault(a, b);
+      }
       const getNum = (r: FeeBillDetailedRow, col: string) => {
         if (col === 'admission_no') return Number(r.admission_no) || 0;
         if (col === 'arrears') return Number(r.arrears) || 0;

@@ -68,14 +68,38 @@ export async function waitForPrintReady(timeoutMs = 1500): Promise<void> {
   await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 }
 
-export async function printWithTitle(title?: string) {
+export interface PrintPageOptions {
+  paperSize?: string;
+  pageSize?: 'A4' | 'Legal';
+  landscape?: boolean;
+  silent?: boolean;
+  deviceName?: string;
+  printBackground?: boolean;
+  scaleFactor?: number;
+  margins?: { marginType?: 'default' | 'none' | 'printableArea' | 'custom' };
+}
+
+export async function printWithTitle(
+  title?: string,
+  options?: PrintPageOptions
+): Promise<{ ok: boolean; unavailable?: boolean; error?: string }> {
   const prev = document.title;
   if (title) {
     document.title = sanitizePdfFilename(title);
   }
   try {
     await waitForPrintReady();
-    await window.api.printPage();
+    if (window.api?.printPage) {
+      const res = await window.api.printPage(options);
+      if (res && typeof res === 'object' && 'ok' in res) {
+        return res;
+      }
+      return { ok: true };
+    }
+    window.print();
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Print failed.' };
   } finally {
     if (title) {
       setTimeout(() => {

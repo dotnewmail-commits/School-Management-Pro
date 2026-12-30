@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, AlertTriangle, Check, CheckCircle2, Cloud, CloudUpload, Database, Download, Eye, EyeOff, FileText, FolderOpen, Globe, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2, Upload, User, X } from 'lucide-react';
+import { Activity, AlertTriangle, Check, CheckCircle2, Cloud, CloudUpload, Database, Download, Eye, EyeOff, FileText, FolderOpen, Globe, HardDrive, Image as ImageIcon, Keyboard, Lock, Mail, MessageCircle, Palette, Printer, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2, Upload, User, X } from 'lucide-react';
 import { FeeBillSettings, GoogleDriveBackupConfig, GoogleDriveBackupFile, GoogleOAuthState, SchoolSettings, VoucherTemplateId } from '../types';
 import { useEscapeHandler } from '../utils/shortcuts';
 import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
 import { VOUCHER_TEMPLATES } from '../utils/voucherTemplates';
 import { VoucherBrandingPreviewAndEditor } from '../components/VoucherBrandingPreviewAndEditor';
+import { PrinterSettingsPanel } from '../components/PrinterSettingsPanel';
+import { SortingSettingsPanel } from '../components/SortingSettingsPanel';
 import { showToast } from '../utils/toast';
 
 export const Settings: React.FC = () => {
@@ -89,7 +91,7 @@ export const Settings: React.FC = () => {
   });
   const [syncingPortal, setSyncingPortal] = useState(false);
   const [pullingAtt, setPullingAtt] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'school' | 'security' | 'appearance' | 'backup' | 'portal'>('school');
+  const [settingsTab, setSettingsTab] = useState<'school' | 'security' | 'appearance' | 'printing' | 'backup' | 'portal'>('school');
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -298,6 +300,7 @@ export const Settings: React.FC = () => {
           { id: 'school', label: 'School & Session', icon: FileText },
           { id: 'security', label: 'Account & Password', icon: Lock },
           { id: 'appearance', label: 'Vouchers & Theme', icon: Palette },
+          { id: 'printing', label: 'Printer & Sorting', icon: Printer },
           { id: 'backup', label: 'Backup & Restore', icon: HardDrive },
           { id: 'portal', label: 'Updates & Web Portal', icon: Globe },
         ].map((tab) => {
@@ -319,6 +322,14 @@ export const Settings: React.FC = () => {
           );
         })}
       </div>
+
+      {/* Printer Settings, Academic Class Order & Display Sorting Preferences */}
+      {settingsTab === 'printing' && (
+        <div className="space-y-4">
+          <PrinterSettingsPanel />
+          <SortingSettingsPanel />
+        </div>
+      )}
 
       {/* Global Academic Session Switcher */}
       {settingsTab === 'school' && (

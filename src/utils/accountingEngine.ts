@@ -1,4 +1,5 @@
 import { loadBankStore } from './bankAccountsStore';
+import { getDefaultCurrentMonth } from './currentMonth';
 
 export type AccountGroup = 'Assets' | 'Liabilities' | 'Equity' | 'Income' | 'Expenses';
 
@@ -79,15 +80,17 @@ export async function buildDoubleEntryLedger(): Promise<{
   accounts: LedgerAccountDef[];
   entries: JournalEntryLine[];
 }> {
-  const [settings, txs, bills, bankStore, payrollRaw, posRaw, manualJournals] = await Promise.all([
+  const [settings, txs, bankStore, payrollRaw, posRaw, manualJournals] = await Promise.all([
     window.api.getSettings?.().catch(() => null),
     window.api.listTransactions?.({}).catch(() => []),
-    window.api.listFeeBillsDetailed?.({ month_name: 'December', session: '2026-2027', include_left: true }).catch(() => []),
     loadBankStore().catch(() => ({ accounts: [], transactions: [], audit: [] })),
     window.api.getModuleStore?.('staff_payroll_db').catch(() => null),
     window.api.getModuleStore?.('kitabpos_db').catch(() => null),
     loadManualJournals(),
   ]);
+  const activeSession = settings?.session || '2026-2027';
+  const activeMonth = getDefaultCurrentMonth();
+  const bills = await window.api.listFeeBillsDetailed?.({ month_name: activeMonth, session: activeSession, include_left: true }).catch(() => []);
 
   const entries: JournalEntryLine[] = [];
 
@@ -175,6 +178,7 @@ export async function buildDoubleEntryLedger(): Promise<{
 
   // 4. Fee Collections -> Dr Cash (1001) or Bank (1002) / Cr Student Fee Receivable (1100)
   for (const tx of txs || []) {
+    if (Number((tx as any).is_reversed) === 1 || String((tx as any).entry_type || 'PAYMENT').toUpperCase() === 'REVERSAL') continue;
     const amt = Math.round(Number(tx.amount) || 0);
     if (amt <= 0) continue;
     const m = String(tx.payment_method || 'Cash').toLowerCase();

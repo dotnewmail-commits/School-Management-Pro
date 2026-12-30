@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const ledger = require('./ledger-service.cjs');
+const genMgr = require('./fee-generation-manager.cjs');
 
 function ensureFeeBillTables(db) {
   db.getDb().run(`
@@ -89,7 +90,15 @@ function ensureFeeBillTables(db) {
   if (!fbsCols.has('last_auto_generated_period')) {
     db.getDb().run("ALTER TABLE fee_bill_settings ADD COLUMN last_auto_generated_period TEXT DEFAULT ''");
   }
+  db.getDb().run(`
+    CREATE INDEX IF NOT EXISTS idx_fee_bills_month_session ON fee_bills(month_name, session, admission_no);
+    CREATE INDEX IF NOT EXISTS idx_fee_bills_adm_session ON fee_bills(admission_no, session);
+    CREATE INDEX IF NOT EXISTS idx_fee_tx_adm_session ON fee_transactions(admission_no, session);
+    CREATE INDEX IF NOT EXISTS idx_fee_tx_month_session ON fee_transactions(month_name, session);
+    CREATE INDEX IF NOT EXISTS idx_students_status_class ON students(status, class_name, section);
+  `);
   ledger.ensureLedgerTables(db);
+  genMgr.ensureGenerationManagerTables(db);
 }
 
 function todayLocalIso() {
@@ -297,7 +306,7 @@ function listFeeBillsDetailed(db, payload = {}) {
     ? 'SELECT * FROM students ORDER BY CAST(admission_no AS INTEGER) ASC'
     : "SELECT * FROM students WHERE LOWER(COALESCE(status, 'Active')) = 'active' ORDER BY CAST(admission_no AS INTEGER) ASC";
   const students = db.queryAll(studentSql);
-  const bills = db.queryAll('SELECT * FROM fee_bills WHERE month_name = ? AND session = ?', [monthName, session]);
+  const bills = db.queryAll('SELECT * FROM fee_bills WHERE month_name = ? AND session = ? AND COALESCE(is_withdrawn, 0) = 0', [monthName, session]);
   if (bills.length === 0) {
     return [];
   }
@@ -317,12 +326,12 @@ function listFeeBillsDetailed(db, payload = {}) {
   const prevMonthName = monthIdx > 0 ? DEFAULT_MONTHS[monthIdx - 1] : null;
   const prevBalMap = new Map();
   if (prevMonthName) {
-    for (const pb of db.queryAll('SELECT admission_no, balance FROM fee_bills WHERE month_name = ? AND session = ?', [prevMonthName, session])) {
+    for (const pb of db.queryAll('SELECT admission_no, balance FROM fee_bills WHERE month_name = ? AND session = ? AND COALESCE(is_withdrawn, 0) = 0', [prevMonthName, session])) {
       prevBalMap.set(Number(pb.admission_no), Math.max(0, Number(pb.balance) || 0));
     }
   }
   const hasEarlierBill = new Set(
-    db.queryAll('SELECT DISTINCT admission_no FROM fee_bills WHERE session = ? AND month_name <> ?', [session, monthName])
+    db.queryAll('SELECT DISTINCT admission_no FROM fee_bills WHERE session = ? AND month_name <> ? AND COALESCE(is_withdrawn, 0) = 0', [session, monthName])
       .map((r) => Number(r.admission_no))
   );
   const dates = defaultMonthDates(monthName, session);
@@ -692,10 +701,18 @@ function runAutoMonthlyGenerationIfDue(db) {
     const settingsRow = db.queryOne('SELECT session FROM school_settings LIMIT 1') || {};
     const sess = settingsRow.session || '2026-2027';
     const periodKey = `${sess}:${targetMonth}`;
+    if (genMgr.isScopePaused(db, sess, targetMonth, null)) {
+      return { ran: false, paused: true, skipped_period: periodKey, message: `Automatic generation for ${targetMonth} is paused (manually reverted).` };
+    }
     const fbsRow = db.queryOne('SELECT last_auto_generated_period FROM fee_bill_settings WHERE id = 1') || {};
     if (String(fbsRow.last_auto_generated_period || '') === periodKey) {
       return { ran: false, skipped_period: periodKey };
     }
+
+    const existingCount = db.queryOne(
+      'SELECT COUNT(*) AS c FROM fee_bills WHERE month_name = ? AND session = ? AND COALESCE(is_withdrawn, 0) = 0',
+      [targetMonth, sess]
+    )?.c || 0;
 
     const pad = (n) => String(n).padStart(2, '0');
     const issueMM = pad(mIdx + 1);
@@ -709,19 +726,47 @@ function runAutoMonthlyGenerationIfDue(db) {
       copy_from_month: prevMonth,
       carry_arrears: true,
       use_define_fee: false,
+      source: 'AUTOMATIC',
+      only_missing: true,
+      exclude_withdrawn: true,
     });
     db.runSql('UPDATE fee_bill_settings SET last_auto_generated_period = ? WHERE id = 1', [periodKey]);
+    if (res.created === 0 && existingCount > 0) {
+      return {
+        ran: false,
+        already_generated_manually: true,
+        existing: existingCount,
+        created: 0,
+        message: `${targetMonth} fee bills were already generated manually. Automatic generation skipped.`,
+      };
+    }
     return { ran: res.created > 0, ...res };
   } catch {
     return { ran: false };
   }
 }
 
-function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expiry_date, copy_from_month, carry_arrears, use_define_fee }) {
+function makeNewMonthTerm(db, {
+  month_name,
+  session,
+  issue_date,
+  due_date,
+  expiry_date,
+  copy_from_month,
+  carry_arrears,
+  use_define_fee,
+  source = 'MANUAL',
+  only_missing = false,
+  exclude_withdrawn = false,
+  generation_id = '',
+  actor_id = 'Admin',
+}) {
   ensureFeeBillTables(db);
   const mName = String(month_name || '').trim();
   if (!mName) throw new Error('Month/Term name is required');
   const sess = session || '2026-2027';
+  const genSource = String(source || 'MANUAL').toUpperCase();
+  const gid = generation_id || `${genSource}-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
   // Persist custom month name if not in default 12
   const settings = getFeeBillSettings(db);
@@ -737,24 +782,39 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
   const defFeeMap = new Map(defineFeeRows.map((df) => [normalizeClassKey(df.class_name), df]));
 
   const prevBills = copy_from_month
-    ? new Map(db.queryAll('SELECT * FROM fee_bills WHERE month_name = ? AND session = ?', [copy_from_month, sess]).map((b) => [Number(b.admission_no), b]))
+    ? new Map(db.queryAll('SELECT * FROM fee_bills WHERE month_name = ? AND session = ? AND COALESCE(is_withdrawn, 0) = 0', [copy_from_month, sess]).map((b) => [Number(b.admission_no), b]))
     : new Map();
 
   const hasEarlierBillSet = new Set(
-    db.queryAll('SELECT DISTINCT admission_no FROM fee_bills WHERE session = ? AND month_name <> ?', [sess, mName])
+    db.queryAll('SELECT DISTINCT admission_no FROM fee_bills WHERE session = ? AND month_name <> ? AND COALESCE(is_withdrawn, 0) = 0', [sess, mName])
       .map((r) => Number(r.admission_no))
   );
+  const withdrawnAdmSet = exclude_withdrawn
+    ? new Set(
+        db.queryAll('SELECT DISTINCT admission_no FROM fee_bills WHERE month_name = ? AND session = ? AND COALESCE(is_withdrawn, 0) = 1', [mName, sess])
+          .map((r) => Number(r.admission_no))
+      )
+    : new Set();
 
   const dates = defaultMonthDates(mName, sess);
   let nextBillNo = getMaxNumericBillNo(db);
   let created = 0;
   let skipped = 0;
+  let totalGeneratedAmount = 0;
 
   db.runBatch(() => {
     for (const s of students) {
       const admNo = Number(s.admission_no);
-      const exists = db.queryOne('SELECT id FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?', [admNo, mName, sess]);
+      const exists = db.queryOne('SELECT id FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ? AND COALESCE(is_withdrawn, 0) = 0', [admNo, mName, sess]);
       if (exists) {
+        skipped++;
+        continue;
+      }
+      if (exclude_withdrawn && withdrawnAdmSet.has(admNo)) {
+        skipped++;
+        continue;
+      }
+      if (genSource === 'AUTOMATIC' && genMgr.isScopePaused(db, sess, mName, s)) {
         skipped++;
         continue;
       }
@@ -790,8 +850,9 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
           tuition_fee, other_charges, arrears, discount, total_amount, paid_amount, balance,
           issue_date, due_date, status,
           admission_fee, annual_exam_charges, annual_science_charges, late_fee_fine,
-          payable_after_due, bill_no, family_no, expiry_date, fee_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          payable_after_due, bill_no, family_no, expiry_date, fee_status,
+          generation_id, generation_source, bill_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
         [
           admNo, s.name || '', s.father_name || '', s.class_name || '', s.section || 'A',
           mName, sess, tuition_fee, arrears, discount, payableBefore, creditApplied, initialBal,
@@ -803,9 +864,11 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
           s.family_no || String(admNo),
           expiry_date ? normalizeDisplayDate(expiry_date, dates.expiry_date) : dates.expiry_date,
           initialStatus === 'Paid' ? 'Paid' : (creditApplied > 0 ? 'Partial' : 'Full'),
+          gid, genSource,
         ]
       );
-      const createdBill = db.queryOne('SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?', [admNo, mName, sess]);
+      totalGeneratedAmount += payableBefore;
+      const createdBill = db.queryOne('SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ? AND COALESCE(is_withdrawn, 0) = 0', [admNo, mName, sess]);
       if (creditApplied > 0) {
         db.getDb().run('UPDATE students SET credit_balance = MAX(0, COALESCE(credit_balance, 0) - ?) WHERE admission_no = ?', [creditApplied, admNo]);
         db.getDb().run(
@@ -839,9 +902,45 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
       }
       created++;
     }
+
+    if (created > 0) {
+      genMgr.logGenerationEvent(db, {
+        generation_id: gid,
+        session: sess,
+        month_name: mName,
+        source: genSource,
+        status: genSource === 'AUTOMATIC'
+          ? 'Generated Automatically'
+          : (only_missing && skipped > 0 ? 'Partially Generated' : 'Generated Manually'),
+        student_count: students.length,
+        created_count: created,
+        skipped_count: skipped,
+        protected_count: 0,
+        total_amount: totalGeneratedAmount,
+        actor_id: actor_id || 'Admin',
+      });
+    }
   });
 
-  return { created, skipped, month_name: mName };
+  return { created, skipped, month_name: mName, generation_id: gid };
+}
+
+function generateMissingBills(db, payload = {}) {
+  const mName = String(payload.month_name || '').trim();
+  if (!mName) throw new Error('Month/Term name is required');
+  const sess = payload.session || '2026-2027';
+  const mIdx = DEFAULT_MONTHS.indexOf(mName);
+  const prevMonth = payload.copy_from_month || (mIdx > 0 ? DEFAULT_MONTHS[mIdx - 1] : undefined);
+  return makeNewMonthTerm(db, {
+    ...payload,
+    month_name: mName,
+    session: sess,
+    copy_from_month: prevMonth,
+    carry_arrears: payload.carry_arrears !== false,
+    source: 'MISSING',
+    only_missing: true,
+    exclude_withdrawn: payload.include_withdrawn ? false : true,
+  });
 }
 
 function cleanupUnpaidBillsAndTransfers(db, deletableIds) {
@@ -1200,6 +1299,17 @@ function collectFeePaymentCore(db, tx = {}) {
 
     const amt = ledger.clampNonNegInt(tx.amount);
     if (amt <= 0) throw new Error('Payment amount must be greater than 0');
+
+    const billCheck = genMgr.validateBillForPayment(db, {
+      bill_id: tx.bill_id,
+      bill_no: tx.bill_no,
+      admission_no: admNo,
+      month_name: tx.month_name,
+      session: tx.session,
+    });
+    if (!billCheck.ok) {
+      throw new Error(billCheck.error);
+    }
 
     const idemKey = tx.idempotency_key ? String(tx.idempotency_key).trim() : '';
     if (idemKey) {
@@ -2378,9 +2488,22 @@ module.exports = {
   getStudentPaymentHistory,
   getStudentsPaymentHistoryBatch,
   makeNewMonthTerm,
+  generateMissingBills,
   redoMonthTerm,
   revertMonthTerm,
   makeBulkAdvanceMonths,
+  previewUndoGeneration: genMgr.previewUndoGeneration,
+  executeUndoGeneration: genMgr.executeUndoGeneration,
+  resumeAutoGeneration: genMgr.resumeAutoGeneration,
+  previewRebuildFeeBills: genMgr.previewRebuildFeeBills,
+  executeRebuildFeeBills: genMgr.executeRebuildFeeBills,
+  recalculatePreviousArrears: genMgr.recalculatePreviousArrears,
+  getMonthStatuses: genMgr.getMonthStatuses,
+  getGenerationHistory: genMgr.getGenerationHistory,
+  getBillVersionsForMonth: genMgr.getBillVersionsForMonth,
+  restoreGenerationVersion: genMgr.restoreGenerationVersion,
+  validateBillForPayment: genMgr.validateBillForPayment,
+  runAutoMonthlyGenerationIfDue,
   getPreviousMonthBillsMap,
   collectFeePayment,
   collectFeePaymentCore,

@@ -7,6 +7,9 @@ import { OfficialSignature, useSchoolBranding } from './OfficialSignature';
 import { computeElementBoxMm, parseVoucherElementStyles } from '../utils/voucherElementStyles';
 import { Printer } from 'lucide-react';
 import { buildStudentDocTitle, printWithTitle } from '../utils/printTitle';
+import { DEFAULT_REPORT_SORT_OPTIONS, ReportSortState, ReportSortToolbar } from './ReportSortToolbar';
+import { compareStudentsDefault, sortRecords, type SortColumnDef } from '../utils/sorting/sortRecords';
+import { printCacheManager } from '../utils/printCacheManager';
 
 export type BillPrintType =
   | 'bank3'
@@ -130,7 +133,41 @@ export const FeeBillPrintView: React.FC<Props> = ({
   const isPos80 = printType === 'pos80_1' || printType === 'pos80_2';
   const [posSideBySideA4, setPosSideBySideA4] = useState(false);
   const isChallan = ['bank3', 'bank4', 'single', 'two', 'a4_single', 'empty_bill'].includes(printType);
-  const challanList = bulkRows && bulkRows.length > 0 ? bulkRows : (activeRow ? [activeRow] : []);
+  const [reportSort, setReportSort] = useState<ReportSortState>({
+    sortBy: 'academic_default',
+    direction: 'asc',
+    groupByClass: false,
+    groupBySection: false,
+    pageBreakPerClass: false,
+  });
+
+  const sortedChallanSource = useMemo(() => {
+    const raw = bulkRows && bulkRows.length > 0 ? bulkRows : (activeRow ? [activeRow] : []);
+    if (raw.length <= 1 || reportSort.sortBy === 'table_order') return raw;
+    const cols: Record<string, SortColumnDef<FeeBillDetailedRow>> = {
+      class_name: { key: 'class_name', type: 'academic_class', accessor: (r) => r.class_name },
+      section: { key: 'section', type: 'section', accessor: (r) => r.section },
+      roll_no: { key: 'roll_no', type: 'numeric', accessor: (r) => (r as any).roll_no ?? r.admission_no },
+      admission_no: { key: 'admission_no', type: 'natural', accessor: (r) => r.admission_no },
+      name: { key: 'name', type: 'text', accessor: (r) => r.name },
+      family_no: { key: 'family_no', type: 'numeric', accessor: (r) => r.family_no },
+      bill_no: { key: 'bill_no', type: 'numeric', accessor: (r) => r.bill_no },
+      amount: { key: 'amount', type: 'numeric', accessor: (r) => r.payable_before },
+      balance: { key: 'balance', type: 'numeric', accessor: (r) => Math.max(0, (Number(r.payable_before) || 0) - (Number(r.paid_amount) || 0)) },
+      date: { key: 'date', type: 'date', accessor: (r) => r.issued_date },
+    };
+    const specs: { key: string; direction: 'asc' | 'desc' }[] = [];
+    if (reportSort.groupByClass && reportSort.sortBy !== 'class_name' && reportSort.sortBy !== 'academic_default') {
+      specs.push({ key: 'class_name', direction: 'asc' });
+    }
+    if (reportSort.groupBySection && reportSort.sortBy !== 'section' && reportSort.sortBy !== 'academic_default') {
+      specs.push({ key: 'section', direction: 'asc' });
+    }
+    specs.push({ key: reportSort.sortBy, direction: reportSort.direction });
+    return sortRecords(raw, specs, cols, compareStudentsDefault);
+  }, [bulkRows, activeRow, reportSort]);
+
+  const challanList = sortedChallanSource;
   const isFamilyReport = ['family_detail', 'family_portrait', 'master_family'].includes(printType);
 
   const [previewPage, setPreviewPage] = useState(1);
@@ -227,12 +264,12 @@ export const FeeBillPrintView: React.FC<Props> = ({
     const sheetH = firstSheet.offsetHeight;
     if (!sheetW || !sheetH) return;
 
-    // Fit cleanly inside 0.3in (7.62mm) margins on A4 landscape (0.6in on portrait/legal)
+    // Fit cleanly inside 0.3in (7.62mm) margins on all A4 and Legal sizes
     const pxPerMm = 96 / 25.4;
     const isLand = paperSize.includes('landscape');
     const isLeg = paperSize.includes('legal');
-    const printMmW = isLand ? (isLeg ? 323 : 281.76) : (isLeg ? 184 : 178);
-    const printMmH = isLand ? (isLeg ? 184 : 194.76) : (isLeg ? 323 : 264);
+    const printMmW = isLand ? (isLeg ? 340.36 : 281.76) : (isLeg ? 200.66 : 194.76);
+    const printMmH = isLand ? (isLeg ? 200.66 : 194.76) : (isLeg ? 340.36 : 281.76);
     const nextPrint = Math.max(0.4, Math.min(1, (printMmW * pxPerMm) / sheetW, (printMmH * pxPerMm) / sheetH));
     const roundedPrint = Math.round(nextPrint * 1000) / 1000;
     setPrintZoom((prev) => (prev === roundedPrint ? prev : roundedPrint));
@@ -325,34 +362,52 @@ export const FeeBillPrintView: React.FC<Props> = ({
     setPaperSize(defaultPaper);
   }, [defaultPaper]);
 
-  const admsKey = useMemo(
-    () => (isChallan && printType !== 'empty_bill' && !renderAllForPrint ? Array.from(new Set(visibleChallanList.map((r) => r.admission_no))).join(',') : ''),
-    [isChallan, printType, renderAllForPrint, visibleChallanList]
+  const allAdmsKey = useMemo(
+    () => (isChallan && printType !== 'empty_bill' ? Array.from(new Set(challanList.map((r) => r.admission_no))).join(',') : ''),
+    [isChallan, printType, challanList]
   );
+  const [bgPrepProgress, setBgPrepProgress] = useState<{ done: number; total: number } | null>(null);
 
   useEffect(() => {
-    if (!admsKey) {
+    if (!allAdmsKey) {
       setHistoryByAdm({});
+      setBgPrepProgress(null);
       return;
     }
-    const adms = admsKey.split(',').map(Number).filter((n) => !Number.isNaN(n));
+    const adms = allAdmsKey.split(',').map(Number).filter((n) => !Number.isNaN(n));
     if (adms.length === 0) {
       setHistoryByAdm({});
+      setBgPrepProgress(null);
       return;
     }
 
     let cancelled = false;
-    const missingAdms = preloadedHistory
-      ? adms.filter((a) => !preloadedHistory[a])
-      : adms;
+    const initialMap: Record<number, any[]> = preloadedHistory ? { ...preloadedHistory } : {};
     if (preloadedHistory) {
-      setHistoryByAdm((prev) => ({ ...preloadedHistory, ...prev }));
+      printCacheManager.setHistoryBatch(session, preloadedHistory);
     }
-    if (missingAdms.length === 0) return;
+    const missingAdms: number[] = [];
+    for (const adm of adms) {
+      if (initialMap[adm]) continue;
+      const cached = printCacheManager.getHistory(session, adm);
+      if (cached) {
+        initialMap[adm] = cached;
+      } else {
+        missingAdms.push(adm);
+      }
+    }
 
+    setHistoryByAdm((prev) => ({ ...prev, ...initialMap }));
+    if (missingAdms.length === 0) {
+      setBgPrepProgress(adms.length > 1 ? { done: adms.length, total: adms.length } : null);
+      return;
+    }
+
+    setBgPrepProgress(adms.length > 1 ? { done: adms.length - missingAdms.length, total: adms.length } : null);
     const timer = window.setTimeout(async () => {
       if (typeof window.api.getFeePaymentHistoryBatch === 'function') {
         const BATCH_SIZE = 200;
+        let completed = adms.length - missingAdms.length;
         for (let i = 0; i < missingAdms.length; i += BATCH_SIZE) {
           if (cancelled) return;
           const slice = missingAdms.slice(i, i + BATCH_SIZE);
@@ -360,11 +415,17 @@ export const FeeBillPrintView: React.FC<Props> = ({
             .getFeePaymentHistoryBatch({ admission_nos: slice, session })
             .catch(() => ({} as Record<number, any[]>));
           if (cancelled) return;
-          setHistoryByAdm((prev) => (i === 0 && !preloadedHistory ? batchMap : { ...prev, ...batchMap }));
+          printCacheManager.setHistoryBatch(session, batchMap);
+          setHistoryByAdm((prev) => ({ ...prev, ...batchMap }));
+          completed += slice.length;
+          if (adms.length > 1) {
+            setBgPrepProgress({ done: Math.min(adms.length, completed), total: adms.length });
+          }
         }
         return;
       }
       const CHUNK_SIZE = 12;
+      let completed = adms.length - missingAdms.length;
       for (let i = 0; i < missingAdms.length; i += CHUNK_SIZE) {
         if (cancelled) return;
         const slice = missingAdms.slice(i, i + CHUNK_SIZE);
@@ -379,18 +440,23 @@ export const FeeBillPrintView: React.FC<Props> = ({
         if (cancelled) return;
         const patch: Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string }[]> = {};
         for (const [adm, list] of entries) patch[adm] = list;
-        setHistoryByAdm((prev) => (i === 0 && !preloadedHistory ? patch : { ...prev, ...patch }));
+        printCacheManager.setHistoryBatch(session, patch);
+        setHistoryByAdm((prev) => ({ ...prev, ...patch }));
+        completed += slice.length;
+        if (adms.length > 1) {
+          setBgPrepProgress({ done: Math.min(adms.length, completed), total: adms.length });
+        }
         if (i + CHUNK_SIZE < missingAdms.length) {
           await new Promise((r) => window.setTimeout(r, 0));
         }
       }
-    }, 20);
+    }, 0);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [admsKey, session, preloadedHistory]);
+  }, [allAdmsKey, session, preloadedHistory]);
 
   const titleLabel =
     printType === 'bank3' ? 'Fee Bill (3 Copies — Bank Challan)' :
@@ -1009,9 +1075,9 @@ export const FeeBillPrintView: React.FC<Props> = ({
             print-color-adjust: exact !important;
             -webkit-print-color-adjust: exact !important;
           }
-          .vsheet.vsheet-legal-land { width: 355.6mm !important; height: 215.2mm !important; padding: 15.24mm !important; }
+          .vsheet.vsheet-legal-land { width: 355.6mm !important; height: 215.3mm !important; padding: 7.62mm !important; }
           .vsheet.vsheet-a4-port { width: 210mm !important; height: 296.4mm !important; padding: 7.62mm !important; }
-          .vsheet.vsheet-legal-port { width: 215.9mm !important; height: 355mm !important; padding: 15.24mm !important; }
+          .vsheet.vsheet-legal-port { width: 215.9mm !important; height: 355mm !important; padding: 7.62mm !important; }
         }
         .vsheet {
           width: 297mm;
@@ -1022,9 +1088,9 @@ export const FeeBillPrintView: React.FC<Props> = ({
           box-sizing: border-box;
           margin: 0 auto;
         }
-        .vsheet.vsheet-legal-land { width: 355.6mm; height: 215.2mm; padding: 15.24mm; }
+        .vsheet.vsheet-legal-land { width: 355.6mm; height: 215.3mm; padding: 7.62mm; }
         .vsheet.vsheet-a4-port { width: 210mm; height: 296.4mm; padding: 7.62mm; }
-        .vsheet.vsheet-legal-port { width: 215.9mm; height: 355mm; padding: 15.24mm; }
+        .vsheet.vsheet-legal-port { width: 215.9mm; height: 355mm; padding: 7.62mm; }
         .vgrid {
           display: grid;
           grid-template-columns: repeat(var(--vn, 3), minmax(0, 1fr));
@@ -1286,16 +1352,43 @@ export const FeeBillPrintView: React.FC<Props> = ({
             >
               <Printer className="w-3.5 h-3.5" /> Print Side by Side (A4)
             </button>
-          ) : nextClassAction ? (
-            <button
-              type="button"
-              onClick={nextClassAction.onClick}
-              className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold flex items-center gap-1.5"
-              title="Advance to next class without reselecting months"
-            >
-              {nextClassAction.label}
-            </button>
-          ) : undefined
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {bgPrepProgress && bgPrepProgress.total > 1 && (
+                <span className={`px-2 py-0.5 rounded text-[11px] font-bold border ${
+                  bgPrepProgress.done >= bgPrepProgress.total
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                    : 'bg-amber-50 text-amber-800 border-amber-300'
+                }`}>
+                  {bgPrepProgress.done >= bgPrepProgress.total
+                    ? `${bgPrepProgress.total} Vouchers Ready`
+                    : `Preparing ${bgPrepProgress.done}/${bgPrepProgress.total} (${Math.round((bgPrepProgress.done / bgPrepProgress.total) * 100)}%)`}
+                </span>
+              )}
+              {challanList.length > 1 && (
+                <ReportSortToolbar
+                  value={reportSort}
+                  onChange={(next) => {
+                    setReportSort(next);
+                    setPreviewPage(1);
+                  }}
+                  options={DEFAULT_REPORT_SORT_OPTIONS}
+                  showGrouping
+                  onReset={() => setReportSort({ sortBy: 'academic_default', direction: 'asc', groupByClass: false, groupBySection: false, pageBreakPerClass: false })}
+                />
+              )}
+              {nextClassAction && (
+                <button
+                  type="button"
+                  onClick={nextClassAction.onClick}
+                  className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold flex items-center gap-1.5"
+                  title="Advance to next class without reselecting months"
+                >
+                  {nextClassAction.label}
+                </button>
+              )}
+            </div>
+          )
         }
         onDocIssued={setIssuedMeta}
         whatsappPhone={
@@ -1548,7 +1641,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
 
         const isSingleOnPort = (printType === 'single' || printType === 'a4_single') && !isLandscape;
         const isTwoOnPort = printType === 'two' && !isLandscape;
-        const is2x2 = printType === 'bank4' && !isLandscape;
+        const is2x2 = (printType === 'bank4' || printType === 'bank3' || printType === 'empty_bill') && !isLandscape;
         const isBank3Land = (printType === 'bank3' || printType === 'empty_bill') && isLandscape;
         const copyCount =
           isBank3Land ? 3 :

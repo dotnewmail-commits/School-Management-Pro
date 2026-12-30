@@ -7,6 +7,7 @@ const db = require('./db.cjs');
 const studentQueries = require('./student-queries.cjs');
 const moduleQueries = require('./module-queries.cjs');
 const feeBillQueries = require('./fee-bill-queries.cjs');
+const financialReconciliation = require('./financial-reconciliation.cjs');
 const ledgerService = require('./ledger-service.cjs');
 const voucherSetsService = require('./voucher-sets-service.cjs');
 const examQueries = require('./exam-queries.cjs');
@@ -1460,10 +1461,96 @@ function registerIpcHandlers() {
     });
   });
 
-  // --- PRINT CURRENT VIEW ---
-  ipcMain.handle('system:print', (event) => {
+  // --- PRINT CURRENT VIEW & PRINTER DISCOVERY ---
+  ipcMain.handle('system:getPrinters', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
-    if (win) win.webContents.print({ silent: false, printBackground: true });
+    if (!win) return [];
+    try {
+      const printers = await win.webContents.getPrintersAsync();
+      return (printers || []).map((p) => ({
+        name: p.name,
+        displayName: p.displayName || p.name,
+        description: p.description || '',
+        status: Number(p.status ?? 0),
+        isDefault: Boolean(p.isDefault),
+      }));
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle('system:print', async (event, payload = {}) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (!win) return { ok: false, error: 'No active window.' };
+
+    const rawPaper = String(payload.paperSize || payload.pageSize || 'A4 landscape').toLowerCase();
+    const landscape = typeof payload.landscape === 'boolean' ? payload.landscape : rawPaper.includes('landscape');
+    const pageSize = (typeof payload.pageSize === 'string' && /^(a4|legal)$/i.test(payload.pageSize.trim()))
+      ? (payload.pageSize.trim().toLowerCase() === 'legal' ? 'Legal' : 'A4')
+      : (rawPaper.includes('legal') ? 'Legal' : 'A4');
+    const silent = Boolean(payload.silent);
+    const deviceName = String(payload.deviceName || '').trim();
+    const scaleFactor = Number.isFinite(Number(payload.scaleFactor))
+      ? Math.max(50, Math.min(150, Math.round(Number(payload.scaleFactor))))
+      : 100;
+
+    if (silent) {
+      if (!deviceName) {
+        return {
+          ok: false,
+          unavailable: true,
+          error: 'No default printer is configured for Quick Print. Please select a printer in Settings → Printer Settings or use Normal Print.',
+        };
+      }
+      try {
+        const printers = await win.webContents.getPrintersAsync();
+        const match = (printers || []).find((p) => p.name === deviceName);
+        if (!match) {
+          return {
+            ok: false,
+            unavailable: true,
+            error: `Saved printer "${deviceName}" is unavailable on this computer. Please use Normal Print or select another printer.`,
+          };
+        }
+        // Windows printer status flags: 0 = Ready; offline/error bits (0x80 = Offline, 0x400 = Error, 0x1000 = Not Available)
+        const st = Number(match.status || 0);
+        if ((st & 0x80) !== 0 || (st & 0x400) !== 0 || (st & 0x1000) !== 0) {
+          return {
+            ok: false,
+            unavailable: true,
+            error: `Saved printer "${match.displayName || deviceName}" appears offline or in an error state. Please use Normal Print.`,
+          };
+        }
+      } catch {
+        // Proceed with caution if printer query fails, or fail safely
+      }
+    }
+
+    const printOptions = {
+      silent,
+      printBackground: payload.printBackground !== false,
+      landscape,
+      pageSize,
+      margins: payload.margins || { marginType: 'none' },
+      copies: 1,
+      scaleFactor,
+    };
+    if (deviceName) {
+      printOptions.deviceName = deviceName;
+    }
+
+    return await new Promise((resolve) => {
+      try {
+        win.webContents.print(printOptions, (success, failureReason) => {
+          resolve({
+            ok: Boolean(success),
+            error: success ? undefined : (failureReason || 'Print cancelled or failed.'),
+          });
+        });
+      } catch (err) {
+        resolve({ ok: false, error: err?.message || 'Print failed.' });
+      }
+    });
   });
 
   ipcMain.handle('system:savePdf', async (event, payload = {}) => {
@@ -1625,6 +1712,48 @@ function registerIpcHandlers() {
     infinityFree.schedulePortalSync(db, app.getPath('userData'));
     return res;
   });
+  ipcMain.handle('feeBills:generateMissing', (_e, payload) => {
+    const res = feeBillQueries.generateMissingBills(db, payload || {});
+    db.save();
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('feeBills:previewUndo', (_e, payload) => feeBillQueries.previewUndoGeneration(db, payload || {}));
+  ipcMain.handle('feeBills:executeUndo', (_e, payload) => {
+    const res = feeBillQueries.executeUndoGeneration(db, payload || {});
+    db.save();
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('feeBills:resumeAutoGen', (_e, payload) => {
+    const res = feeBillQueries.resumeAutoGeneration(db, payload || {});
+    db.save();
+    return res;
+  });
+  ipcMain.handle('feeBills:previewRebuild', (_e, payload) => feeBillQueries.previewRebuildFeeBills(db, payload || {}));
+  ipcMain.handle('feeBills:executeRebuild', (_e, payload) => {
+    const res = feeBillQueries.executeRebuildFeeBills(db, payload || {});
+    db.save();
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('feeBills:recalcArrears', (_e, payload) => {
+    const res = feeBillQueries.recalculatePreviousArrears(db, payload || {});
+    db.save();
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('feeBills:monthStatuses', (_e, payload) => feeBillQueries.getMonthStatuses(db, payload?.session));
+  ipcMain.handle('feeBills:generationHistory', (_e, payload) => feeBillQueries.getGenerationHistory(db, payload || {}));
+  ipcMain.handle('feeBills:billVersions', (_e, payload) => feeBillQueries.getBillVersionsForMonth(db, payload || {}));
+  ipcMain.handle('feeBills:restoreVersion', (_e, payload) => {
+    const res = feeBillQueries.restoreGenerationVersion(db, payload || {});
+    db.save();
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('feeBills:validateForPayment', (_e, payload) => feeBillQueries.validateBillForPayment(db, payload || {}));
+  ipcMain.handle('accounts:financialHealthCheck', (_e, payload) => financialReconciliation.runFinancialHealthCheck(db, payload || {}));
   ipcMain.handle('feeBills:prevMonthBalances', (_e, payload) => feeBillQueries.getPreviousMonthBillsMap(db, payload.prev_month, payload.session));
   ipcMain.handle('feeBills:linkFamily', (_e, payload) => feeBillQueries.linkFamilySiblings(db, payload || {}));
   ipcMain.handle('feeBills:autoLinkSiblings', () => feeBillQueries.autoLinkSiblingsByParent(db));

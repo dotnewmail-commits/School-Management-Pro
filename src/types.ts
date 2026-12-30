@@ -474,7 +474,17 @@ declare global {
       listExpenses: () => Promise<ExpenseRecord[]>;
       addExpense: (data: Partial<ExpenseRecord>) => Promise<any>;
       reimportDbf: () => Promise<any>;
-      printPage: () => Promise<any>;
+      getPrinters: () => Promise<{ name: string; displayName: string; description: string; status: number; isDefault: boolean }[]>;
+      printPage: (options?: {
+        paperSize?: string;
+        pageSize?: 'A4' | 'Legal';
+        landscape?: boolean;
+        silent?: boolean;
+        deviceName?: string;
+        printBackground?: boolean;
+        scaleFactor?: number;
+        margins?: { marginType?: 'default' | 'none' | 'printableArea' | 'custom' };
+      }) => Promise<{ ok: boolean; unavailable?: boolean; error?: string }>;
       savePdf: (payload?: { title?: string; paperSize?: string; noMargin?: boolean }) => Promise<{ canceled: boolean; filePath?: string; browserPrint?: boolean }>;
       exportPdfForWhatsApp: (payload?: { title?: string; paperSize?: string; noMargin?: boolean; phone?: string; text?: string; openExternal?: boolean }) => Promise<{ ok: boolean; filePath?: string; waWebUrl?: string; waExternalUrl?: string; browserFallback?: boolean }>;
       getFormFields: () => Promise<{ config: any; rows: any[] }>;
@@ -508,6 +518,44 @@ declare global {
       redoMonthTerm: (payload: { month_name: string; session: string; issue_date?: string; due_date?: string; expiry_date?: string; copy_from_month?: string; carry_arrears?: boolean; use_define_fee?: boolean }) => Promise<{ created: number; skipped?: number; deletedUnpaid?: number; preservedPaid?: number; month_name: string }>;
       revertMonthTerm: (payload: { month_name: string; session: string }) => Promise<{ ok: boolean; month_name: string; deletedUnpaid: number; preservedPaid: number }>;
       makeBulkAdvanceMonths: (payload: { reference_month: string; months_count: 2 | 3; session: string; issue_date: string; due_date: string; expiry_date?: string; carry_arrears?: boolean; use_define_fee?: boolean; allow_shorter_range?: boolean }) => Promise<{ ok: boolean; reference_month: string; session: string; generated_months: string[]; created_total: number; skipped_total: number; per_month: { month_name: string; created: number; skipped: number }[] }>;
+      generateMissingBills: (payload: { month_name: string; session: string; issue_date?: string; due_date?: string; expiry_date?: string; include_withdrawn?: boolean }) => Promise<{ created: number; skipped: number; month_name: string; generation_id: string }>;
+      previewUndoGeneration: (payload: { month_name: string; session: string; scope_type?: string; admission_no?: number; admission_nos?: number[]; class_name?: string; section?: string; family_no?: string; generation_id?: string }) => Promise<any>;
+      executeUndoGeneration: (payload: { month_name: string; session: string; scope_type?: string; admission_no?: number; admission_nos?: number[]; class_name?: string; section?: string; family_no?: string; generation_id?: string; reason?: string; actor_id?: string; pause_auto_generation?: boolean }) => Promise<{ ok: boolean; generation_id: string; withdrawn_count: number; protected_count: number; paused: boolean }>;
+      resumeAutoGeneration: (payload: { session: string; month_name: string; scope_type?: string }) => Promise<{ ok: boolean }>;
+      previewRebuildFeeBills: (payload: any) => Promise<any>;
+      executeRebuildFeeBills: (payload: any) => Promise<any>;
+      recalculatePreviousArrears: (payload: any) => Promise<any>;
+      getMonthStatuses: (payload: { session: string }) => Promise<{ month_name: string; status: string; color: string; generated_at: string; students: number; paid: number; partial: number; unpaid: number; missing: number; paused: boolean; pause_reason: string }[]>;
+      getGenerationHistory: (payload?: { session?: string; month_name?: string; operator?: string }) => Promise<any[]>;
+      getBillVersionsForMonth: (payload: { session?: string; month_name?: string; generation_id?: string }) => Promise<any[]>;
+      restoreGenerationVersion: (payload: { generation_id: string; session?: string; month_name?: string; reason?: string; actor_id?: string }) => Promise<{ ok: boolean; generation_id: string; restored: number; skipped_protected: number }>;
+      validateBillForPayment: (payload: { bill_id?: number; bill_no?: string; admission_no?: number; month_name?: string; session?: string }) => Promise<{ ok: boolean; obsolete: boolean; error?: string; replacement_bill?: any }>;
+      runFinancialHealthCheck: (payload?: { session?: string }) => Promise<{
+        checkedAt: string;
+        session: string;
+        overallStatus: 'GREEN' | 'AMBER' | 'RED';
+        redCount: number;
+        amberCount: number;
+        summary: {
+          totalActiveBills: number;
+          totalBilled: number;
+          totalPaidOnBills: number;
+          totalOutstanding: number;
+          totalActiveReceipts: number;
+          totalCollectedTx: number;
+          cashCollectedTx: number;
+        };
+        issues: {
+          severity: 'RED' | 'AMBER';
+          module: string;
+          recordRef: string;
+          expectedAmount: number;
+          actualAmount: number;
+          difference: number;
+          reason: string;
+          recommendedAction: string;
+        }[];
+      }>;
       getPrevMonthBalances: (payload: { prev_month: string; session?: string }) => Promise<Record<number, number>>;
       linkFamilySiblings: (payload: { family_no?: string; admission_nos?: number[]; unlink_admission_nos?: number[] }) => Promise<{ family_no: string; linked: number; unlinked: number }>;
       autoLinkSiblings: () => Promise<{ groupsLinked: number; studentsUpdated: number }>;

@@ -28,6 +28,11 @@ import {
 import { ClassSection, FeeBillDetailedRow, FeeBillSettings, VoucherTemplateId } from '../types';
 import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView';
 import { BulkPrintDialog, BulkPrintLaunchPayload } from '../components/BulkPrintDialog';
+import { SortableHeader } from '../components/SortableHeader';
+import { ManageFeeBillsDialog, ManageFeeBillsTab } from '../components/ManageFeeBillsDialog';
+import { printCacheManager } from '../utils/printCacheManager';
+import { compareStudentsDefault, nextSortSpecs, sortRecords, type SortColumnDef } from '../utils/sorting/sortRecords';
+import { getModuleSortState, saveModuleSortState, type SortSpecItem } from '../utils/sorting/sortingPreferences';
 import { FindSetReprintModal, SetReprintLaunch } from '../components/FindSetReprintModal';
 import { compareAcademicRows } from '../utils/academicSort';
 import { PrintPaperSize } from '../components/PageSetupBar';
@@ -655,9 +660,36 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     showToast(`Applied Rs. ${disc} sibling discount to ${targetIds.size} sibling(s).`);
   };
 
-  // Filtered rows (zero math error: Net Total always sums visible filtered rows)
+  const [sortSpecs, setSortSpecs] = useState<SortSpecItem[]>(() => getModuleSortState('make_fee_bill') || []);
+  const handleTableSort = (key: string, shiftKey: boolean) => {
+    setSortSpecs((prev) => {
+      const next = nextSortSpecs(prev, key, shiftKey);
+      saveModuleSortState('make_fee_bill', next);
+      return next;
+    });
+  };
+
+  const [manageBillsOpen, setManageBillsOpen] = useState(false);
+  const [manageBillsTab, setManageBillsTab] = useState<ManageFeeBillsTab>('undo');
+  const [generatingSingleMonth, setGeneratingSingleMonth] = useState(false);
+  const [monthStatusMap, setMonthStatusMap] = useState<Record<string, { status: string; color: string; generated_at: string; students: number; paid: number; partial: number; unpaid: number; missing: number; paused: boolean }>>({});
+
+  const refreshMonthStatuses = async (targetSession = session) => {
+    try {
+      if (typeof window.api.getMonthStatuses === 'function') {
+        const list = await window.api.getMonthStatuses({ session: targetSession });
+        const map: Record<string, any> = {};
+        for (const item of list || []) map[item.month_name] = item;
+        setMonthStatusMap(map);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    refreshMonthStatuses(session);
+  }, [session, rows.length]);
   const filtered = useMemo(() => {
-    return rows.filter((r) => {
+    const matched = rows.filter((r) => {
       if (siblingsOnly && selectedRow) {
         if (!isSiblingMatch(r, selectedRow)) return false;
       }
@@ -679,8 +711,30 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
       if (feeStatusFilter !== 'All' && r.fee_status.toLowerCase() !== feeStatusFilter.toLowerCase() && r.payment_status.toLowerCase() !== feeStatusFilter.toLowerCase()) return false;
       if (levelFilter !== 'All' && (r.level || '').toLowerCase() !== levelFilter.toLowerCase()) return false;
       return true;
-    }).sort(compareAcademicRows);
-  }, [rows, siblingsOnly, selectedRow, familyFilter, nicFilter, fatherFilter, nameOrMobileFilter, admFilter, classFilter, sectionFilter, challanFilter, feeStatusFilter, levelFilter]);
+    });
+    const cols: Record<string, SortColumnDef<FeeBillDetailedRow>> = {
+      admission_no: { key: 'admission_no', type: 'natural', accessor: (r) => r.admission_no },
+      name: { key: 'name', type: 'text', accessor: (r) => r.name },
+      class_name: { key: 'class_name', type: 'academic_class', accessor: (r) => r.class_name },
+      tuition_fee: { key: 'tuition_fee', type: 'numeric', accessor: (r) => r.tuition_fee },
+      discount: { key: 'discount', type: 'numeric', accessor: (r) => Math.abs(Number(r.discount) || 0) },
+      other_charges: { key: 'other_charges', type: 'numeric', accessor: (r) => r.other_charges },
+      admission_fee: { key: 'admission_fee', type: 'numeric', accessor: (r) => r.admission_fee },
+      annual_exam_charges: { key: 'annual_exam_charges', type: 'numeric', accessor: (r) => r.annual_exam_charges },
+      annual_science_charges: { key: 'annual_science_charges', type: 'numeric', accessor: (r) => r.annual_science_charges },
+      arrears: { key: 'arrears', type: 'numeric', accessor: (r) => r.arrears },
+      late_fee_fine: { key: 'late_fee_fine', type: 'numeric', accessor: (r) => r.late_fee_fine },
+      payable_before: { key: 'payable_before', type: 'numeric', accessor: (r) => r.payable_before },
+      payable_after: { key: 'payable_after', type: 'numeric', accessor: (r) => r.payable_after },
+      issued_date: { key: 'issued_date', type: 'date', accessor: (r) => r.issued_date },
+      due_date: { key: 'due_date', type: 'date', accessor: (r) => r.due_date },
+      bill_no: { key: 'bill_no', type: 'numeric', accessor: (r) => r.bill_no },
+      fee_status: { key: 'fee_status', type: 'text', accessor: (r) => r.fee_status },
+      family_no: { key: 'family_no', type: 'numeric', accessor: (r) => r.family_no },
+      father_name: { key: 'father_name', type: 'text', accessor: (r) => r.father_name },
+    };
+    return sortRecords(matched, sortSpecs, cols, compareStudentsDefault);
+  }, [rows, siblingsOnly, selectedRow, familyFilter, nicFilter, fatherFilter, nameOrMobileFilter, admFilter, classFilter, sectionFilter, challanFilter, feeStatusFilter, levelFilter, sortSpecs]);
 
   const netTotals = useMemo(() => {
     return filtered.reduce(
@@ -827,6 +881,11 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   };
 
   const openPrint = async (type: BillPrintType) => {
+    const individualTypes: BillPrintType[] = ['single', 'two', 'bank3', 'bank4', 'a4_single', 'empty_bill'];
+    if (individualTypes.includes(type) && !selectedRow) {
+      showToast('Please select a student in the fee table first.');
+      return;
+    }
     setBulkLaunchMeta(null);
     setBulkPrintRows(null);
     setBulkMonthFees(null);
@@ -1037,9 +1096,38 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     }
 
     const target = newMonthName.trim();
-    if (!target) return;
-    if (isRedoMonth) {
-      const res: any = await window.api.redoMonthTerm({
+    if (!target || generatingSingleMonth) return;
+    setGeneratingSingleMonth(true);
+    try {
+      if (isRedoMonth) {
+        const res: any = await window.api.redoMonthTerm({
+          month_name: target,
+          session,
+          issue_date: newMonthIssueDate,
+          due_date: newMonthDueDate,
+          expiry_date: newMonthExpiryDate || billSettings.expiry_date,
+          copy_from_month: newMonthCopyFrom,
+          carry_arrears: newMonthCarryArrears,
+          use_define_fee: newMonthUseDefineFee,
+        });
+        if (res?.blocked || res?.ok === false) {
+          showToast(res?.error || `Cannot recreate "${target}" because fees have already been paid.`);
+          return;
+        }
+        printCacheManager.invalidateAll();
+        const updatedCfg = await window.api.getFeeBillSettings();
+        setBillSettings(updatedCfg);
+        setMonth(res.month_name);
+        setActiveModal(null);
+        setIsRedoMonth(false);
+        await loadMonthBills(res.month_name, session);
+        await refreshMonthStatuses(session);
+        showToast(
+          `Recreated ${res.created} fee bill(s) for ${res.month_name} (replaced ${res.deletedUnpaid || 0} unpaid${res.preservedPaid ? `, preserved ${res.preservedPaid} paid` : ''}).`
+        );
+        return;
+      }
+      const res = await window.api.makeNewMonthTerm({
         month_name: target,
         session,
         issue_date: newMonthIssueDate,
@@ -1049,36 +1137,17 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
         carry_arrears: newMonthCarryArrears,
         use_define_fee: newMonthUseDefineFee,
       });
-      if (res?.blocked || res?.ok === false) {
-        showToast(res?.error || `Cannot recreate "${target}" because fees have already been paid.`);
-        return;
-      }
+      printCacheManager.invalidateAll();
       const updatedCfg = await window.api.getFeeBillSettings();
       setBillSettings(updatedCfg);
       setMonth(res.month_name);
       setActiveModal(null);
-      setIsRedoMonth(false);
       await loadMonthBills(res.month_name, session);
-      showToast(
-        `Recreated ${res.created} fee bill(s) for ${res.month_name} (replaced ${res.deletedUnpaid || 0} unpaid${res.preservedPaid ? `, preserved ${res.preservedPaid} paid` : ''}).`
-      );
-      return;
+      await refreshMonthStatuses(session);
+      showToast(`Created ${res.created} fee bill(s) for ${res.month_name}${res.skipped ? ` (${res.skipped} existing skipped)` : ''}.`);
+    } finally {
+      setGeneratingSingleMonth(false);
     }
-    const res = await window.api.makeNewMonthTerm({
-      month_name: target,
-      session,
-      issue_date: newMonthIssueDate,
-      due_date: newMonthDueDate,
-      expiry_date: newMonthExpiryDate || billSettings.expiry_date,
-      copy_from_month: newMonthCopyFrom,
-      carry_arrears: newMonthCarryArrears,
-      use_define_fee: newMonthUseDefineFee,
-    });
-    const updatedCfg = await window.api.getFeeBillSettings();
-    setBillSettings(updatedCfg);
-    setMonth(res.month_name);
-    setActiveModal(null);
-    showToast(`Created ${res.created} fee bill(s) for ${res.month_name}${res.skipped ? ` (${res.skipped} existing skipped)` : ''}.`);
   };
 
   const familyHeadMap = useMemo(() => {
@@ -1369,17 +1438,30 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
       <div className="flex flex-wrap gap-1 border-b border-slate-500 shrink-0">
         {allMonths.map((m) => {
           const isCustom = !DEFAULT_MONTHS.includes(m);
+          const st = monthStatusMap[m];
+          const dotColor =
+            st?.color === 'green' ? 'bg-emerald-500' :
+            st?.color === 'blue' ? 'bg-blue-500' :
+            st?.color === 'orange' ? 'bg-orange-500' :
+            st?.color === 'yellow' ? 'bg-yellow-400' :
+            st?.color === 'red' ? 'bg-rose-500' :
+            'bg-slate-400';
+          const tip = st
+            ? `${m} (${session})\nStatus: ${st.status}\nGenerated: ${st.generated_at || '—'}\nStudents: ${st.students} | Paid: ${st.paid} | Partial: ${st.partial} | Unpaid: ${st.unpaid} | Missing: ${st.missing}`
+            : m;
           return (
             <div key={m} className="flex-1 min-w-[76px] flex items-stretch">
               <button
                 onClick={() => setMonth(m)}
-                className={`flex-1 px-2 py-1.5 text-xs sm:text-[13px] font-bold border border-b-0 ${isCustom ? 'rounded-tl' : 'rounded-t'} transition ${
+                title={tip}
+                className={`flex-1 px-2 py-1.5 text-xs sm:text-[13px] font-bold border border-b-0 flex items-center justify-center gap-1.5 ${isCustom ? 'rounded-tl' : 'rounded-t'} transition ${
                   month === m
                     ? 'bg-white text-red-700 border-slate-600 border-dashed -mb-px z-10'
                     : 'bg-[#e3ea9d] hover:bg-[#edf3b5] text-slate-800 border-slate-400'
                 }`}
               >
-                {m}
+                <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                <span>{m}</span>
               </button>
               {isCustom && (
                 <button
@@ -1570,31 +1652,31 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           <thead className="bg-[#f0f0f0] text-slate-900 font-bold sticky top-0 z-10 border-b border-slate-400 text-xs">
             <tr>
               <th className="border-r border-slate-300 px-1 py-1.5 w-6 text-center"></th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Admission<br />No.</th>
+              <SortableHeader label="Adm No." sortKey="admission_no" sortSpecs={sortSpecs} onSort={handleTableSort} align="center" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Student's Name" sortKey="name" sortSpecs={sortSpecs} onSort={handleTableSort} className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Class" sortKey="class_name" sortSpecs={sortSpecs} onSort={handleTableSort} className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Tuition Fee" sortKey="tuition_fee" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Discount" sortKey="discount" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Other" sortKey="other_charges" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Adm Fee" sortKey="admission_fee" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Exam" sortKey="annual_exam_charges" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Science" sortKey="annual_science_charges" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Arrears" sortKey="arrears" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Late Fine" sortKey="late_fee_fine" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Before Due" sortKey="payable_before" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5 bg-blue-50" />
+              <SortableHeader label="After Due" sortKey="payable_after" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5 bg-emerald-50" />
+              <SortableHeader label="Issued Date" sortKey="issued_date" sortSpecs={sortSpecs} onSort={handleTableSort} align="center" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Due Date" sortKey="due_date" sortSpecs={sortSpecs} onSort={handleTableSort} align="center" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Bill No." sortKey="bill_no" sortSpecs={sortSpecs} onSort={handleTableSort} align="right" className="border-r border-slate-300 px-2 py-1.5" />
+              <SortableHeader label="Fee Status" sortKey="fee_status" sortSpecs={sortSpecs} onSort={handleTableSort} className="border-r border-slate-300 px-2 py-1.5" />
               <th className="border-r border-slate-300 px-2 py-1.5">Student's Name</th>
-              <th className="border-r border-slate-300 px-2 py-1.5">Class</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Tuition<br />Fee</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Discount/<br />Subsidy</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Other</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Admission<br />Fee</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Annual<br />Exam</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Annual<br />Science</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Arrears</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Late Fee<br />Fine</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right bg-blue-50">Payable<br />before Due</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right bg-emerald-50">Payable<br />after Due</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Issued Date</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-center">Due Date</th>
-              <th className="border-r border-slate-300 px-2 py-1.5 text-right">Bill No.</th>
-              <th className="border-r border-slate-300 px-2 py-1.5">Fee Status</th>
-              <th className="border-r border-slate-300 px-2 py-1.5">Student's Name</th>
-              <th className="border-r border-slate-300 px-2 py-1.5">Family No.</th>
+              <SortableHeader label="Family No." sortKey="family_no" sortSpecs={sortSpecs} onSort={handleTableSort} className="border-r border-slate-300 px-2 py-1.5" />
               <th className="border-r border-slate-300 px-2 py-1.5">Head Student's Name</th>
               <th className="border-r border-slate-300 px-2 py-1.5">Head's<br />Student Class</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-center">Print Bill</th>
               <th className="border-r border-slate-300 px-2 py-1.5">Mobile No.</th>
               <th className="border-r border-slate-300 px-2 py-1.5">Fee Months</th>
-              <th className="border-r border-slate-300 px-2 py-1.5">Father's Name</th>
+              <SortableHeader label="Father's Name" sortKey="father_name" sortSpecs={sortSpecs} onSort={handleTableSort} className="border-r border-slate-300 px-2 py-1.5" />
               <th className="border-r border-slate-300 px-2 py-1.5">Amount in Words</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-right">Fee for one<br />Month</th>
               <th className="border-r border-slate-300 px-2 py-1.5 text-center">Session</th>
@@ -1780,9 +1862,69 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
         />
       </div>
 
-      {/* Middle + Bottom Button Dock (reports & month controls; all voucher printing via Bulk Print) */}
+      {/* Middle + Bottom Button Dock (individual quick-print, reports & month controls) */}
       <div className="bg-[#e8eeaa] border border-[#a9b35e] rounded-lg p-2 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+          <button
+            type="button"
+            disabled={!selectedRow}
+            onClick={() => openPrint('single')}
+            title={selectedRow ? `Single Copy — Student copy (${selectedRow.name})` : 'Select a student in the fee table first'}
+            aria-label="Single Copy — Student copy"
+            className="px-2.5 py-1.5 bg-white hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white border border-slate-400 rounded shadow-xs"
+          >
+            Single Copy
+          </button>
+          <button
+            type="button"
+            disabled={!selectedRow}
+            onClick={() => openPrint('two')}
+            title={selectedRow ? `Two Copies — School and Student (${selectedRow.name})` : 'Select a student in the fee table first'}
+            aria-label="Two Copies — School and Student"
+            className="px-2.5 py-1.5 bg-white hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white border border-slate-400 rounded shadow-xs"
+          >
+            Two Copies
+          </button>
+          <button
+            type="button"
+            disabled={!selectedRow}
+            onClick={() => openPrint('bank3')}
+            title={selectedRow ? `Bank 3 Copies — School, Bank and Student (${selectedRow.name})` : 'Select a student in the fee table first'}
+            aria-label="Bank 3 Copies — School, Bank and Student"
+            className="px-2.5 py-1.5 bg-white hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white border border-slate-400 rounded shadow-xs"
+          >
+            Bank 3 Copies
+          </button>
+          <button
+            type="button"
+            disabled={!selectedRow}
+            onClick={() => openPrint('bank4')}
+            title={selectedRow ? `Bank 4 Copies — School, Bank, Student and Office (${selectedRow.name})` : 'Select a student in the fee table first'}
+            aria-label="Bank 4 Copies — School, Bank, Student and Office"
+            className="px-2.5 py-1.5 bg-white hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white border border-slate-400 rounded shadow-xs"
+          >
+            Bank 4 Copies
+          </button>
+          <button
+            type="button"
+            disabled={!selectedRow}
+            onClick={() => openPrint('a4_single')}
+            title={selectedRow ? `Bill on A4 (${selectedRow.name})` : 'Select a student in the fee table first'}
+            aria-label="Bill on A4"
+            className="px-2.5 py-1.5 bg-white hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white border border-slate-400 rounded shadow-xs"
+          >
+            Bill on A4
+          </button>
+          <button
+            type="button"
+            disabled={!selectedRow}
+            onClick={() => openPrint('empty_bill')}
+            title={selectedRow ? 'Empty Bill — Blank 3-copy voucher template' : 'Select a student in the fee table first'}
+            aria-label="Empty Bill"
+            className="px-2.5 py-1.5 bg-white hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white border border-slate-400 rounded shadow-xs"
+          >
+            Empty Bill
+          </button>
           <button onClick={() => openPrint('master_all')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Master Fee Bill</button>
           <button onClick={() => openPrint('master_left')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Master w/ Left</button>
           <button onClick={() => openPrint('master_family')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Master Family</button>
@@ -1812,6 +1954,14 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           </button>
           <button onClick={() => { setTmpHeading(billSettings.bill_heading || 'Fee Bill'); setTmpSecondaryBank(billSettings.secondary_bank_text || ''); setActiveModal('heading'); }} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Bill Heading</button>
           <button onClick={() => { setIsRedoMonth(false); setNewMonthName(''); setNewMonthMode('single'); setBulkConfirmShorter(false); setActiveModal('new_month'); }} className="px-2.5 py-1.5 bg-white hover:bg-emerald-50 border border-slate-400 rounded shadow-xs">New Month/Term...</button>
+          <button
+            type="button"
+            onClick={() => { setManageBillsTab('undo'); setManageBillsOpen(true); }}
+            className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-400 rounded shadow-xs"
+            title="Manage Fee Bills: Undo Generation, Rebuild Fee Bills, Recalculate Arrears, Generate Missing Bills, Generation History & Restore"
+          >
+            Manage Fee Bills...
+          </button>
           <button
             onClick={openRedoMonthModal}
             className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-500 rounded shadow-xs"
@@ -2835,6 +2985,19 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           onClose={() => setShowFindSetModal(false)}
         />
       )}
+      <ManageFeeBillsDialog
+        open={manageBillsOpen}
+        initialTab={manageBillsTab}
+        month={month}
+        session={session}
+        selectedRow={selectedRow}
+        classes={uniqueClasses}
+        onClose={() => setManageBillsOpen(false)}
+        onChanged={async () => {
+          await loadMonthBills(month, session);
+          await refreshMonthStatuses(session);
+        }}
+      />
     </div>
     </>
   );

@@ -73,6 +73,42 @@ export const AccountingSuite: React.FC<Props> = ({ initialMode, onBack }) => {
   } | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
   const [paperSize, setPaperSize] = useState<PrintPaperSize>('A4 portrait');
+  const [healthModalOpen, setHealthModalOpen] = useState(false);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthReport, setHealthReport] = useState<Awaited<ReturnType<typeof window.api.runFinancialHealthCheck>> | null>(null);
+
+  const runHealthCheck = async () => {
+    setHealthModalOpen(true);
+    setHealthLoading(true);
+    try {
+      const res = await window.api.runFinancialHealthCheck({});
+      setHealthReport(res);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to run Financial Health Check.', 'error');
+    } finally {
+      setHealthLoading(false);
+    }
+  };
+
+  const exportHealthAuditCsv = () => {
+    if (!healthReport) return;
+    const rows = [
+      'Severity,Module,Record Reference,Expected,Actual,Difference,Reason,Recommended Action',
+      ...healthReport.issues.map((i) =>
+        [i.severity, i.module, i.recordRef, i.expectedAmount, i.actualAmount, i.difference, i.reason, i.recommendedAction]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(',')
+      ),
+    ];
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `financial-health-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported Financial Health Audit Report.', 'success');
+  };
 
   const reload = async () => {
     setLoading(true);
@@ -557,6 +593,14 @@ export const AccountingSuite: React.FC<Props> = ({ initialMode, onBack }) => {
           </button>
           <button
             type="button"
+            onClick={runHealthCheck}
+            className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+            title="Read-only Financial Reconciliation & Integrity Check"
+          >
+            <Scale className="w-3.5 h-3.5" /> Financial Health Check
+          </button>
+          <button
+            type="button"
             onClick={exportCsv}
             className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
           >
@@ -961,6 +1005,95 @@ export const AccountingSuite: React.FC<Props> = ({ initialMode, onBack }) => {
               <button type="submit" className="px-5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold">Post Voucher</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {healthModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-300 shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Scale className="w-4 h-4 text-amber-400" /> Financial Health Check (Read-Only Reconciliation)
+                </h3>
+                <p className="text-[11px] text-slate-300">Audits bills, receipts, balances, carry-forwards &amp; payroll without modifying records</p>
+              </div>
+              <button onClick={() => setHealthModalOpen(false)} className="p-1 hover:bg-slate-700 rounded-lg"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              {healthLoading ? (
+                <div className="py-10 text-center text-slate-500 font-bold">Running reconciliation checks...</div>
+              ) : healthReport ? (
+                <>
+                  <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                    healthReport.overallStatus === 'GREEN' ? 'bg-emerald-50 border-emerald-300 text-emerald-900' :
+                    healthReport.overallStatus === 'AMBER' ? 'bg-amber-50 border-amber-300 text-amber-900' :
+                    'bg-rose-50 border-rose-300 text-rose-900'
+                  }`}>
+                    <div className="font-extrabold text-sm">
+                      Status: {healthReport.overallStatus} — {
+                        healthReport.overallStatus === 'GREEN' ? 'Verified and reconciled (0 issues).' :
+                        healthReport.overallStatus === 'AMBER' ? `${healthReport.amberCount} item(s) require review.` :
+                        `${healthReport.redCount} financial discrepancy(ies) detected!`
+                      }
+                    </div>
+                    <div className="flex gap-2">
+                      <button type="button" onClick={runHealthCheck} className="px-3 py-1 bg-white border border-slate-300 rounded-lg font-bold">Re-run</button>
+                      <button type="button" onClick={exportHealthAuditCsv} className="px-3 py-1 bg-slate-800 text-white rounded-lg font-bold">Export Audit Report</button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                      <div className="text-[10px] text-slate-500">Active Bills</div>
+                      <div className="text-base font-extrabold">{healthReport.summary.totalActiveBills.toLocaleString()}</div>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                      <div className="text-[10px] text-slate-500">Total Billed</div>
+                      <div className="text-base font-extrabold font-mono">Rs. {healthReport.summary.totalBilled.toLocaleString()}</div>
+                    </div>
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+                      <div className="text-[10px] text-emerald-700">Total Collected (Tx)</div>
+                      <div className="text-base font-extrabold font-mono text-emerald-800">Rs. {healthReport.summary.totalCollectedTx.toLocaleString()}</div>
+                    </div>
+                    <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5">
+                      <div className="text-[10px] text-rose-700">Total Outstanding</div>
+                      <div className="text-base font-extrabold font-mono text-rose-800">Rs. {healthReport.summary.totalOutstanding.toLocaleString()}</div>
+                    </div>
+                  </div>
+                  {healthReport.issues.length > 0 && (
+                    <div className="border border-slate-300 rounded-xl overflow-hidden">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead className="bg-slate-100 border-b border-slate-300">
+                          <tr>
+                            <th className="px-2 py-1.5">Severity</th>
+                            <th className="px-2 py-1.5">Module</th>
+                            <th className="px-2 py-1.5">Record</th>
+                            <th className="px-2 py-1.5 text-right">Expected</th>
+                            <th className="px-2 py-1.5 text-right">Actual</th>
+                            <th className="px-2 py-1.5 text-right">Diff</th>
+                            <th className="px-2 py-1.5">Reason &amp; Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {healthReport.issues.map((iss, idx) => (
+                            <tr key={idx}>
+                              <td className={`px-2 py-1 font-extrabold ${iss.severity === 'RED' ? 'text-rose-700' : 'text-amber-700'}`}>{iss.severity}</td>
+                              <td className="px-2 py-1 font-semibold">{iss.module}</td>
+                              <td className="px-2 py-1">{iss.recordRef}</td>
+                              <td className="px-2 py-1 text-right font-mono">{iss.expectedAmount.toLocaleString()}</td>
+                              <td className="px-2 py-1 text-right font-mono">{iss.actualAmount.toLocaleString()}</td>
+                              <td className="px-2 py-1 text-right font-mono font-bold">{iss.difference.toLocaleString()}</td>
+                              <td className="px-2 py-1">{iss.reason} — <span className="text-slate-500">{iss.recommendedAction}</span></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+          </div>
         </div>
       )}
     </div>
