@@ -564,6 +564,17 @@ declare global {
           recommendedAction: string;
         }[];
       }>;
+      renderHtmlPdf: (payload: { html: string; pageSize?: 'A4' | 'Legal'; landscape?: boolean; noMargin?: boolean; outPath?: string }) => Promise<{ ok: boolean; filePath?: string; bytes: number }>;
+      waGetTemplates: () => Promise<{ id: number; code: string; language: string; title: string; body: string }[]>;
+      waSaveTemplate: (payload: { code: string; language: string; title: string; body: string }) => Promise<{ ok: boolean }>;
+      waValidatePhone: (payload: { phone: string }) => Promise<{ valid: boolean; status: string; normalized: string; error: string }>;
+      waEnqueueBatch: (payload: { items: any[]; actorId?: string }) => Promise<{ ok: boolean; queued: number; skippedDuplicates: number; invalidNumbers: number; queuedIds: number[] }>;
+      waUpdateQueueItem: (payload: { id: number; status: string; error_message?: string; message_ref?: string; pdf_path?: string; actor_id?: string }) => Promise<{ ok: boolean }>;
+      waControlQueue: (payload: { action: string; ids?: number[] }) => Promise<{ ok: boolean }>;
+      waListQueue: (payload?: { status?: string }) => Promise<any[]>;
+      waListHistory: (payload?: { class_name?: string; section?: string; doc_type?: string; status?: string; student?: string }) => Promise<any[]>;
+      waGetConnectionStatus: () => Promise<{ status: string; ready: boolean }>;
+      waAttachPdf: (payload: { filePath: string }) => Promise<{ ok: boolean; attached?: boolean; filePath?: string; status?: string; error?: string }>;
       getPrevMonthBalances: (payload: { prev_month: string; session?: string }) => Promise<Record<number, number>>;
       linkFamilySiblings: (payload: { family_no?: string; admission_nos?: number[]; unlink_admission_nos?: number[] }) => Promise<{ family_no: string; linked: number; unlinked: number }>;
       autoLinkSiblings: () => Promise<{ groupsLinked: number; studentsUpdated: number }>;

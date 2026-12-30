@@ -307,41 +307,40 @@ export const BulkPrintDialog: React.FC<BulkPrintDialogProps> = ({
     return plans;
   }, [targetStudents, orderedMonths, monthBillsMap, statusFilter, prepByClass, useCombinedVoucher]);
 
-  // Pre-warm payment history class-by-class in batched IPC calls so ready classes can print immediately
+  // Pre-warm ALL missing payment histories in ONE batched IPC call (zero per-class sequential round-trips)
   const prepareClasses = useCallback(async (onlyFailed = false) => {
     const t0 = performance.now();
     cancelRef.current = false;
-    let firstRecorded = false;
-    for (const plan of classPlans) {
+    const targetPlans = classPlans.filter((p) => !onlyFailed || prepByClass[p.key]?.status === 'failed');
+    if (targetPlans.length === 0) return;
+
+    try {
+      const allMissingAdms = Array.from(
+        new Set(
+          targetPlans
+            .flatMap((p) => p.bills.map((b) => b.admission_no))
+            .filter((a) => !historyCache[a])
+        )
+      );
+
+      if (allMissingAdms.length > 0 && typeof window.api.getFeePaymentHistoryBatch === 'function') {
+        const batch = await window.api.getFeePaymentHistoryBatch({ admission_nos: allMissingAdms, session });
+        if (cancelRef.current) return;
+        setHistoryCache((prev) => ({ ...prev, ...batch }));
+      }
+
+      const readyMap: Record<string, { status: 'ready' }> = {};
+      for (const p of targetPlans) readyMap[p.key] = { status: 'ready' };
+      setPrepByClass((prev) => ({ ...prev, ...readyMap }));
+      const elapsed = Math.round(performance.now() - t0);
+      setTimingMetrics((prev) => ({ ...prev, firstReadyMs: elapsed, totalMs: elapsed }));
+    } catch (err: any) {
       if (cancelRef.current) return;
-      if (onlyFailed && prepByClass[plan.key]?.status !== 'failed') continue;
-      if (plan.bills.length === 0) {
-        setPrepByClass((prev) => ({ ...prev, [plan.key]: { status: 'ready' } }));
-        continue;
+      const failMap: Record<string, { status: 'failed'; error: string }> = {};
+      for (const p of targetPlans) {
+        failMap[p.key] = { status: 'failed', error: err?.message || 'Batch prep failed' };
       }
-      setPrepByClass((prev) => ({ ...prev, [plan.key]: { status: 'preparing' } }));
-      try {
-        const adms = Array.from(new Set(plan.bills.map((b) => b.admission_no))).filter((a) => !historyCache[a]);
-        if (adms.length > 0 && typeof window.api.getFeePaymentHistoryBatch === 'function') {
-          const batch = await window.api.getFeePaymentHistoryBatch({ admission_nos: adms, session });
-          if (cancelRef.current) return;
-          setHistoryCache((prev) => ({ ...prev, ...batch }));
-        }
-        setPrepByClass((prev) => ({ ...prev, [plan.key]: { status: 'ready' } }));
-        if (!firstRecorded) {
-          firstRecorded = true;
-          setTimingMetrics((prev) => ({ ...prev, firstReadyMs: Math.round(performance.now() - t0) }));
-        }
-        await new Promise((r) => window.setTimeout(r, 0));
-      } catch (err: any) {
-        setPrepByClass((prev) => ({
-          ...prev,
-          [plan.key]: { status: 'failed', error: err?.message || 'Batch prep failed' },
-        }));
-      }
-    }
-    if (!cancelRef.current) {
-      setTimingMetrics((prev) => ({ ...prev, totalMs: Math.round(performance.now() - t0) }));
+      setPrepByClass((prev) => ({ ...prev, ...failMap }));
     }
   }, [classPlans, historyCache, prepByClass, session]);
 

@@ -724,9 +724,36 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
                 } else if (res?.filePath) {
                   if (res.waWebUrl) {
                     window.dispatchEvent(new CustomEvent('app:open-whatsapp', { detail: { url: res.waWebUrl, filePath: res.filePath } }));
-                    showToast(`PDF saved & WhatsApp opened inside app — drop the highlighted PDF to send!`, 'success');
+                    if (typeof window.api.waAttachPdf === 'function') {
+                      setTimeout(async () => {
+                        const att = await window.api.waAttachPdf({ filePath: res.filePath! }).catch(() => null);
+                        if (att?.attached) {
+                          showToast('PDF attached directly in built-in WhatsApp! Review recipient and click Send.', 'success');
+                        } else if (att?.status === 'Authentication Required') {
+                          showToast('Please scan the WhatsApp QR code once in the built-in WhatsApp tab, then click Attach.', 'info');
+                        } else {
+                          showToast(`PDF ready & WhatsApp opened (${res.filePath}).`, 'success');
+                        }
+                      }, 800);
+                    } else {
+                      showToast(`PDF saved & WhatsApp opened inside app — drop the highlighted PDF to send!`, 'success');
+                    }
                   } else {
                     showToast(`PDF saved (${res.filePath}) — attach it in WhatsApp!`, 'success');
+                  }
+                  if (typeof window.api.waEnqueueBatch === 'function' && whatsappPhone) {
+                    window.api.waEnqueueBatch({
+                      items: [{
+                        admission_no: pdfMeta?.admission_no || 0,
+                        student_name: documentTitle || title,
+                        doc_type: pdfMeta?.doc_type || 'GENERAL_DOCUMENT',
+                        bill_no: '',
+                        doc_version: issuedDoc?.version || 1,
+                        recipient_phone: whatsappPhone,
+                        message_text: whatsappText || `Assalam-o-Alaikum, please find attached ${documentTitle || title}.pdf`,
+                        pdf_path: res.filePath,
+                      }],
+                    }).catch(() => {});
                   }
                 }
               } catch (err: any) {

@@ -30,6 +30,7 @@ import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView'
 import { BulkPrintDialog, BulkPrintLaunchPayload } from '../components/BulkPrintDialog';
 import { SortableHeader } from '../components/SortableHeader';
 import { ManageFeeBillsDialog, ManageFeeBillsTab } from '../components/ManageFeeBillsDialog';
+import { WhatsAppManagerModal } from '../components/WhatsAppManagerModal';
 import { printCacheManager } from '../utils/printCacheManager';
 import { compareStudentsDefault, nextSortSpecs, sortRecords, type SortColumnDef } from '../utils/sorting/sortRecords';
 import { getModuleSortState, saveModuleSortState, type SortSpecItem } from '../utils/sorting/sortingPreferences';
@@ -670,6 +671,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   };
 
   const [manageBillsOpen, setManageBillsOpen] = useState(false);
+  const [waManagerOpen, setWaManagerOpen] = useState(false);
   const [manageBillsTab, setManageBillsTab] = useState<ManageFeeBillsTab>('undo');
   const [generatingSingleMonth, setGeneratingSingleMonth] = useState(false);
   const [monthStatusMap, setMonthStatusMap] = useState<Record<string, { status: string; color: string; generated_at: string; students: number; paid: number; partial: number; unpaid: number; missing: number; paused: boolean }>>({});
@@ -1993,6 +1995,14 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           <button onClick={() => openWhatsApp(selectedRow)} className="px-2 py-1 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
             <MessageCircle className="w-3 h-3 text-green-600" /> WA Voucher
           </button>
+          <button
+            type="button"
+            onClick={() => setWaManagerOpen(true)}
+            className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-400 rounded flex items-center gap-1 whitespace-nowrap"
+            title="Bulk WhatsApp Sending, Persistent Queue & History"
+          >
+            <MessageCircle className="w-3 h-3 text-emerald-700" /> WA Bulk/Queue
+          </button>
           <button onClick={() => { setSmsText(selectedRow ? formatFeeMessage(selectedRow) : ''); setActiveModal('whatsapp'); }} className="px-2 py-1 bg-white hover:bg-green-50 border border-slate-400 rounded flex items-center gap-1 whitespace-nowrap">
             <MessageCircle className="w-3 h-3 text-green-600" /> WA SMS
           </button>
@@ -2997,6 +3007,15 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           await loadMonthBills(month, session);
           await refreshMonthStatuses(session);
         }}
+      />
+      <WhatsAppManagerModal
+        open={waManagerOpen}
+        month={month}
+        session={session}
+        schoolName={schoolInfo.school_name}
+        rows={filtered}
+        selectedRow={selectedRow}
+        onClose={() => setWaManagerOpen(false)}
       />
     </div>
     </>

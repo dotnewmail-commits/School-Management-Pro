@@ -8,6 +8,8 @@ const studentQueries = require('./student-queries.cjs');
 const moduleQueries = require('./module-queries.cjs');
 const feeBillQueries = require('./fee-bill-queries.cjs');
 const financialReconciliation = require('./financial-reconciliation.cjs');
+const pdfWorker = require('./pdf-worker.cjs');
+const whatsappSvc = require('./whatsapp-service.cjs');
 const ledgerService = require('./ledger-service.cjs');
 const voucherSetsService = require('./voucher-sets-service.cjs');
 const examQueries = require('./exam-queries.cjs');
@@ -1822,6 +1824,103 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('feeBills:validateForPayment', (_e, payload) => feeBillQueries.validateBillForPayment(db, payload || {}));
   ipcMain.handle('accounts:financialHealthCheck', (_e, payload) => financialReconciliation.runFinancialHealthCheck(db, payload || {}));
+
+  // --- BACKGROUND PDF WORKER & CENTRALIZED WHATSAPP SERVICE ---
+  ipcMain.handle('system:renderHtmlPdf', async (_e, payload = {}) => {
+    const buf = await pdfWorker.renderHtmlToPdfBuffer(String(payload.html || ''), payload);
+    if (payload.outPath) {
+      fs.mkdirSync(path.dirname(payload.outPath), { recursive: true });
+      fs.writeFileSync(payload.outPath, buf);
+      return { ok: true, filePath: payload.outPath, bytes: buf.length };
+    }
+    return { ok: true, bytes: buf.length };
+  });
+
+  ipcMain.handle('whatsapp:getTemplates', () => whatsappSvc.listTemplates(db));
+  ipcMain.handle('whatsapp:saveTemplate', (_e, payload) => {
+    const res = whatsappSvc.saveTemplate(db, payload || {});
+    db.save();
+    return res;
+  });
+  ipcMain.handle('whatsapp:validatePhone', (_e, payload) => whatsappSvc.validateWhatsAppPhone(payload?.phone));
+  ipcMain.handle('whatsapp:enqueueBatch', (_e, payload) => {
+    const res = whatsappSvc.enqueueWhatsAppBatch(db, payload || {});
+    db.save();
+    return res;
+  });
+  ipcMain.handle('whatsapp:updateQueueItem', (_e, payload) => {
+    const res = whatsappSvc.updateQueueItemStatus(db, payload || {});
+    db.save();
+    return res;
+  });
+  ipcMain.handle('whatsapp:controlQueue', (_e, payload) => {
+    const res = whatsappSvc.controlQueue(db, payload || {});
+    db.save();
+    return res;
+  });
+  ipcMain.handle('whatsapp:listQueue', (_e, payload) => whatsappSvc.listQueue(db, payload || {}));
+  ipcMain.handle('whatsapp:listHistory', (_e, payload) => whatsappSvc.listHistory(db, payload || {}));
+
+  ipcMain.handle('whatsapp:getConnectionStatus', async () => {
+    try {
+      const { webContents } = require('electron');
+      const waWc = webContents.getAllWebContents().find((wc) => !wc.isDestroyed() && wc.getURL().includes('web.whatsapp.com'));
+      if (!waWc) return { status: 'Disconnected', ready: false };
+      const state = await waWc.executeJavaScript(`
+        (() => {
+          if (document.querySelector('[data-testid="chat-list"], #pane-side')) return 'Connected';
+          if (document.querySelector('canvas[aria-label*="Scan"], [data-ref]')) return 'Authentication Required';
+          return 'Connecting';
+        })()
+      `).catch(() => 'Connecting');
+      return { status: state, ready: state === 'Connected' };
+    } catch {
+      return { status: 'Disconnected', ready: false };
+    }
+  });
+
+  ipcMain.handle('whatsapp:attachPdf', async (_e, payload = {}) => {
+    const filePath = String(payload.filePath || '').trim();
+    if (!filePath || !fs.existsSync(filePath)) {
+      return { ok: false, error: 'PDF file does not exist on disk.' };
+    }
+    try {
+      const { webContents } = require('electron');
+      const waWc = webContents.getAllWebContents().find((wc) => !wc.isDestroyed() && wc.getURL().includes('web.whatsapp.com'));
+      if (!waWc) {
+        return { ok: false, status: 'Disconnected', error: 'Built-in WhatsApp session is not open or disconnected.' };
+      }
+      // Check if logged in
+      const loggedIn = await waWc.executeJavaScript(`Boolean(document.querySelector('[data-testid="chat-list"], #pane-side'))`).catch(() => false);
+      if (!loggedIn) {
+        return { ok: false, status: 'Authentication Required', error: 'WhatsApp Web requires QR authentication first.' };
+      }
+      // Try attaching directly to WhatsApp Web file input via CDP DOM.setFileInputFiles
+      try {
+        if (!waWc.debugger.isAttached()) waWc.debugger.attach('1.3');
+        // Click attach button if file input isn't mounted yet
+        await waWc.executeJavaScript(`
+          (() => {
+            const btn = document.querySelector('[data-testid="attach-menu-plus"], [aria-label="Attach"], span[data-icon="plus"]')?.closest('button,div[role="button"]');
+            if (btn) btn.click();
+          })()
+        `).catch(() => {});
+        await new Promise((r) => setTimeout(r, 250));
+        const { root } = await waWc.debugger.sendCommand('DOM.getDocument', { depth: -1 });
+        const { nodeId } = await waWc.debugger.sendCommand('DOM.querySelector', {
+          nodeId: root.nodeId,
+          selector: 'input[type="file"][accept="*"], input[type="file"]',
+        });
+        if (nodeId) {
+          await waWc.debugger.sendCommand('DOM.setFileInputFiles', { nodeId, files: [filePath] });
+          return { ok: true, attached: true, filePath };
+        }
+      } catch {}
+      return { ok: true, attached: false, filePath, fallback: 'ready_in_panel' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Failed to attach PDF.' };
+    }
+  });
   ipcMain.handle('feeBills:prevMonthBalances', (_e, payload) => feeBillQueries.getPreviousMonthBillsMap(db, payload.prev_month, payload.session));
   ipcMain.handle('feeBills:linkFamily', (_e, payload) => feeBillQueries.linkFamilySiblings(db, payload || {}));
   ipcMain.handle('feeBills:autoLinkSiblings', () => feeBillQueries.autoLinkSiblingsByParent(db));

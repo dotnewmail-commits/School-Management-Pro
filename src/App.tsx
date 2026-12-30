@@ -25,6 +25,7 @@ import {
   Cloud,
   X,
 } from 'lucide-react';
+import { WhatsAppManagerModal } from './components/WhatsAppManagerModal';
 import { Dashboard } from './pages/Dashboard';
 import { StudentsRecordMenu } from './pages/StudentsRecordMenu';
 import { EntryTestModule } from './pages/EntryTestModule';
@@ -155,6 +156,7 @@ export default function App() {
   const [hideUpdateBanner, setHideUpdateBanner] = useState(false);
   const [whatsappUrl, setWhatsappUrl] = useState('https://web.whatsapp.com');
   const [whatsappPdfHint, setWhatsappPdfHint] = useState('');
+  const [waModalOpen, setWaModalOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [themeId, setThemeId] = useState<AppThemeId>(() => getSavedTheme());
@@ -1063,6 +1065,22 @@ export default function App() {
                 )}
               </div>
               <div className="flex items-center gap-1.5">
+                {whatsappPdfHint && typeof window.api?.waAttachPdf === 'function' && (
+                  <button
+                    type="button"
+                    onClick={() => window.api.waAttachPdf({ filePath: whatsappPdfHint })}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                  >
+                    Attach Ready PDF
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setWaModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg border border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold"
+                >
+                  Queue &amp; History
+                </button>
                 <button
                   type="button"
                   onClick={() => setWhatsappUrl(`https://web.whatsapp.com/?t=${Date.now()}`)}
@@ -1105,6 +1123,11 @@ export default function App() {
               </div>
             )}
           </div>
+          <WhatsAppManagerModal
+            open={waModalOpen}
+            initialTab="queue"
+            onClose={() => setWaModalOpen(false)}
+          />
           </ErrorBoundary>
         </main>
       </div>
