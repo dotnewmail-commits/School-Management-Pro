@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, MessageCircle, Printer, Users } from 'lucide-react';
 import { OfficialSignature, useSchoolBranding } from './OfficialSignature';
-import { printWithTitle } from '../utils/printTitle';
+import { printWithTitle, waitForPrintReady } from '../utils/printTitle';
 
 interface FamilyFeeReportPrintViewProps {
   familyNo?: string;
@@ -89,6 +89,7 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
 
   return (
     <div className="h-full overflow-y-auto bg-slate-100 p-3 print:h-auto print:overflow-visible print:bg-white print:p-0">
+      <style>{`@media print { @page { size: A4 portrait; margin: 8mm; } tfoot { display: table-row-group; } }`}</style>
       {/* Toolbar */}
       <div className="no-print max-w-[210mm] mx-auto mb-3 bg-white border border-slate-300 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-sm">
         <div className="flex items-center gap-2">
@@ -108,14 +109,16 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
           <button
             type="button"
             disabled={loading || !report}
-            onClick={() =>
-              window.api.exportPdfForWhatsApp({
+            onClick={async () => {
+              await waitForPrintReady();
+              await window.api.exportPdfForWhatsApp({
                 title: docTitle,
                 paperSize: 'A4 portrait',
+                noMargin: true,
                 phone: report?.mobile || '',
                 text: `Assalam-o-Alaikum, please find attached Family Fee Statement (${report?.family_no || ''}, Total Paid: Rs. ${Number(report?.totals?.total_paid || 0).toLocaleString()}, Balance Due: Rs. ${Number(report?.totals?.current_due || 0).toLocaleString()}).`,
-              })
-            }
+              });
+            }}
             className="px-3.5 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
           >
             <MessageCircle className="w-3.5 h-3.5" /> WhatsApp PDF
@@ -245,12 +248,12 @@ export const FamilyFeeReportPrintView: React.FC<FamilyFeeReportPrintViewProps> =
                       <td className="border border-slate-300 px-2 py-1 font-semibold">{sib.name}</td>
                       <td className="border border-slate-300 px-2 py-1">{sib.class_name} {sib.section}</td>
                       <td className="border border-slate-300 px-2 py-1 text-center">{sib.status}</td>
-                      <td className="border border-slate-300 px-2 py-1 text-right font-mono">{sib.totals.total_tuition.toLocaleString()}</td>
-                      <td className="border border-slate-300 px-2 py-1 text-right font-mono text-red-700">{sib.totals.total_discount.toLocaleString()}</td>
-                      <td className="border border-slate-300 px-2 py-1 text-right font-mono">{(sib.totals.total_other_charges + sib.totals.total_late_fine).toLocaleString()}</td>
-                      <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold">{sib.totals.total_billed.toLocaleString()}</td>
-                      <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold text-emerald-700">{sib.totals.total_paid.toLocaleString()}</td>
-                      <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold text-rose-700">{sib.totals.current_due.toLocaleString()}</td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono">{Number(sib.totals?.total_tuition ?? 0).toLocaleString()}</td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono text-red-700">{Number(sib.totals?.total_discount ?? 0).toLocaleString()}</td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono">{(Number(sib.totals?.total_other_charges ?? 0) + Number(sib.totals?.total_late_fine ?? 0)).toLocaleString()}</td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold">{Number(sib.totals?.total_billed ?? 0).toLocaleString()}</td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold text-emerald-700">{Number(sib.totals?.total_paid ?? 0).toLocaleString()}</td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold text-rose-700">{Number(sib.totals?.current_due ?? 0).toLocaleString()}</td>
                     </tr>
                   ))}
                 </tbody>

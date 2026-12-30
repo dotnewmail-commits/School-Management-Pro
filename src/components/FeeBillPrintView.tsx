@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { FeeBillDetailedRow, FeeBillSettings, VoucherTemplateId } from '../types';
+import { FeeBillDetailedRow, FeeBillSettings, SchoolSettings, VoucherTemplateId } from '../types';
 import { getVoucherTemplate, VOUCHER_TEMPLATES } from '../utils/voucherTemplates';
 import { AdmissionBarcode } from './AdmissionBarcode';
 import { PageSetupBar, PrintPaperSize } from './PageSetupBar';
-import { OfficialSignature } from './OfficialSignature';
+import { OfficialSignature, useSchoolBranding } from './OfficialSignature';
+import { computeElementBoxMm, parseVoucherElementStyles } from '../utils/voucherElementStyles';
 import { Printer } from 'lucide-react';
 import { buildStudentDocTitle, printWithTitle } from '../utils/printTitle';
 
@@ -43,6 +44,12 @@ interface Props {
   reminderTag?: string;
   isReceipt?: boolean;
   statusFilterLabel?: string;
+  initialPaperSize?: PrintPaperSize;
+  initialTemplate?: VoucherTemplateId;
+  preloadedHistory?: Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string; pay_date?: string; payments?: { amount: number; date: string }[] }[]>;
+  nextClassAction?: { label: string; onClick: () => void } | null;
+  previewBranding?: SchoolSettings | null;
+  embeddedPreview?: boolean;
   onClose: () => void;
 }
 
@@ -55,6 +62,9 @@ const PAYMENT_TERMS = [
 ];
 
 function calcBefore(r: FeeBillDetailedRow) {
+  if (Array.isArray(r.combined_months) && r.combined_months.length > 1) {
+    return Math.max(0, Number(r.payable_before) || 0);
+  }
   return Math.max(
     0,
     (Number(r.tuition_fee) || 0) +
@@ -96,8 +106,22 @@ export const FeeBillPrintView: React.FC<Props> = ({
   reminderTag,
   isReceipt = false,
   statusFilterLabel = 'All',
+  initialPaperSize,
+  initialTemplate,
+  preloadedHistory,
+  nextClassAction,
+  previewBranding,
+  embeddedPreview = false,
   onClose,
 }) => {
+  const hookBranding = useSchoolBranding();
+  const activeBranding = previewBranding ?? hookBranding;
+  const elemStyles = useMemo(() => parseVoucherElementStyles(activeBranding?.voucher_element_styles), [activeBranding?.voucher_element_styles]);
+  const hasCustomElemStyles = Boolean(activeBranding?.voucher_element_styles);
+  const logoSrc = activeBranding?.logo_data || '/api/asset/mono.jpg';
+  const stampSrc = activeBranding?.stamp_data || '/api/asset/stamp.png';
+  const logoBox = computeElementBoxMm(elemStyles.logo_data);
+  const stampBox = computeElementBoxMm(elemStyles.stamp_data);
   const [historyByAdm, setHistoryByAdm] = useState<
     Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string; pay_date?: string; payments?: { amount: number; date: string }[] }[]>
   >({});
@@ -178,14 +202,13 @@ export const FeeBillPrintView: React.FC<Props> = ({
   }, [isChallan, challanList.length, renderAllForPrint]);
 
   const defaultPaper: PrintPaperSize =
-    printType === 'family_portrait'
-      ? 'A4 portrait'
-      : 'A4 landscape';
+    initialPaperSize ||
+    (printType === 'family_portrait' ? 'A4 portrait' : 'A4 landscape');
 
   const [paperSize, setPaperSize] = useState<PrintPaperSize>(defaultPaper);
   const isPosA4SideBySide = isPos80 && ((printType === 'pos80_2' && paperSize.includes('landscape')) || posSideBySideA4);
   const [voucherPageMode, setVoucherPageMode] = useState<'separate' | 'same_page'>('separate');
-  const [activeTemplate, setActiveTemplate] = useState<VoucherTemplateId>((settings.voucher_template as VoucherTemplateId) || 'classic');
+  const [activeTemplate, setActiveTemplate] = useState<VoucherTemplateId>(initialTemplate || (settings.voucher_template as VoucherTemplateId) || 'classic');
   const [issuedMeta, setIssuedMeta] = useState<{ version?: number; is_reprint?: boolean; is_revised?: boolean; revision_note?: string } | null>(null);
   const [fitToScreen, setFitToScreen] = useState(true);
   const [previewZoom, setPreviewZoom] = useState(1);
@@ -319,12 +342,32 @@ export const FeeBillPrintView: React.FC<Props> = ({
     }
 
     let cancelled = false;
-    const CHUNK_SIZE = 12;
+    const missingAdms = preloadedHistory
+      ? adms.filter((a) => !preloadedHistory[a])
+      : adms;
+    if (preloadedHistory) {
+      setHistoryByAdm((prev) => ({ ...preloadedHistory, ...prev }));
+    }
+    if (missingAdms.length === 0) return;
 
     const timer = window.setTimeout(async () => {
-      for (let i = 0; i < adms.length; i += CHUNK_SIZE) {
+      if (typeof window.api.getFeePaymentHistoryBatch === 'function') {
+        const BATCH_SIZE = 200;
+        for (let i = 0; i < missingAdms.length; i += BATCH_SIZE) {
+          if (cancelled) return;
+          const slice = missingAdms.slice(i, i + BATCH_SIZE);
+          const batchMap = await window.api
+            .getFeePaymentHistoryBatch({ admission_nos: slice, session })
+            .catch(() => ({} as Record<number, any[]>));
+          if (cancelled) return;
+          setHistoryByAdm((prev) => (i === 0 && !preloadedHistory ? batchMap : { ...prev, ...batchMap }));
+        }
+        return;
+      }
+      const CHUNK_SIZE = 12;
+      for (let i = 0; i < missingAdms.length; i += CHUNK_SIZE) {
         if (cancelled) return;
-        const slice = adms.slice(i, i + CHUNK_SIZE);
+        const slice = missingAdms.slice(i, i + CHUNK_SIZE);
         const entries = await Promise.all(
           slice.map((adm) =>
             window.api
@@ -336,18 +379,18 @@ export const FeeBillPrintView: React.FC<Props> = ({
         if (cancelled) return;
         const patch: Record<number, { month: string; short: string; total: number; paid: number; balance: number; status: string }[]> = {};
         for (const [adm, list] of entries) patch[adm] = list;
-        setHistoryByAdm((prev) => (i === 0 ? patch : { ...prev, ...patch }));
-        if (i + CHUNK_SIZE < adms.length) {
+        setHistoryByAdm((prev) => (i === 0 && !preloadedHistory ? patch : { ...prev, ...patch }));
+        if (i + CHUNK_SIZE < missingAdms.length) {
           await new Promise((r) => window.setTimeout(r, 0));
         }
       }
-    }, 60);
+    }, 20);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [admsKey, session]);
+  }, [admsKey, session, preloadedHistory]);
 
   const titleLabel =
     printType === 'bank3' ? 'Fee Bill (3 Copies — Bank Challan)' :
@@ -383,7 +426,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
     const isSinglePort = variant === 'single' && !isLandscape;
     const isTwoPortCut = variant === 'two' && idx === 0 && !isLandscape;
     const isLandCut = isLandscape && !isBank4 && (!isBank3 || idx < 2);
-    const useFourStyle = isBank4 || isLandscape || isSinglePort;
+    const useFourStyle = isBank4 || (isLandscape && !isBank3) || isSinglePort;
     const isTwo = variant === 'two';
 
     const studentHistory = historyByAdm[r.admission_no] || [];
@@ -394,7 +437,16 @@ export const FeeBillPrintView: React.FC<Props> = ({
       pay_date: '',
       payments: [] as { amount: number; date: string }[],
     }));
-    const historyCols = (studentHistory.length ? studentHistory : defaultCols).slice(0, 12);
+    const histByShort = new Map<string, any>();
+    for (const h of studentHistory) {
+      const k = String(h?.short || h?.month || '').trim().slice(0, 3).toLowerCase();
+      if (k) histByShort.set(k, h);
+    }
+    const historyCols = defaultCols.map((d) => {
+      const hit = histByShort.get(d.short.toLowerCase());
+      return hit ? { ...d, ...hit, short: d.short } : d;
+    });
+    const isCombinedVoucher = !isEmpty && Array.isArray(r.combined_months) && r.combined_months.length > 1;
     const studentBulkFees = bulkMonthFees?.[r.admission_no] || {};
     const selectedShorts = month
       .split('+')
@@ -425,7 +477,15 @@ export const FeeBillPrintView: React.FC<Props> = ({
             <span />
           )}
           <span className="flex items-center gap-1">
-            {issuedMeta?.is_revised ? (
+            {r.reprint_mode === 'reprint' ? (
+              <span className="px-1 rounded bg-slate-900 text-white border border-slate-900 font-extrabold uppercase" style={{ fontSize: '0.75em' }}>
+                REPRINT (v{r.snapshot_version || 1})
+              </span>
+            ) : r.reprint_mode === 'statement' ? (
+              <span className="px-1 rounded bg-indigo-100 border border-indigo-700 text-indigo-950 font-extrabold uppercase" style={{ fontSize: '0.75em' }}>
+                {Number(r.balance) === 0 && calcBefore(r) > 0 ? 'PAID STATEMENT' : 'CURRENT STATEMENT'}
+              </span>
+            ) : issuedMeta?.is_revised ? (
               <span className="px-1 rounded bg-amber-100 border border-amber-600 text-amber-900 font-extrabold uppercase" style={{ fontSize: '0.75em' }}>
                 REVISED (v{issuedMeta.version || 2})
               </span>
@@ -449,9 +509,19 @@ export const FeeBillPrintView: React.FC<Props> = ({
           {/* Row 1 (17mm): Header */}
           <div className="vhead" style={{ backgroundColor: tpl.headerBg, color: tpl.headerText }}>
             <img
-              src="/api/asset/mono.jpg"
+              src={logoSrc}
               alt=""
               className={`vlogo ${isModernTpl ? 'bg-white rounded p-0.5' : ''}`}
+              style={
+                hasCustomElemStyles
+                  ? {
+                      width: `${logoBox.widthMm}mm`,
+                      height: `${logoBox.heightMm}mm`,
+                      opacity: (elemStyles.logo_data.opacity ?? 100) / 100,
+                      transform: `translate(${elemStyles.logo_data.offsetXMm || 0}mm, ${elemStyles.logo_data.offsetYMm || 0}mm)`,
+                    }
+                  : undefined
+              }
               onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
             />
             <div className="vhtext">
@@ -488,7 +558,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
               borderColor: tpl.borderColor,
             }}
           >
-            {settings.bill_heading || 'Fee Bill'} of {month}, {useFourStyle ? session : session.slice(0, 4)}
+            {settings.bill_heading || 'Fee Bill'} of {r.month_name || month}, {useFourStyle ? session : session.slice(0, 4)}
           </div>
 
           {/* Row 3: Student Info */}
@@ -517,19 +587,38 @@ export const FeeBillPrintView: React.FC<Props> = ({
                   <b>Due Date</b>
                   <span className="vc font-mono">{v(r.due_date)}</span>
                 </div>
-                <div className="vrow">
+                <div className="vrow vwrap">
                   <b>Voucher No.</b>
-                  <span className="font-mono font-bold">{voucherNo}</span>
+                  <span className="font-mono font-bold" style={{ fontSize: voucherNo.length > 16 ? '0.84em' : undefined, overflowWrap: 'anywhere' }}>
+                    {voucherNo}{r.receipt_no ? ` / Rcpt ${r.receipt_no}` : ''}
+                  </span>
                 </div>
               </>
             ) : (
               <>
-                <div className="vrow vsplit">
-                  <b>Admission No.</b>
-                  <span className="vc font-mono">{isEmpty ? '' : r.admission_no}</span>
-                  <b>Voucher No.</b>
-                  <span className="vc font-mono">{voucherNo}</span>
-                </div>
+                {isCombinedVoucher || voucherNo.length > 14 ? (
+                  <>
+                    <div className="vrow vsplit">
+                      <b>Admission No.</b>
+                      <span className="vc font-mono">{isEmpty ? '' : r.admission_no}</span>
+                      <b>Expiry Date</b>
+                      <span className="vc font-mono">{isEmpty ? '' : formatExpiry(expiryDate)}</span>
+                    </div>
+                    <div className="vrow vwrap">
+                      <b>Voucher No.</b>
+                      <span className="font-mono font-bold" style={{ fontSize: '0.88em', overflowWrap: 'anywhere' }}>
+                        {voucherNo}{r.receipt_no ? ` / Rcpt ${r.receipt_no}` : ''}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="vrow vsplit">
+                    <b>Admission No.</b>
+                    <span className="vc font-mono">{isEmpty ? '' : r.admission_no}</span>
+                    <b>Voucher No.</b>
+                    <span className="vc font-mono">{voucherNo}{r.receipt_no ? ` (${r.receipt_no})` : ''}</span>
+                  </div>
+                )}
                 <div className="vrow">
                   <b>Student’s Name</b>
                   <span className="font-bold">{v(r.name)}</span>
@@ -538,12 +627,19 @@ export const FeeBillPrintView: React.FC<Props> = ({
                   <b>Father’s Name</b>
                   <span>{v(r.father_name)}</span>
                 </div>
-                <div className="vrow vsplit">
-                  <b>Class</b>
-                  <span className="vc">{isEmpty ? '' : `${r.class_name} ${r.section}`}</span>
-                  <b>Expiry Date</b>
-                  <span className="vc font-mono">{isEmpty ? '' : formatExpiry(expiryDate)}</span>
-                </div>
+                {isCombinedVoucher || voucherNo.length > 14 ? (
+                  <div className="vrow">
+                    <b>Class</b>
+                    <span>{isEmpty ? '' : `${r.class_name} ${r.section}`}</span>
+                  </div>
+                ) : (
+                  <div className="vrow vsplit">
+                    <b>Class</b>
+                    <span className="vc">{isEmpty ? '' : `${r.class_name} ${r.section}`}</span>
+                    <b>Expiry Date</b>
+                    <span className="vc font-mono">{isEmpty ? '' : formatExpiry(expiryDate)}</span>
+                  </div>
+                )}
                 <div className="vrow vsplit">
                   <b>Issued Date</b>
                   <span className="vc font-mono">{v(r.issued_date)}</span>
@@ -558,7 +654,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
           <section className="vrows vfees">
             {challanList.length <= 30 && (
               <img
-                src="/api/asset/mono.jpg"
+                src={logoSrc}
                 alt=""
                 className="pointer-events-none select-none absolute inset-0 m-auto w-20 h-20 object-contain opacity-[0.10]"
                 onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
@@ -586,14 +682,87 @@ export const FeeBillPrintView: React.FC<Props> = ({
                 </span>
               </div>
             )}
-            <div className="vrow relative z-10"><span>Tuition Fee</span><span>{numZero(r.tuition_fee)}</span></div>
-            <div className="vrow relative z-10"><span>Discount / Subsidy</span><span className="text-red-700">{isEmpty ? '' : String(Math.abs(Number(r.discount) || 0))}</span></div>
-            <div className="vrow relative z-10 bg-slate-50"><span>Fee After Subsidy</span><span>{isEmpty ? '' : feeAfterSub}</span></div>
-            <div className="vrow relative z-10"><span>Other Charges</span><span>{numBlank(r.other_charges)}</span></div>
-            <div className="vrow relative z-10"><span>Admission Fee</span><span>{numBlank(r.admission_fee)}</span></div>
-            <div className="vrow relative z-10"><span>Annual Exam Charges</span><span>{numBlank(r.annual_exam_charges)}</span></div>
-            <div className="vrow relative z-10"><span>Annual Science Charges</span><span>{numBlank(r.annual_science_charges)}</span></div>
-            <div className="vrow relative z-10"><span>Arrears{!isEmpty && r.arrears_from_month ? ` (from ${r.arrears_from_month.slice(0, 3)})` : ''}</span><span>{numBlank(r.arrears)}</span></div>
+            {!isEmpty && Array.isArray(r.combined_months) && r.combined_months.length > 1 ? (
+              <>
+                <div
+                  className="vrow relative z-10 bg-slate-100 font-bold"
+                  style={{ gridTemplateColumns: '100%', fontSize: '0.78em', textAlign: 'left' }}
+                >
+                  <span>Monthly Arrears Breakdown (Earlier Rolling Balances: Informational Only)</span>
+                </div>
+                <table className="w-full border-collapse relative z-10" style={{ fontSize: '0.76em', borderBottom: '.2mm solid #111' }}>
+                  <thead>
+                    <tr className="bg-slate-50 font-bold" style={{ borderBottom: '.2mm solid #111' }}>
+                      <th className="text-left px-0.5 py-0.5" style={{ borderRight: '.2mm solid #111' }}>Mo.</th>
+                      <th className="text-center px-0.5 py-0.5" style={{ borderRight: '.2mm solid #111' }}>Bill#</th>
+                      <th className="text-right px-0.5 py-0.5" style={{ borderRight: '.2mm solid #111' }}>Open (Src)</th>
+                      <th className="text-right px-0.5 py-0.5" style={{ borderRight: '.2mm solid #111' }}>Net</th>
+                      <th className="text-right px-0.5 py-0.5" style={{ borderRight: '.2mm solid #111' }}>Paid/Cr</th>
+                      <th className="text-right px-0.5 py-0.5">Bal.*</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {r.combined_months.map((cm, cmi) => {
+                      const isLastMo = cmi === r.combined_months!.length - 1;
+                      const srcTxt = cm.opening_source && cm.opening_source !== '—' ? ` (${cm.opening_source.slice(0, 3)})` : '';
+                      const paidCr = (Number(cm.paid_amount) || 0) + (Number(cm.credit_applied) || 0);
+                      return (
+                        <tr
+                          key={`${cm.month_name}-${cmi}`}
+                          style={{
+                            borderBottom: !isLastMo ? '.15mm solid #bbb' : 'none',
+                            backgroundColor: isLastMo ? '#f1f5f9' : 'transparent',
+                          }}
+                        >
+                          <td className="px-0.5 py-0.5 font-semibold" style={{ borderRight: '.2mm solid #111' }}>
+                            {cm.month_name.slice(0, 3)}
+                          </td>
+                          <td className="px-0.5 py-0.5 text-center font-mono" style={{ borderRight: '.2mm solid #111' }}>
+                            {cm.bill_no || '-'}
+                          </td>
+                          <td className="px-0.5 py-0.5 text-right font-mono" style={{ borderRight: '.2mm solid #111' }}>
+                            {cm.opening_arrears > 0 ? `${cm.opening_arrears}${srcTxt}` : '0'}
+                          </td>
+                          <td className="px-0.5 py-0.5 text-right font-mono font-semibold" style={{ borderRight: '.2mm solid #111' }}>
+                            {cm.own_net}
+                          </td>
+                          <td className="px-0.5 py-0.5 text-right font-mono" style={{ borderRight: '.2mm solid #111' }}>
+                            {paidCr > 0 ? paidCr : (cm.arrears_transferred > 0 ? 'Trf' : '0')}
+                          </td>
+                          <td className="px-0.5 py-0.5 text-right font-mono font-bold">
+                            {cm.closing_balance}{isLastMo ? '' : '*'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {r.reconciliation && !r.reconciliation.reliable && (
+                  <div className="vrow vwrap relative z-10 bg-amber-100 text-amber-950 font-bold" style={{ gridTemplateColumns: '100%', fontSize: '0.74em' }}>
+                    <span>⚠ Discrepancy: {r.reconciliation.issues.join('; ')}</span>
+                  </div>
+                )}
+                <div className="vrow relative z-10">
+                  <span>Earlier Arrears{r.arrears_from_month ? ` (${r.arrears_from_month.slice(0, 3)}, once)` : ' (Once)'}</span>
+                  <span>{numBlank(r.arrears)}</span>
+                </div>
+                <div className="vrow relative z-10">
+                  <span>Combined Net Fees ({r.combined_months.length} Mos)</span>
+                  <span>{r.combined_months.reduce((s, m) => s + (Number(m.own_net) || 0), 0)}</span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="vrow relative z-10"><span>Tuition Fee</span><span>{numZero(r.tuition_fee)}</span></div>
+                <div className="vrow relative z-10"><span>Discount / Subsidy</span><span className="text-red-700">{isEmpty ? '' : String(Math.abs(Number(r.discount) || 0))}</span></div>
+                <div className="vrow relative z-10 bg-slate-50"><span>Fee After Subsidy</span><span>{isEmpty ? '' : feeAfterSub}</span></div>
+                <div className="vrow relative z-10"><span>Other Charges</span><span>{numBlank(r.other_charges)}</span></div>
+                <div className="vrow relative z-10"><span>Admission Fee</span><span>{numBlank(r.admission_fee)}</span></div>
+                <div className="vrow relative z-10"><span>Annual Exam Charges</span><span>{numBlank(r.annual_exam_charges)}</span></div>
+                <div className="vrow relative z-10"><span>Annual Science Charges</span><span>{numBlank(r.annual_science_charges)}</span></div>
+                <div className="vrow relative z-10"><span>Arrears{!isEmpty && r.arrears_from_month ? ` (from ${r.arrears_from_month.slice(0, 3)})` : ''}</span><span>{numBlank(r.arrears)}</span></div>
+              </>
+            )}
             <div
               className="vrow vstrong relative z-10"
               style={isModernTpl ? { backgroundColor: tpl.totalBg, color: tpl.totalText } : undefined}
@@ -652,69 +821,107 @@ export const FeeBillPrintView: React.FC<Props> = ({
             ))}
           </div>
 
-          {/* Row 6 (13mm): 12-Month Payment History Strip (shown on 3-copy Bank Challan and Receiving/Paid vouchers; omitted on 4-col compact) */}
-          {(!useFourStyle || (isReceipt && !isBank4)) ? (
-            <div className="vhistory">
-              {historyCols.map((h: any, hi: number) => {
-                const hasPaid = !isEmpty && Number(h.paid) > 0;
-                const multiPayments = hasPaid && Array.isArray(h.payments) && h.payments.length > 1 ? h.payments : null;
-                return (
-                  <div key={hi} className="vmonth">
-                    <b>{h.short}</b>
-                    <span className="font-mono">
-                      {!hasPaid ? '\u00A0' : multiPayments ? multiPayments.map((p: any, pi: number) => <div key={pi}>{p.amount}</div>) : h.paid}
-                    </span>
-                    <span className="font-mono" style={{ fontSize: '0.88em' }}>
-                      {!hasPaid ? '\u00A0' : multiPayments ? multiPayments.map((p: any, pi: number) => <div key={pi}>{p.date || '\u00A0'}</div>) : (h.pay_date || '\u00A0')}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div />
-          )}
+          {/* Row 6: 12-Month March–February Payment Amounts & Dates Grid on EVERY A4 Voucher Copy */}
+          <div className="vhistory">
+            {historyCols.map((h: any, hi: number) => {
+              const hasPaid = !isEmpty && Number(h.paid) > 0;
+              const multiPayments = hasPaid && Array.isArray(h.payments) && h.payments.length > 1 ? h.payments : null;
+              return (
+                <div key={hi} className="vmonth">
+                  <b>{h.short}</b>
+                  <span className="font-mono">
+                    {!hasPaid ? '\u00A0' : multiPayments ? multiPayments.map((p: any, pi: number) => <div key={pi}>{p.amount}</div>) : h.paid}
+                  </span>
+                  <span className="font-mono" style={{ fontSize: '0.86em' }}>
+                    {!hasPaid ? '\u00A0' : multiPayments ? multiPayments.map((p: any, pi: number) => <div key={pi}>{p.date || '\u00A0'}</div>) : (h.pay_date || '\u00A0')}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
 
-          {/* Row 7 (1fr): Bottom Signatures, Barcode & Print Stamp */}
+          {/* Row 7 (1fr): Bottom Signatures, Reserved 25.4mm Stamp Area, Barcode & Print Stamp */}
           <div className="vbottom">
-            {isBank3 ? (
-              <div className="vbottom-cols">
-                <div className="vlines">
-                  <div>Depositor’s Name</div>
-                  <div>Depositor’s CNIC</div>
-                  <div>Depositor’s Signature</div>
+            {(() => {
+              const renderStampBox = () => (
+                <div
+                  className="vstamp-slot relative overflow-hidden"
+                  title="Reserved 1 inch (25.4mm) Stamp Area"
+                  style={
+                    hasCustomElemStyles
+                      ? {
+                          width: `${Math.max(16, stampBox.widthMm)}mm`,
+                          minWidth: `${Math.max(16, stampBox.widthMm)}mm`,
+                          height: `${Math.max(8, stampBox.heightMm)}mm`,
+                        }
+                      : undefined
+                  }
+                >
+                  <img
+                    src={stampSrc}
+                    alt=""
+                    className="max-w-full max-h-full object-contain pointer-events-none"
+                    style={{
+                      width: `${stampBox.widthMm}mm`,
+                      height: `${stampBox.heightMm}mm`,
+                      opacity: (elemStyles.stamp_data.opacity ?? 95) / 100,
+                      transform: `translate(${elemStyles.stamp_data.offsetXMm || 0}mm, ${elemStyles.stamp_data.offsetYMm || 0}mm)`,
+                    }}
+                    onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                  />
+                  <span className="pointer-events-none text-[6.5px] opacity-60">Stamp</span>
                 </div>
-                <div className="vauth">
-                  <div className="vmob">Depositor’s Mobile</div>
-                  <div className="flex justify-center">
-                    <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
+              );
+              return isBank3 ? (
+                <div className="flex flex-col justify-end gap-1.5 w-full">
+                  <div className="vbottom-cols">
+                    <div className="vlines">
+                      <div>Depositor’s Name</div>
+                      <div>Depositor’s CNIC</div>
+                      <div>Depositor’s Signature</div>
+                    </div>
+                    <div className="vauth">
+                      <div className="vmob">Depositor’s Mobile</div>
+                      <div className="pt-2 flex justify-center">
+                        <OfficialSignature role="accountant" label="Authorized Signatures" showStamp={false} compact overrideBranding={activeBranding} />
+                      </div>
+                    </div>
                   </div>
-                  <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={18} />
+                  <div className="vstamp-barcode-band">
+                    {renderStampBox()}
+                    <div className="flex-1 flex justify-center items-center overflow-hidden">
+                      <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={20} />
+                    </div>
+                  </div>
                 </div>
-              </div>
-            ) : useFourStyle ? (
-              <div className="flex flex-col items-center justify-end gap-1 pt-0.5">
-                <div className="w-full flex justify-end">
-                  <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
+              ) : useFourStyle ? (
+                <div className="flex flex-col items-center justify-end gap-1 pt-0.5 w-full">
+                  <div className="vstamp-row w-full">
+                    {renderStampBox()}
+                    <div className="flex-1 flex justify-end items-end min-w-0">
+                      <OfficialSignature role="accountant" label="Authorized Signatures" showStamp={false} compact overrideBranding={activeBranding} />
+                    </div>
+                  </div>
+                  <div className="flex justify-center w-full pt-0.5">
+                    <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={19} />
+                  </div>
                 </div>
-                <div className="flex justify-center w-full">
+              ) : isTwo ? (
+                <div className="flex items-end justify-between gap-2 flex-1">
+                  {renderStampBox()}
+                  <OfficialSignature role="accountant" label="Authorized Signatures" showStamp={false} compact overrideBranding={activeBranding} />
+                  <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={22} />
+                </div>
+              ) : (
+                <div className="flex items-end justify-between gap-2 flex-1">
+                  {renderStampBox()}
                   <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={24} />
+                  <OfficialSignature role="accountant" label="Authorized Signatures" showStamp={false} compact overrideBranding={activeBranding} />
                 </div>
-              </div>
-            ) : isTwo ? (
-              <div className="flex items-end justify-between gap-2 flex-1">
-                <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
-                <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={22} />
-              </div>
-            ) : (
-              <div className="flex items-end justify-between gap-2 flex-1">
-                <span className="font-bold">Stamp</span>
-                <AdmissionBarcode value={isEmpty ? '0' : r.admission_no} height={24} />
-                <OfficialSignature role="accountant" label="Authorized Signatures" showStamp compact />
-              </div>
-            )}
+              );
+            })()}
             <div className="vstamp">
-              <span>Printed: {new Date().toLocaleDateString('en-GB')} {new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</span>
+              <span>{r.set_ref ? `${r.set_ref} • ` : ''}Printed: {new Date().toLocaleDateString('en-GB')} {new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</span>
               <span className="font-bold">{isEmpty ? '' : (r.payment_status || 'Unpaid')}</span>
             </div>
           </div>
@@ -762,7 +969,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
         vat: acc.vat + vat,
         totalPayable: acc.totalPayable + before + vat,
         paid: acc.paid + paid,
-        bal: acc.bal + Math.max(0, before + vat - paid),
+        bal: acc.bal + Math.max(0, before + vat - paid - (Number(r.arrears_transferred) || 0)),
       };
     },
     { tuition: 0, discount: 0, other: 0, adm: 0, exam: 0, sci: 0, arrears: 0, fine: 0, before: 0, after: 0, vat: 0, totalPayable: 0, paid: 0, bal: 0 }
@@ -839,21 +1046,27 @@ export const FeeBillPrintView: React.FC<Props> = ({
         .vgrid[data-vn="3"] .vrules b.vrb { margin-bottom: .5mm; }
         .vgrid[data-vn="3"] .vhistory { margin: 0 1.1mm .8mm; border-left: .2mm solid #111; border-right: .2mm solid #111; font-size: .74em; }
         .vgrid[data-vn="3"] .vbottom { padding: .8mm 1.2mm .6mm; }
-        .vgrid[data-vn="4"] { --vfs: 6.65pt; --vgap: 3mm; }
-        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vhead, .vgrid.vgrid-port-single-center .vhead { padding: 1.4mm 1.2mm; }
+        .vgrid[data-vn="4"] { --vfs: 6.55pt; --vgap: 3mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vbox, .vgrid.vgrid-port-single-center .vbox { grid-template-rows: auto auto auto auto auto auto 1fr; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vhead, .vgrid.vgrid-port-single-center .vhead { padding: 1.1mm 1.1mm; }
         .vgrid[data-vn="4"]:not(.vgrid-2x2) .vhead img.vlogo,
         .vgrid[data-vn="4"]:not(.vgrid-2x2) .vhead img.vphoto,
         .vgrid.vgrid-port-single-center .vhead img.vlogo,
-        .vgrid.vgrid-port-single-center .vhead img.vphoto { width: 10mm; height: 11.5mm; }
-        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vbill, .vgrid.vgrid-port-single-center .vbill { padding: .9mm 1mm; }
-        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrow > *, .vgrid.vgrid-port-single-center .vrow > * { padding: .52mm .85mm; }
-        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrules, .vgrid.vgrid-port-single-center .vrules { margin: 1.2mm; padding: 1.3mm 1.4mm; font-size: .88em; line-height: 1.42; }
-        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrules b.vrb, .vgrid.vgrid-port-single-center .vrules b.vrb { margin-bottom: .8mm; }
-        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vbottom, .vgrid.vgrid-port-single-center .vbottom { min-height: 21mm; padding: .8mm 1.2mm .5mm; }
+        .vgrid.vgrid-port-single-center .vhead img.vphoto { width: 9.5mm; height: 10.5mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vbill, .vgrid.vgrid-port-single-center .vbill { padding: .75mm 1mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrow > *, .vgrid.vgrid-port-single-center .vrow > * { padding: .42mm .75mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrules, .vgrid.vgrid-port-single-center .vrules { margin: .9mm; padding: .9mm 1.1mm; font-size: .82em; line-height: 1.24; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vrules b.vrb, .vgrid.vgrid-port-single-center .vrules b.vrb { margin-bottom: .45mm; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vhistory, .vgrid.vgrid-port-single-center .vhistory { margin: 0 .8mm .6mm; border-left: .2mm solid #111; border-right: .2mm solid #111; font-size: .58em; }
+        .vgrid[data-vn="4"]:not(.vgrid-2x2) .vbottom, .vgrid.vgrid-port-single-center .vbottom { min-height: 22mm; padding: .7mm 1.1mm .45mm; }
+        .vstamp-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 1.5mm; width: 100%; }
+        .vstamp-barcode-band { display: flex; align-items: flex-end; justify-content: space-between; gap: 2mm; width: 100%; padding-top: .6mm; }
+        .vstamp-slot { width: 25.4mm; min-width: 25.4mm; height: 10.5mm; border: .16mm dashed #94a3b8; border-radius: 1mm; display: flex; align-items: flex-end; justify-content: center; padding-bottom: .5mm; font-size: .72em; font-weight: 700; color: #64748b; box-sizing: border-box; flex-shrink: 0; }
+        .vgrid[data-vn="4"] .vstamp-slot, .vgrid.vgrid-port-single-center .vstamp-slot { width: 25.4mm; min-width: 25.4mm; height: 9mm; }
         .vgrid.vgrid-port-single-center {
           display: flex;
-          align-items: flex-start;
-          justify-content: flex-start;
+          align-items: center;
+          justify-content: center;
           width: 100%;
           height: 100%;
           --vfs: 6.65pt;
@@ -1005,6 +1218,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
           font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         }
       `}</style>
+      {!embeddedPreview && (
       <PageSetupBar
         noPageMargin={isChallan}
         title={challanList.length > 1 ? `${titleLabel} — ${challanList.length} Students (${month})` : titleLabel}
@@ -1052,26 +1266,37 @@ export const FeeBillPrintView: React.FC<Props> = ({
           setPaperSize(sz);
           if (!sz.includes('landscape')) setPosSideBySideA4(false);
         }}
-        extraPrintActions={isPos80 ? (
-          <button
-            type="button"
-            onClick={() => {
-              setPosSideBySideA4(true);
-              setPaperSize('A4 landscape');
-              setTimeout(() => {
-                printWithTitle(
-                  challanList.length === 1
-                    ? buildStudentDocTitle(challanList[0], `${titleLabel} - ${month}`)
-                    : `${titleLabel} - ${month}`
-                );
-              }, 80);
-            }}
-            className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center gap-1.5"
-            title="Print School's Copy and Student's Copy side by side on ONE A4 landscape sheet"
-          >
-            <Printer className="w-3.5 h-3.5" /> Print Side by Side (A4)
-          </button>
-        ) : undefined}
+        extraPrintActions={
+          isPos80 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setPosSideBySideA4(true);
+                setPaperSize('A4 landscape');
+                setTimeout(() => {
+                  printWithTitle(
+                    challanList.length === 1
+                      ? buildStudentDocTitle(challanList[0], `${titleLabel} - ${month}`)
+                      : `${titleLabel} - ${month}`
+                  );
+                }, 80);
+              }}
+              className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center gap-1.5"
+              title="Print School's Copy and Student's Copy side by side on ONE A4 landscape sheet"
+            >
+              <Printer className="w-3.5 h-3.5" /> Print Side by Side (A4)
+            </button>
+          ) : nextClassAction ? (
+            <button
+              type="button"
+              onClick={nextClassAction.onClick}
+              className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold flex items-center gap-1.5"
+              title="Advance to next class without reselecting months"
+            >
+              {nextClassAction.label}
+            </button>
+          ) : undefined
+        }
         onDocIssued={setIssuedMeta}
         whatsappPhone={
           challanList.length >= 1
@@ -1089,8 +1314,9 @@ export const FeeBillPrintView: React.FC<Props> = ({
         onExternalPageChange={isChallan && challanList.length > 10 ? setPreviewPage : undefined}
         onBeforePrintOrExport={prepareAllForPrintOrExport}
       />
+      )}
 
-      {isChallan && (
+      {isChallan && !embeddedPreview && (
         <div className="no-print bg-white border border-slate-300 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm">
           <span className="font-bold text-slate-700">Voucher Template:</span>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1172,8 +1398,14 @@ export const FeeBillPrintView: React.FC<Props> = ({
               </div>
 
               <div className="space-y-0.5 border-b border-dashed border-black pb-1.5 mb-1.5 text-[9.5px]">
-                <div className="flex justify-between"><span>Bill / Rcpt #:</span><strong>{voucherNo || '-'}</strong></div>
-                <div className="flex justify-between"><span>Month / Term:</span><strong>{month} {session}</strong></div>
+                <div className="flex justify-between"><span>Bill No.:</span><strong>{voucherNo || '-'}</strong></div>
+                {r.receipt_no && (
+                  <div className="flex justify-between"><span>Receipt #:</span><strong>{r.receipt_no}</strong></div>
+                )}
+                {r.set_ref && (
+                  <div className="flex justify-between"><span>Set Ref:</span><strong>{r.set_ref}</strong></div>
+                )}
+                <div className="flex justify-between"><span>Month / Term:</span><strong>{r.month_name || month} {session}</strong></div>
                 <div className="flex justify-between"><span>Adm # / Fam #:</span><strong>{r.admission_no} / {r.family_no || r.admission_no}</strong></div>
                 <div className="flex justify-between"><span>Student:</span><strong className="text-right">{r.name}</strong></div>
                 <div className="flex justify-between"><span>Father:</span><span className="text-right">{r.father_name}</span></div>
@@ -1526,7 +1758,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                       before: a.before + before,
                       after: a.after + calcAfter(r),
                       paid: a.paid + paid,
-                      bal: a.bal + Math.max(0, before - paid),
+                      bal: a.bal + Math.max(0, before - paid - (Number(r.arrears_transferred) || 0)),
                     };
                   },
                   { tuition: 0, discount: 0, other: 0, adm: 0, exam: 0, sci: 0, arrears: 0, fine: 0, before: 0, after: 0, paid: 0, bal: 0 }
@@ -1542,7 +1774,7 @@ export const FeeBillPrintView: React.FC<Props> = ({
                       const before = calcBefore(r);
                       const after = calcAfter(r);
                       const paid = Number(r.paid_amount) || 0;
-                      const bal = Math.max(0, before - paid);
+                      const bal = Math.max(0, before - paid - (Number(r.arrears_transferred) || 0));
                       return (
                         <tr key={`${r.admission_no}-${i}`}>
                           <td className="border border-black p-0.5 text-center">{i + 1}</td>

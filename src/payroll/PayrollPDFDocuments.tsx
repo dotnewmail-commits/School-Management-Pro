@@ -87,7 +87,7 @@ const CompactHalfSlip: React.FC<{
 
   return (
     <div
-      className="bg-white text-slate-900 border border-slate-300 rounded-xl overflow-hidden flex flex-col justify-between"
+      className="payroll-compact-slip bg-white text-slate-900 border border-slate-300 rounded-xl overflow-hidden flex flex-col justify-between"
       style={{ padding: '18px 22px', minHeight: '468px' }}
     >
       <div>
@@ -121,10 +121,10 @@ const CompactHalfSlip: React.FC<{
           <div className="flex items-center gap-2.5 min-w-0">
             <StaffAvatar emp={emp} size="w-10 h-10" accent={accent} />
             <div className="min-w-0 text-[10.5px]">
-              <div className="font-bold text-[12.5px] text-slate-900 truncate">
+              <div className="font-bold text-[12.5px] text-slate-900 break-words leading-snug">
                 {emp.name} <span className="font-mono-num text-[10px] text-slate-400 font-semibold">#{emp.id}</span>
               </div>
-              <div className="text-slate-500 truncate">
+              <div className="text-slate-500 break-words">
                 {emp.designation || emp.education || 'Staff Member'}
                 {emp.fatherName ? ` • S/D of ${emp.fatherName}` : ''}
               </div>
@@ -235,9 +235,9 @@ const FullPageSlip: React.FC<{
 
   return (
     <div
-      className={`pdf-page-sheet bg-white text-slate-900 mx-auto overflow-hidden ${
-        isClassic ? 'border-2 border-slate-900' : 'border border-slate-200'
-      } shadow-sm`}
+      className={`pdf-page-sheet payroll-full-sheet ${isBanner ? 'payroll-banner-sheet' : ''} ${
+        isClassic ? 'payroll-classic-sheet border-2 border-slate-900' : 'border border-slate-200'
+      } bg-white text-slate-900 mx-auto overflow-hidden shadow-sm`}
       style={{ width: '794px', minHeight: '990px', padding: isBanner ? '0' : '40px 44px' }}
     >
       {/* Modern Banner Hero Header */}
@@ -262,12 +262,13 @@ const FullPageSlip: React.FC<{
               </div>
             </div>
           </div>
-          <div className="text-right">
+          <div className="text-right shrink-0">
             <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-white/75">
               SALARY SLIP
             </div>
             <div className="text-[17px] font-bold mt-1">{formatMonthLabel(row.month)}</div>
-            <div className="text-[10px] text-white/75 mt-1">Printed: {printedAt}</div>
+            <div className="text-[10.5px] text-white/90 font-mono-num mt-0.5">Emp ID: #{emp.id}</div>
+            <div className="text-[10px] text-white/75 mt-0.5">Printed: {printedAt}</div>
           </div>
         </div>
       )}
@@ -323,16 +324,16 @@ const FullPageSlip: React.FC<{
           }`}
         >
           <StaffAvatar emp={emp} size="w-16 h-16" accent={accent} />
-          <div className="flex-1 grid grid-cols-2 gap-x-6 gap-y-1.5 text-[12px]">
-            <div>
+          <div className="flex-1 grid grid-cols-2 gap-x-6 gap-y-1.5 text-[12px] min-w-0">
+            <div className="break-words">
               <span className="text-slate-400">Name:</span>{' '}
               <strong className="text-slate-900">{emp.name}</strong>
             </div>
-            <div>
+            <div className="break-words">
               <span className="text-slate-400">Designation:</span>{' '}
               <strong className="text-slate-800">{emp.designation || 'Staff Member'}</strong>
             </div>
-            <div>
+            <div className="break-words">
               <span className="text-slate-400">Father Name:</span>{' '}
               <strong className="text-slate-800">{emp.fatherName || '—'}</strong>
             </div>
@@ -494,7 +495,7 @@ export const BulkSalarySlipsPDF: React.FC<{
         {pages.map((pair, pageIdx) => (
           <div
             key={pageIdx}
-            className="pdf-page-sheet bg-white mx-auto border border-slate-200 shadow-sm flex flex-col justify-between"
+            className="pdf-page-sheet payroll-dual-sheet bg-white mx-auto border border-slate-200 shadow-sm flex flex-col justify-between"
             style={{ width: '794px', minHeight: '1040px', padding: '26px 32px' }}
           >
             <CompactHalfSlip
@@ -631,17 +632,17 @@ export const MonthlyPayrollSheetPDF: React.FC<{
             sumNet += c.netPayable;
             return (
               <tr key={r.id} className={i % 2 === 1 ? 'bg-slate-50' : 'bg-white'}>
-                <td className="py-2 px-1.5 border border-slate-200 text-center font-mono-num">{r.empId}</td>
-                <td className="py-2 px-2 border border-slate-200 font-semibold">{emp?.name || `#${r.empId}`}</td>
-                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num">{c.baseSalary.toLocaleString()}</td>
-                <td className="py-2 px-1 border border-slate-200 text-center font-mono-num">{r.paidLeaves}</td>
-                <td className="py-2 px-1 border border-slate-200 text-center font-mono-num">{r.unpaidLeaves}</td>
-                <td className="py-2 px-1 border border-slate-200 text-center font-mono-num">{r.lateDays}</td>
-                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num">{r.increment.toLocaleString()}</td>
-                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num">{r.advance.toLocaleString()}</td>
-                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num">{r.others.toLocaleString()}</td>
-                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num">{r.dueAmount.toLocaleString()}</td>
-                <td className="py-2 px-2 border border-slate-200 text-right font-mono-num font-bold">{c.netPayable.toLocaleString()}</td>
+                <td className="py-2 px-1.5 border border-slate-200 text-center font-mono-num whitespace-nowrap">{r.empId}</td>
+                <td className="py-2 px-2 border border-slate-200 font-semibold break-words">{emp?.name || `#${r.empId}`}</td>
+                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num whitespace-nowrap">{c.baseSalary.toLocaleString()}</td>
+                <td className="py-2 px-1 border border-slate-200 text-center font-mono-num whitespace-nowrap">{r.paidLeaves}</td>
+                <td className="py-2 px-1 border border-slate-200 text-center font-mono-num whitespace-nowrap">{r.unpaidLeaves}</td>
+                <td className="py-2 px-1 border border-slate-200 text-center font-mono-num whitespace-nowrap">{r.lateDays}</td>
+                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num whitespace-nowrap">{r.increment.toLocaleString()}</td>
+                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num whitespace-nowrap">{r.advance.toLocaleString()}</td>
+                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num whitespace-nowrap">{r.others.toLocaleString()}</td>
+                <td className="py-2 px-1.5 border border-slate-200 text-right font-mono-num whitespace-nowrap">{r.dueAmount.toLocaleString()}</td>
+                <td className="py-2 px-2 border border-slate-200 text-right font-mono-num font-bold whitespace-nowrap">{c.netPayable.toLocaleString()}</td>
                 <td className="py-2 px-1.5 border border-slate-200" />
               </tr>
             );
@@ -650,14 +651,14 @@ export const MonthlyPayrollSheetPDF: React.FC<{
             <td colSpan={2} className="py-2.5 px-2 border border-slate-300 text-right uppercase">
               Totals
             </td>
-            <td className="py-2.5 px-1.5 border border-slate-300 text-right font-mono-num">{sumBase.toLocaleString()}</td>
+            <td className="py-2.5 px-1.5 border border-slate-300 text-right font-mono-num whitespace-nowrap">{sumBase.toLocaleString()}</td>
             <td colSpan={3} className="py-2.5 px-1 border border-slate-300" />
-            <td className="py-2.5 px-1.5 border border-slate-300 text-right font-mono-num">{sumInc.toLocaleString()}</td>
-            <td colSpan={2} className="py-2.5 px-1.5 border border-slate-300 text-right font-mono-num text-rose-700">
+            <td className="py-2.5 px-1.5 border border-slate-300 text-right font-mono-num whitespace-nowrap">{sumInc.toLocaleString()}</td>
+            <td colSpan={2} className="py-2.5 px-1.5 border border-slate-300 text-right font-mono-num text-rose-700 whitespace-nowrap">
               All Ded: -{sumDed.toLocaleString()}
             </td>
-            <td className="py-2.5 px-1.5 border border-slate-300 text-right font-mono-num">{sumDue.toLocaleString()}</td>
-            <td className="py-2.5 px-2 border border-slate-300 text-right font-mono-num">{fmt(sumNet, cur)}</td>
+            <td className="py-2.5 px-1.5 border border-slate-300 text-right font-mono-num whitespace-nowrap">{sumDue.toLocaleString()}</td>
+            <td className="py-2.5 px-2 border border-slate-300 text-right font-mono-num whitespace-nowrap">{fmt(sumNet, cur)}</td>
             <td className="py-2.5 px-1.5 border border-slate-300" />
           </tr>
         </tbody>
@@ -753,21 +754,21 @@ export const StaffDirectoryPDF: React.FC<{
                   <StaffAvatar emp={emp} size="w-7 h-7" accent={accent} />
                 </div>
               </td>
-              <td className="py-2 px-1.5 border border-slate-200 text-center font-mono-num font-semibold">
+              <td className="py-2 px-1.5 border border-slate-200 text-center font-mono-num font-semibold whitespace-nowrap">
                 {emp.id}
               </td>
-              <td className="py-2 px-2 border border-slate-200">
+              <td className="py-2 px-2 border border-slate-200 break-words">
                 <div className="font-bold text-slate-900">{emp.name}</div>
                 <div className="text-[9.5px] text-slate-500">
                   {emp.fatherName ? `S/D of ${emp.fatherName}` : ''}
                   {emp.designation ? ` • ${emp.designation}` : ''}
                 </div>
               </td>
-              <td className="py-2 px-2 border border-slate-200 font-mono-num text-[10px]">
+              <td className="py-2 px-2 border border-slate-200 font-mono-num text-[10px] whitespace-nowrap">
                 {emp.mobile || emp.phone || '—'}
               </td>
               <td className="py-2 px-2 border border-slate-200 text-slate-600">{emp.education || '—'}</td>
-              <td className="py-2 px-2 border border-slate-200 text-right font-mono-num font-semibold">
+              <td className="py-2 px-2 border border-slate-200 text-right font-mono-num font-semibold whitespace-nowrap">
                 {fmt(emp.salary, cur)}
               </td>
               <td className="py-2 px-2 border border-slate-200 text-[10px] whitespace-nowrap">

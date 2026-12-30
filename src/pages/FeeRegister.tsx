@@ -19,6 +19,8 @@ import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView'
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
 import { showToast } from '../utils/toast';
 import { buildStudentDocTitle } from '../utils/printTitle';
+import { compareAcademicClassNames } from '../utils/academicSort';
+import { getDefaultCurrentMonth } from '../utils/currentMonth';
 
 const MONTHS = [
   'March', 'April', 'May', 'June', 'July', 'August',
@@ -138,7 +140,7 @@ interface Props {
 
 export const FeeRegister: React.FC<Props> = ({ onBack }) => {
   const branding = useSchoolBranding();
-  const [month, setMonth] = useState<string>('December');
+  const [month, setMonth] = useState<string>(() => getDefaultCurrentMonth());
   const [session, setSession] = useState('2026-2027');
   useEffect(() => {
     if (branding?.session) setSession(branding.session);
@@ -264,7 +266,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         const next: FeeBillDetailedRow = { ...r, [field]: normalizedVal };
         const before = calcBefore(next);
         const after = Math.max(0, before + (Number(next.late_fee_fine) || 0));
-        const bal = Math.max(0, before - (Number(next.paid_amount) || 0));
+        const bal = Math.max(0, before - (Number(next.paid_amount) || 0) - (Number(next.arrears_transferred) || 0));
         return { ...next, payable_before: before, payable_after: after, balance: bal };
       })
     );
@@ -323,8 +325,8 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
   // Date range & Copy option
   const [dateFrom, setDateFrom] = useState(todayLocalIso());
   const [dateTo, setDateTo] = useState(todayLocalIso());
-  const [rangeFromMonth, setRangeFromMonth] = useState<string>('December');
-  const [rangeToMonth, setRangeToMonth] = useState<string>('December');
+  const [rangeFromMonth, setRangeFromMonth] = useState<string>(() => getDefaultCurrentMonth());
+  const [rangeToMonth, setRangeToMonth] = useState<string>(() => getDefaultCurrentMonth());
   const [feeCardAllData, setFeeCardAllData] = useState<Record<string, FeeBillDetailedRow[]> | null>(null);
   const [feeCardLoading, setFeeCardLoading] = useState(false);
   const [feeCardBulk, setFeeCardBulk] = useState(false);
@@ -451,7 +453,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         if (col === 'arrears') return Number(r.arrears) || 0;
         if (col === 'late_fee_fine') return Number(r.late_fee_fine) || 0;
         if (col === 'paid_amount') return Number(r.paid_amount) || 0;
-        if (col === 'balance') return Math.max(0, calcBefore(r) - (Number(r.paid_amount) || 0));
+        if (col === 'balance') return Math.max(0, calcBefore(r) - (Number(r.paid_amount) || 0) - (Number(r.arrears_transferred) || 0));
         return NaN;
       };
       const na = getNum(a, sortCol);
@@ -479,7 +481,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
         (acc, r) => {
           const b = calcBefore(r);
           const p = Number(r.paid_amount) || 0;
-          const bal = Math.max(0, b - p);
+          const bal = Math.max(0, b - p - (Number(r.arrears_transferred) || 0));
           return {
             tuition: acc.tuition + (Number(r.tuition_fee) || 0),
             discount: acc.discount + (Number(r.discount) || 0),
@@ -571,7 +573,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
     filtered.forEach((r, idx) => {
       const b = calcBefore(r);
       const p = Number(r.paid_amount) || 0;
-      const bal = Math.max(0, b - p);
+      const bal = Math.max(0, b - p - (Number(r.arrears_transferred) || 0));
       lines.push([
         idx + 1, r.admission_no, r.name, `${r.class_name} ${r.section}`,
         r.tuition_fee, Math.abs(Number(r.discount) || 0), r.other_charges, r.admission_fee,
@@ -811,8 +813,30 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                       </React.Fragment>
                     );
                   })}
+                  <tr className="font-extrabold bg-slate-300 text-black text-[10px]">
+                    <td colSpan={4} className="border-2 border-black p-1.5 text-center uppercase">
+                      Grand Total / Net Total (All {filtered.length} Students)
+                    </td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.tuition.toLocaleString()}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono text-red-800">{Math.abs(netTotals.discount).toLocaleString()}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.other ? netTotals.other.toLocaleString() : ''}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.adm ? netTotals.adm.toLocaleString() : ''}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.exam ? netTotals.exam.toLocaleString() : ''}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.sci ? netTotals.sci.toLocaleString() : ''}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.arrears ? netTotals.arrears.toLocaleString() : ''}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.fine ? netTotals.fine.toLocaleString() : ''}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.before.toLocaleString()}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">0.00</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.before.toFixed(2)}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.paid.toFixed(2)}</td>
+                    <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.bal.toFixed(2)}</td>
+                    <td colSpan={2} className="border-2 border-black p-1.5"></td>
+                  </tr>
                 </tbody>
               </table>
+              <div className="flex justify-end mt-6 pr-6">
+                <OfficialSignature role="principal" label="Principal's Signature" showStamp />
+              </div>
             </div>
           );
         })()}
@@ -826,7 +850,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             byClass.get(k)!.push(r);
           }
           const classGroups = Array.from(byClass.entries())
-            .sort((a, b) => a[0].localeCompare(b[0]))
+            .sort((a, b) => compareAcademicClassNames(a[0], b[0]))
             .map(([k, arr]) => [k, [...arr].sort((a, b) => Number(a.admission_no) - Number(b.admission_no))] as [string, FeeBillDetailedRow[]]);
           const issuedStr = new Date().toLocaleString('en-US', {
             weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
@@ -847,7 +871,8 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
               </div>
 
               <div className="space-y-3">
-                {classGroups.map(([clsName, list]) => {
+                {classGroups.map(([clsName, list], clsIdx) => {
+                  const isLastClass = clsIdx === classGroups.length - 1;
                   let st = 0, sd = 0, so = 0, sa = 0, se = 0, ss = 0, sarr = 0, sf = 0, sb = 0, saft = 0, sp = 0;
                   return (
                     <div key={clsName}>
@@ -941,11 +966,33 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                             <td className="border border-black p-1 text-right font-mono">{sp || ''}</td>
                             <td colSpan={2} className="border border-black p-1"></td>
                           </tr>
+                          {isLastClass && (
+                            <tr className="font-extrabold bg-slate-300 text-black text-[9.5px]">
+                              <td colSpan={3} className="border-2 border-black p-1.5 text-center uppercase">
+                                Grand Total / Net Total (All {filtered.length} Students)
+                              </td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.tuition.toLocaleString()}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono text-red-800">{Math.abs(netTotals.discount).toLocaleString()}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.other ? netTotals.other.toLocaleString() : ''}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.adm ? netTotals.adm.toLocaleString() : ''}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.exam ? netTotals.exam.toLocaleString() : ''}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.sci ? netTotals.sci.toLocaleString() : ''}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.arrears ? netTotals.arrears.toLocaleString() : ''}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.fine ? netTotals.fine.toLocaleString() : ''}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.before.toLocaleString()}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.after.toLocaleString()}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{netTotals.paid.toLocaleString()}</td>
+                              <td colSpan={2} className="border-2 border-black p-1.5"></td>
+                            </tr>
+                          )}
                         </tbody>
                       </table>
                     </div>
                   );
                 })}
+              </div>
+              <div className="flex justify-end mt-6 pr-6">
+                <OfficialSignature role="principal" label="Principal's Signature" showStamp />
               </div>
             </div>
           );
@@ -1246,7 +1293,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             grouped.get(k)!.push(r);
           }
           const entries = Array.from(grouped.entries())
-            .sort((a, b) => a[0].localeCompare(b[0]))
+            .sort((a, b) => compareAcademicClassNames(a[0], b[0]))
             .map(([k, arr]) => [k, [...arr].sort((a, b) => Number(a.admission_no) - Number(b.admission_no))] as [string, FeeBillDetailedRow[]]);
 
           return (
@@ -1290,7 +1337,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                           {list.map((r, i) => {
                             const b = calcBefore(r);
                             const p = Number(r.paid_amount) || 0;
-                            const bal = Math.max(0, b - p);
+                            const bal = Math.max(0, b - p - (Number(r.arrears_transferred) || 0));
                             st += Number(r.tuition_fee) || 0; sd += Number(r.discount) || 0;
                             sa += Number(r.admission_fee) || 0; se += Number(r.annual_exam_charges) || 0;
                             ss += Number(r.annual_science_charges) || 0; sar += Number(r.arrears) || 0;
@@ -1578,13 +1625,27 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
           );
         })()}
 
-        {/* Compact Fee Register (frame_457: Total Fee | Discount | Payable) */}
+        {/* Compact Fee Register (frame_457: Total Fee | Discount | Payable + Grand Total across all students) */}
         {printKind.kind === 'monthly_fee_compact' && (() => {
           const grouped = new Map<string, FeeBillDetailedRow[]>();
           for (const r of filtered) {
             const k = `${r.class_name} ${r.section}`.trim() || 'Unassigned';
             if (!grouped.has(k)) grouped.set(k, []);
             grouped.get(k)!.push(r);
+          }
+          const sortedGroups = Array.from(grouped.entries()).sort((a, b) => compareAcademicClassNames(a[0], b[0]));
+          let grandFee = 0;
+          let grandDisc = 0;
+          let grandPayable = 0;
+          let grandStudents = 0;
+          for (const r of filtered) {
+            const tf = Number(r.tuition_fee) || 0;
+            const dc = Number(r.discount) || 0;
+            const pay = Math.max(0, tf + dc);
+            grandFee += tf;
+            grandDisc += dc;
+            grandPayable += pay;
+            grandStudents += 1;
           }
           return (
             <div className="print-sheet bg-white mx-auto p-4 border border-slate-300 shadow-sm text-black text-[10px]" style={{ maxWidth: '780px' }}>
@@ -1593,27 +1654,29 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                 <div className="flex-1 text-center leading-tight">
                   <div className="text-base font-bold">{schoolInfo.school_name}</div>
                   <div className="text-[11px] font-semibold">{schoolInfo.address}</div>
+                  {schoolInfo.phone && <div className="text-[9.5px] font-semibold">Phone: {schoolInfo.phone}</div>}
                   <div className="text-[11px] font-bold mt-0.5">Fee Register of {activeMonth}, {session}</div>
                 </div>
-                <div className="text-[10px] font-bold shrink-0">Page 1</div>
+                <div className="text-[10px] font-bold shrink-0">Total Students: {grandStudents}</div>
               </div>
               <div className="space-y-3">
-                {Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([cls, rawList]) => {
+                {sortedGroups.map(([cls, rawList], grpIdx) => {
                   const list = [...rawList].sort((a, b) => Number(a.admission_no) - Number(b.admission_no));
+                  const isLastGroup = grpIdx === sortedGroups.length - 1;
                   let st = 0, sd = 0, sp = 0;
                   return (
-                    <div key={cls} className="break-inside-avoid">
+                    <div key={cls}>
                       <div className="inline-block bg-black text-white font-bold px-2 py-0.5 text-[10px] mb-0.5">Class: {cls}</div>
                       <table className="w-full border-collapse border border-black text-[9.5px]">
                         <thead>
                           <tr className="bg-white font-bold">
-                            <th className="border border-black p-1">Sr.<br />No.</th>
-                            <th className="border border-black p-1">Admission No.</th>
+                            <th className="border border-black p-1 w-10">Sr.<br />No.</th>
+                            <th className="border border-black p-1 w-20">Admission No.</th>
                             <th className="border border-black p-1 text-left">Student's Name</th>
                             <th className="border border-black p-1 text-left">Father's Name</th>
-                            <th className="border border-black p-1 text-right">Total Fee</th>
-                            <th className="border border-black p-1 text-right">Discount</th>
-                            <th className="border border-black p-1 text-right">Payable</th>
+                            <th className="border border-black p-1 text-right w-20">Total Fee</th>
+                            <th className="border border-black p-1 text-right w-20">Discount</th>
+                            <th className="border border-black p-1 text-right w-20">Payable</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1629,22 +1692,35 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
                                 <td className="border border-black p-1 font-semibold uppercase">{r.name}</td>
                                 <td className="border border-black p-1 uppercase">{r.father_name}</td>
                                 <td className="border border-black p-1 text-right font-mono">{tf}</td>
-                                <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(dc)}</td>
+                                <td className="border border-black p-1 text-right font-mono text-red-700">{dc ? -Math.abs(dc) : ''}</td>
                                 <td className="border border-black p-1 text-right font-mono font-bold">{pay}</td>
                               </tr>
                             );
                           })}
                           <tr className="font-bold bg-slate-200">
-                            <td colSpan={4} className="border border-black p-1 text-center">Total</td>
-                            <td className="border border-black p-1 text-right font-mono">{st}</td>
-                            <td className="border border-black p-1 text-right font-mono text-red-700">{Math.abs(sd)}</td>
-                            <td className="border border-black p-1 text-right font-mono">{sp}</td>
+                            <td colSpan={4} className="border border-black p-1 text-center">Total ({cls} — {list.length} Students)</td>
+                            <td className="border border-black p-1 text-right font-mono">{st.toLocaleString()}</td>
+                            <td className="border border-black p-1 text-right font-mono text-red-700">{sd ? (-Math.abs(sd)).toLocaleString() : '0'}</td>
+                            <td className="border border-black p-1 text-right font-mono">{sp.toLocaleString()}</td>
                           </tr>
+                          {isLastGroup && (
+                            <tr className="font-extrabold bg-slate-300 text-black text-[10px]">
+                              <td colSpan={4} className="border-2 border-black p-1.5 text-center uppercase">
+                                Grand Total / Net Total (All {grandStudents} Students)
+                              </td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{grandFee.toLocaleString()}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono text-red-800">{grandDisc ? (-Math.abs(grandDisc)).toLocaleString() : '0'}</td>
+                              <td className="border-2 border-black p-1.5 text-right font-mono">{grandPayable.toLocaleString()}</td>
+                            </tr>
+                          )}
                         </tbody>
                       </table>
                     </div>
                   );
                 })}
+              </div>
+              <div className="flex justify-end mt-6 pr-6">
+                <OfficialSignature role="principal" label="Principal's Signature" showStamp />
               </div>
             </div>
           );
@@ -1878,7 +1954,7 @@ export const FeeRegister: React.FC<Props> = ({ onBack }) => {
             {filtered.map((r, idx) => {
               const b = calcBefore(r);
               const p = Number(r.paid_amount) || 0;
-              const bal = Math.max(0, b - p);
+              const bal = Math.max(0, b - p - (Number(r.arrears_transferred) || 0));
               const isSel = selectedRow?.admission_no === r.admission_no;
               const famKey = hasExplicitFamily(r) ? String(r.family_no).trim() : String(r.admission_no);
               const headStu = familyHeadMap.get(famKey) || r;

@@ -294,8 +294,8 @@ export const Students: React.FC = () => {
 
       {/* Printable Student ID Card Modal */}
       {idCardOpen && selected && (
-        <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm space-y-4">
+        <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center z-50 p-4 print:static print:bg-white print:p-0">
+          <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm space-y-4 print:shadow-none print:p-0">
             <div className="flex justify-between items-center no-print">
               <h3 className="font-bold text-slate-900 text-sm">Student ID Card Preview</h3>
               <button onClick={() => setIdCardOpen(false)} className="text-slate-400 hover:text-slate-600"><X className="w-4 h-4" /></button>

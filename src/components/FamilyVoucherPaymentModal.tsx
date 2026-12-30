@@ -378,6 +378,7 @@ export const FamilyVoucherPaymentModal: React.FC<Props> = ({
             <thead>
               <tr className="bg-slate-100 border-b border-black font-bold">
                 <th className="border-r border-black px-1 py-1 text-center">Adm #</th>
+                <th className="border-r border-black px-1 py-1 text-center">Bill No.</th>
                 <th className="border-r border-black px-1 py-1 text-left">Child Name</th>
                 <th className="border-r border-black px-1 py-1 text-left">Class</th>
                 <th className="border-r border-black px-1 py-1 text-right">Due</th>
@@ -390,6 +391,7 @@ export const FamilyVoucherPaymentModal: React.FC<Props> = ({
               {breakdown.map((b) => (
                 <tr key={b.admission_no} className="border-b border-black">
                   <td className="border-r border-black px-1 py-1 text-center font-mono font-bold">{b.admission_no}</td>
+                  <td className="border-r border-black px-1 py-1 text-center font-mono">{b.bill_no || '-'}</td>
                   <td className="border-r border-black px-1 py-1 font-semibold">{b.name}</td>
                   <td className="border-r border-black px-1 py-1">{b.class_name} {b.section}</td>
                   <td className="border-r border-black px-1 py-1 text-right font-mono">{Number(b.due_before || 0).toLocaleString()}</td>

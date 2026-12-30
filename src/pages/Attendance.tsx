@@ -17,6 +17,7 @@ import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
 import { parseBarcodeToAdmNo, playScanBeep, useGlobalBarcodeWedge } from '../utils/useBarcodeScanner';
 import { useEscapeHandler } from '../utils/shortcuts';
+import { getDefaultCurrentMonth } from '../utils/currentMonth';
 
 const DEFAULT_MONTHS = [
   'March', 'April', 'May', 'June', 'July', 'August',
@@ -36,7 +37,7 @@ export const Attendance: React.FC = () => {
   const [classes, setClasses] = useState<ClassSection[]>([]);
   const [className, setClassName] = useState('All');
   const [section, setSection] = useState('All');
-  const [month, setMonth] = useState('December');
+  const [month, setMonth] = useState(() => getDefaultCurrentMonth());
   const [customMonths, setCustomMonths] = useState<string[]>([]);
   const [nameSearch, setNameSearch] = useState('');
   const [admSearch, setAdmSearch] = useState('0');

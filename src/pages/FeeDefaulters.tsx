@@ -14,6 +14,7 @@ import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { showToast } from '../utils/toast';
 import { FeeBillPrintView } from '../components/FeeBillPrintView';
 import { useSchoolBranding } from '../components/OfficialSignature';
+import { getDefaultCurrentMonth } from '../utils/currentMonth';
 
 const MONTHS = [
   'March', 'April', 'May', 'June', 'July', 'August',
@@ -66,7 +67,7 @@ interface Props {
 
 export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
   const branding = useSchoolBranding();
-  const [month, setMonth] = useState('December');
+  const [month, setMonth] = useState(() => getDefaultCurrentMonth());
   const [session, setSession] = useState('2026-2027');
   useEffect(() => {
     if (branding?.session) setSession(branding.session);
@@ -175,7 +176,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
         const next: FeeBillDetailedRow = { ...r, [field]: rawVal };
         const before = calcBefore(next);
         const after = Math.max(0, before + (Number(next.late_fee_fine) || 0));
-        const bal = Math.max(0, before - (Number(next.paid_amount) || 0));
+        const bal = Math.max(0, before - (Number(next.paid_amount) || 0) - (Number(next.arrears_transferred) || 0));
         return { ...next, payable_before: before, payable_after: after, balance: bal };
       })
     );
@@ -234,7 +235,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
     return rows.filter((r) => {
       const before = calcBefore(r);
       const paid = Number(r.paid_amount) || 0;
-      const bal = Math.max(0, before - paid);
+      const bal = Math.max(0, before - paid - (Number(r.arrears_transferred) || 0));
 
       if (filterMode === 'paid' && !(bal === 0 && before > 0)) return false;
       if (filterMode === 'not_paid' && !(paid === 0 && bal > 0)) return false;
@@ -260,7 +261,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
         if (col === 'before') return calcBefore(r);
         if (col === 'after') return calcAfter(r);
         if (col === 'paid_amount') return Number(r.paid_amount) || 0;
-        if (col === 'balance') return Math.max(0, calcBefore(r) - (Number(r.paid_amount) || 0));
+        if (col === 'balance') return Math.max(0, calcBefore(r) - (Number(r.paid_amount) || 0) - (Number(r.arrears_transferred) || 0));
         return NaN;
       };
       const na = getNum(a, sortCol);
@@ -287,7 +288,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
           const b = calcBefore(r);
           const a = calcAfter(r);
           const p = Number(r.paid_amount) || 0;
-          const bal = Math.max(0, b - p);
+          const bal = Math.max(0, b - p - (Number(r.arrears_transferred) || 0));
           return {
             arrears: acc.arrears + (Number(r.arrears) || 0),
             fine: acc.fine + (Number(r.late_fee_fine) || 0),
@@ -316,7 +317,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
       const b = calcBefore(r);
       const a = calcAfter(r);
       const p = Number(r.paid_amount) || 0;
-      const bal = Math.max(0, b - p);
+      const bal = Math.max(0, b - p - (Number(r.arrears_transferred) || 0));
       const rowVals = allHeads
         ? [r.admission_no, r.name, r.father_name, r.class_name, r.section, r.tuition_fee, Math.abs(Number(r.discount) || 0), r.admission_fee, r.annual_exam_charges, r.annual_science_charges, r.arrears, r.late_fee_fine, b, a, p, bal, r.mobile, r.family_no]
         : [r.admission_no, r.name, r.father_name, `${r.class_name} ${r.section}`, r.arrears, r.late_fee_fine, b, a, p, bal, r.mobile, r.family_no];
@@ -339,7 +340,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
       return;
     }
     const intl = clean.startsWith('0') ? `92${clean.slice(1)}` : clean;
-    const bal = Math.max(0, calcBefore(selectedRow) - (Number(selectedRow.paid_amount) || 0));
+    const bal = Math.max(0, calcBefore(selectedRow) - (Number(selectedRow.paid_amount) || 0) - (Number(selectedRow.arrears_transferred) || 0));
     const msg = encodeURIComponent(
       `Fee Reminder (${schoolInfo.school_name}): Dear Parent, fee of Rs. ${bal.toLocaleString()} is due for ${selectedRow.name} (${month} ${session}). Kindly clear dues at your earliest.`
     );
@@ -446,7 +447,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
                         const b = calcBefore(r);
                         const a = calcAfter(r);
                         const p = Number(r.paid_amount) || 0;
-                        const bal = Math.max(0, b - p);
+                        const bal = Math.max(0, b - p - (Number(r.arrears_transferred) || 0));
                         subBefore += b;
                         subAfter += a;
                         subPaid += p;
@@ -643,7 +644,7 @@ export const FeeDefaulters: React.FC<Props> = ({ onBack }) => {
               const b = calcBefore(r);
               const a = calcAfter(r);
               const p = Number(r.paid_amount) || 0;
-              const bal = Math.max(0, b - p);
+              const bal = Math.max(0, b - p - (Number(r.arrears_transferred) || 0));
               const isSel = selectedRow?.admission_no === r.admission_no;
               return (
                 <tr key={r.admission_no} onClick={() => setSelectedAdm(r.admission_no)} className={`cursor-pointer ${isSel ? 'bg-blue-100' : 'hover:bg-slate-50'}`}>

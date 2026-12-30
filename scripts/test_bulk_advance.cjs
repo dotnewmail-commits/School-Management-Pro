@@ -142,7 +142,7 @@ async function runTests() {
     assert.strictEqual(bulkRes.created_total, 8, 'Should create 2 June + 3 July + 3 August = 8 bills');
     assert.strictEqual(bulkRes.skipped_total, 1, 'Should skip Student 2 existing Paid June bill');
 
-    // Verify common Issue/Due dates & Option B arrears on Student 1
+    // Verify common Issue/Due dates & chained arrears across June -> July -> August on Student 1
     const s1June = db.queryOne("SELECT * FROM fee_bills WHERE admission_no = 1 AND month_name = 'June'");
     const s1July = db.queryOne("SELECT * FROM fee_bills WHERE admission_no = 1 AND month_name = 'July'");
     const s1Aug = db.queryOne("SELECT * FROM fee_bills WHERE admission_no = 1 AND month_name = 'August'");
@@ -152,10 +152,10 @@ async function runTests() {
     assert.strictEqual(s1Aug.due_date, '30/05/2026');
     assert.strictEqual(Number(s1June.arrears), 3000, 'June should carry unpaid May balance (3000)');
     assert.strictEqual(Number(s1June.total_amount), 6000);
-    assert.strictEqual(Number(s1July.arrears), 0, 'Option B: July initially shows only its own monthly fee');
-    assert.strictEqual(Number(s1July.total_amount), 3000);
-    assert.strictEqual(Number(s1Aug.arrears), 0, 'Option B: August initially shows only its own monthly fee');
-    assert.strictEqual(Number(s1Aug.total_amount), 3000);
+    assert.strictEqual(Number(s1July.arrears), 6000, 'July should chain June balance (6000)');
+    assert.strictEqual(Number(s1July.total_amount), 9000);
+    assert.strictEqual(Number(s1Aug.arrears), 9000, 'August should chain July balance (9000)');
+    assert.strictEqual(Number(s1Aug.total_amount), 12000);
 
     // Verify Student 2's Paid June bill was NOT overwritten
     const s2JuneAfter = db.queryOne("SELECT * FROM fee_bills WHERE admission_no = 2 AND month_name = 'June'");
@@ -219,9 +219,13 @@ async function runTests() {
     });
     const s1JuneAfterFull = db.queryOne("SELECT * FROM fee_bills WHERE admission_no = 1 AND month_name = 'June'");
     const s1JulyAfterFull = db.queryOne("SELECT * FROM fee_bills WHERE admission_no = 1 AND month_name = 'July'");
+    const s1AugAfterFull = db.queryOne("SELECT * FROM fee_bills WHERE admission_no = 1 AND month_name = 'August'");
     assert.strictEqual(Number(s1JuneAfterFull.arrears), 0, 'Full payment of May clears June arrears to 0');
     assert.strictEqual(Number(s1JuneAfterFull.balance), 3000);
-    assert.strictEqual(Number(s1JulyAfterFull.arrears), 0, 'July stays at its own 3000 fee');
+    assert.strictEqual(Number(s1JulyAfterFull.arrears), 3000, 'July cascades to June remaining balance (3000)');
+    assert.strictEqual(Number(s1JulyAfterFull.balance), 6000);
+    assert.strictEqual(Number(s1AugAfterFull.arrears), 6000, 'August cascades to July remaining balance (6000)');
+    assert.strictEqual(Number(s1AugAfterFull.balance), 9000);
 
     // 7. FIFO settlement on Student 3: pay June (6000 = May 3000 + June 3000) -> settles May & prevents double collection
     const s3June = db.queryOne("SELECT * FROM fee_bills WHERE admission_no = 3 AND month_name = 'June'");

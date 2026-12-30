@@ -120,7 +120,7 @@ export const ReportCardMarksGridModule: React.FC<{
       for (const row of grid) {
         if (!mMap[row.admission_no]) mMap[row.admission_no] = {};
         if (!csMap[row.admission_no]) csMap[row.admission_no] = {};
-        mMap[row.admission_no][row.subject_name] = row.obtained_marks ?? '';
+        mMap[row.admission_no][row.subject_name] = row.obtained_marks !== undefined && row.obtained_marks !== null ? String(row.obtained_marks) : '';
         csMap[row.admission_no][row.subject_name] = Number(row.class_score) || 0;
         if (row.attendance_days) aMap[row.admission_no] = Number(row.attendance_days);
         if (row.total_attendance) setTotalAtt(Number(row.total_attendance));
@@ -159,7 +159,7 @@ export const ReportCardMarksGridModule: React.FC<{
       let totalObt = 0;
       let hasFail = false;
       for (const s of subjects) {
-        const raw = marksMap[st.admission_no]?.[s.subject_name] ?? '';
+        const raw = String(marksMap[st.admission_no]?.[s.subject_name] ?? '').trim();
         const cs = Number(classScoreMap[st.admission_no]?.[s.subject_name] || 0);
         const obtNum = raw.toUpperCase() === 'A' || raw === '' ? 0 : Number(raw) || 0;
         const effectiveObt = variant === 'type2' ? Math.round((cs * 0.3) + (obtNum * 0.7)) : obtNum;

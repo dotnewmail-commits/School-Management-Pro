@@ -8,6 +8,7 @@ const studentQueries = require('./student-queries.cjs');
 const moduleQueries = require('./module-queries.cjs');
 const feeBillQueries = require('./fee-bill-queries.cjs');
 const ledgerService = require('./ledger-service.cjs');
+const voucherSetsService = require('./voucher-sets-service.cjs');
 const examQueries = require('./exam-queries.cjs');
 const attendanceQueries = require('./attendance-queries.cjs');
 const infinityFree = require('./infinityfree-portal.cjs');
@@ -1485,6 +1486,7 @@ function registerIpcHandlers() {
       printBackground: true,
       landscape,
       pageSize,
+      preferCSSPageSize: Boolean(payload.noMargin || payload.preferCSSPageSize),
       margins: payload.noMargin
         ? { top: 0, bottom: 0, left: 0, right: 0 }
         : { top: 0.15, bottom: 0.15, left: 0.15, right: 0.15 },
@@ -1510,6 +1512,7 @@ function registerIpcHandlers() {
       printBackground: true,
       landscape,
       pageSize,
+      preferCSSPageSize: Boolean(payload.noMargin || payload.preferCSSPageSize),
       margins: payload.noMargin
         ? { top: 0, bottom: 0, left: 0, right: 0 }
         : { top: 0.15, bottom: 0.15, left: 0.15, right: 0.15 },
@@ -1601,6 +1604,7 @@ function registerIpcHandlers() {
     return res;
   });
   ipcMain.handle('feeBills:history', (_e, payload) => feeBillQueries.getStudentPaymentHistory(db, payload.admission_no, payload.session));
+  ipcMain.handle('feeBills:historyBatch', (_e, payload) => feeBillQueries.getStudentsPaymentHistoryBatch(db, payload.admission_nos, payload.session));
   ipcMain.handle('feeBills:makeNewMonth', (_e, payload) => {
     const res = feeBillQueries.makeNewMonthTerm(db, payload);
     infinityFree.schedulePortalSync(db, app.getPath('userData'));
@@ -1643,6 +1647,26 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('ledger:reconciliationSummary', (_e, payload) => ledgerService.getReconciliationSummary(db, payload || {}));
   ipcMain.handle('ledger:studentKhata', (_e, payload) => ledgerService.getStudentKhata(db, payload || {}));
+  ipcMain.handle('voucherSets:preview', (_e, payload) => voucherSetsService.previewSetFeeBill(db, payload || {}));
+  ipcMain.handle('voucherSets:generate', (_e, payload) => {
+    const res = voucherSetsService.generateSetFeeBill(db, payload || {});
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('voucherSets:find', (_e, payload) => voucherSetsService.findVoucherSets(db, payload || {}));
+  ipcMain.handle('voucherSets:detail', (_e, payload) => voucherSetsService.getVoucherSetDetail(db, payload || {}));
+  ipcMain.handle('voucherSets:previewAllocation', (_e, payload) => voucherSetsService.previewSetAllocation(db, payload || {}));
+  ipcMain.handle('voucherSets:collect', (_e, payload) => {
+    const res = voucherSetsService.collectSetPayment(db, payload || {});
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('voucherSets:collectFamily', (_e, payload) => {
+    const res = voucherSetsService.collectFamilySetPayment(db, payload || {});
+    infinityFree.schedulePortalSync(db, app.getPath('userData'));
+    return res;
+  });
+  ipcMain.handle('voucherSets:byStudent', (_e, payload) => voucherSetsService.getStudentVoucherSets(db, payload || {}));
   ipcMain.handle('pdf:issueDocument', (_e, payload) => ledgerService.issuePdfDocument(db, payload || {}));
   ipcMain.handle('pdf:logCirculation', (_e, payload) => ledgerService.logPdfCirculation(db, payload || {}));
   ipcMain.handle('sscReg:get', (_e, admNo) => feeBillQueries.getSscRegistration(db, admNo));

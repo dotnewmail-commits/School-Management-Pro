@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Calendar, Download, Printer, Search, User, X } from 'lucide-react';
 import { Student } from '../types';
 import { useSchoolBranding } from '../components/OfficialSignature';
+import { printWithTitle } from '../utils/printTitle';
 
 interface RegisterProps {
   mode: 'admission' | 'withdrawal';
@@ -81,24 +82,24 @@ export const AdmissionWithdrawalRegister: React.FC<RegisterProps> = ({ mode, onB
 
   if (previewMode) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 print:space-y-0">
         <style>{`@media print { @page { size: A4 landscape; margin: 8mm; } }`}</style>
         <div className="bg-white rounded-2xl border border-slate-200 p-3 flex items-center justify-between no-print">
           <button onClick={() => setPreviewMode(null)} className="px-4 py-1.5 border border-slate-300 rounded-xl text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50">
             <X className="w-4 h-4" /> Close Print Preview
           </button>
-          <button onClick={() => window.api.printPage()} className="px-5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5">
+          <button onClick={() => printWithTitle(`${mode === 'withdrawal' ? 'Withdrawal' : 'Admission'} Register - ${sessionFilter}`)} className="px-5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5">
             <Printer className="w-4 h-4" /> Print Now (A4 Landscape)
           </button>
         </div>
 
-        <div className="bg-white max-w-[1100px] mx-auto p-6 border border-slate-300 text-black text-xs">
+        <div className="print-sheet bg-white max-w-[1100px] mx-auto p-6 border border-slate-300 text-black text-xs">
           <div className="flex items-start gap-4 pb-2 mb-3">
             <img src="/api/asset/mono.jpg" alt="Logo" className="w-12 h-12 object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
             <div className="flex-1 text-center">
-              <div className="text-base font-bold">Native School for Girls High School</div>
-              <div className="text-[11px]">34-I, A-2 Township, Lahore.</div>
-              <div className="text-[10px]">Phone: 04236303206</div>
+              <div className="text-base font-bold">{branding?.school_name || 'Native School for Girls High School'}</div>
+              <div className="text-[11px]">{branding?.address || '34-I, A-2 Township, Lahore.'}</div>
+              <div className="text-[10px]">Phone: {branding?.phone || '04236303206'}</div>
               <div className="text-xs font-bold italic mt-1">
                 {previewMode === 'date_wise' && 'ADMISSION REGISTER admission date wise'}
                 {previewMode === 'register' && (mode === 'withdrawal' ? 'WITHDRAWAL REGISTER' : 'ADMISSION REGISTER')}
@@ -165,9 +166,15 @@ export const AdmissionWithdrawalRegister: React.FC<RegisterProps> = ({ mode, onB
   }
 
   return (
-    <div className="space-y-3 h-full flex flex-col">
+    <div className="space-y-3 h-full flex flex-col print:h-auto print:block">
+      <style>{`@media print { @page { size: A4 landscape; margin: 8mm; } }`}</style>
+      <div className="hidden print:block text-center border-b-2 border-black pb-2 mb-2 text-black">
+        <div className="text-base font-extrabold uppercase">{branding?.school_name || 'School Management Pro'}</div>
+        {branding?.address && <div className="text-[11px]">{branding.address}</div>}
+        <div className="text-xs font-bold mt-0.5">{mode === 'withdrawal' ? 'WITHDRAWAL REGISTER' : 'ADMISSION REGISTER'} ({sessionFilter}) — Total: {filtered.length}</div>
+      </div>
       {/* Top Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-4 no-print">
         <div className="space-y-2 flex-1">
           <h1 className="text-xl font-bold text-slate-900">
             {mode === 'withdrawal' ? 'WITHDRAWAL REGISTER' : 'ADMISSION REGISTER'}
@@ -231,9 +238,9 @@ export const AdmissionWithdrawalRegister: React.FC<RegisterProps> = ({ mode, onB
       </div>
 
       {/* Main Grid */}
-      <div className="flex-1 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-auto">
-        <table className="w-full text-[11px] text-left whitespace-nowrap">
-          <thead className="bg-slate-100 text-slate-700 uppercase border-b border-slate-300 sticky top-0">
+      <div className="flex-1 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-auto print:overflow-visible print:border-0 print:rounded-none print:shadow-none">
+        <table className="w-full text-[11px] text-left whitespace-nowrap print:whitespace-normal print:text-[9px] print:border-collapse print:border print:border-black">
+          <thead className="bg-slate-100 text-slate-700 uppercase border-b border-slate-300 sticky top-0 print:static">
             <tr>
               <th className="py-2 px-2.5">Sr. No.</th>
               <th className="py-2 px-2.5">Reg. No.</th>
@@ -290,7 +297,7 @@ export const AdmissionWithdrawalRegister: React.FC<RegisterProps> = ({ mode, onB
       </div>
 
       {/* Bottom Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
         {mode === 'admission' ? (
           <div className="flex items-center gap-3 w-full justify-center">
             <button onClick={() => setPreviewMode('date_wise')} className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-semibold flex items-center gap-2">

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Download, Printer, X } from 'lucide-react';
 import { ClassSection, Student } from '../types';
 import { useSchoolBranding } from '../components/OfficialSignature';
+import { printWithTitle } from '../utils/printTitle';
 
 interface ListCurrentStudentsProps {
   onBack: () => void;
@@ -201,7 +202,7 @@ export const ListCurrentStudents: React.FC<ListCurrentStudentsProps> = ({ onBack
               <option value="legal landscape">Legal Landscape</option>
             </select>
           </div>
-          <button onClick={() => window.api.printPage()} className="px-5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5">
+          <button onClick={() => printWithTitle(`Students List - ${previewFormat}`)} className="px-5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5">
             <Printer className="w-4 h-4" /> Print Now ({pageSetup})
           </button>
         </div>

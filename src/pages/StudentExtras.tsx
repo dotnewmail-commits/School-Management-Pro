@@ -3,8 +3,10 @@ import { ArrowLeft, Calendar, Gift, Plus, Printer, Search, Trash2, User } from '
 import { Student } from '../types';
 import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
 import { useSchoolBranding } from '../components/OfficialSignature';
+import { printWithTitle } from '../utils/printTitle';
 
 export const BirthdayList: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [students, setStudents] = useState<Student[]>([]);
   const [month, setMonth] = useState('12');
   const [wishes, setWishes] = useState('Wishing you a very Happy Birthday from Native School for Girls High School!');
@@ -19,9 +21,20 @@ export const BirthdayList: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     return month === 'All' || m === month;
   });
 
+  const monthLabel = month === 'All'
+    ? 'All Months'
+    : new Date(2026, Math.max(0, Number(month) - 1), 1).toLocaleString('en-US', { month: 'long' });
+
   return (
-    <div className="space-y-4">
-      <div className="bg-white rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4 print:space-y-2">
+      <style>{`@media print { @page { size: A4 portrait; margin: 8mm; } }`}</style>
+      <div className="hidden print:block text-center border-b-2 border-black pb-2 mb-2 text-black">
+        <div className="text-base font-extrabold uppercase">{branding?.school_name || 'School Management Pro'}</div>
+        {branding?.address && <div className="text-[11px]">{branding.address}</div>}
+        <div className="text-xs font-bold mt-1">Student Birthday List — {monthLabel} ({filtered.length} Students)</div>
+      </div>
+
+      <div className="bg-white rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 no-print">
         <h1 className="text-lg font-bold text-slate-900 flex items-center gap-2"><Gift className="w-5 h-5 text-pink-600" /> Birthday List</h1>
         <div className="flex items-center gap-2 text-xs">
           <select value={month} onChange={(e) => setMonth(e.target.value)} className="px-3 py-1.5 border rounded-xl bg-white font-semibold">
@@ -30,27 +43,27 @@ export const BirthdayList: React.FC<{ onBack: () => void }> = ({ onBack }) => {
               <option key={m} value={m}>{new Date(2026, i, 1).toLocaleString('en-US', { month: 'long' })}</option>
             ))}
           </select>
-          <button onClick={() => window.api.printPage()} className="px-4 py-1.5 bg-blue-600 text-white rounded-xl font-semibold flex items-center gap-1"><Printer className="w-3.5 h-3.5" /> Print</button>
+          <button onClick={() => printWithTitle(`Birthday List - ${monthLabel}`)} className="px-4 py-1.5 bg-blue-600 text-white rounded-xl font-semibold flex items-center gap-1"><Printer className="w-3.5 h-3.5" /> Print</button>
           <button onClick={onBack} className="px-3.5 py-1.5 border rounded-xl font-semibold flex items-center gap-1"><ArrowLeft className="w-3.5 h-3.5" /> Back</button>
         </div>
       </div>
 
-      <div className="bg-white rounded-2xl border overflow-auto max-h-[420px]">
-        <table className="w-full text-xs text-left">
-          <thead className="bg-slate-100 uppercase border-b sticky top-0">
+      <div className="bg-white rounded-2xl border overflow-auto max-h-[420px] print:max-h-none print:overflow-visible print:border-0 print:rounded-none">
+        <table className="w-full text-xs text-left print:border-collapse print:border print:border-black">
+          <thead className="bg-slate-100 uppercase border-b sticky top-0 print:static">
             <tr>
-              <th className="py-2.5 px-3">Student's Name</th><th className="py-2.5 px-3">Father's Name</th><th className="py-2.5 px-3">DOB</th><th className="py-2.5 px-3">Class</th><th className="py-2.5 px-3">Adm No.</th><th className="py-2.5 px-3">Mobile No.</th>
+              <th className="py-2.5 px-3 print:border print:border-black print:py-1">Student's Name</th><th className="py-2.5 px-3 print:border print:border-black print:py-1">Father's Name</th><th className="py-2.5 px-3 print:border print:border-black print:py-1">DOB</th><th className="py-2.5 px-3 print:border print:border-black print:py-1">Class</th><th className="py-2.5 px-3 print:border print:border-black print:py-1">Adm No.</th><th className="py-2.5 px-3 print:border print:border-black print:py-1">Mobile No.</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {filtered.map((s) => (
               <tr key={s.id}>
-                <td className="py-2 px-3 font-semibold">{s.name}</td>
-                <td className="py-2 px-3">{s.father_name}</td>
-                <td className="py-2 px-3 font-mono">{s.dob}</td>
-                <td className="py-2 px-3">{s.class_name} ({s.section})</td>
-                <td className="py-2 px-3 font-mono">{s.admission_no}</td>
-                <td className="py-2 px-3 font-mono">{s.mobile || s.home_tel || '-'}</td>
+                <td className="py-2 px-3 font-semibold print:border print:border-black print:py-1">{s.name}</td>
+                <td className="py-2 px-3 print:border print:border-black print:py-1">{s.father_name}</td>
+                <td className="py-2 px-3 font-mono print:border print:border-black print:py-1">{s.dob}</td>
+                <td className="py-2 px-3 print:border print:border-black print:py-1">{s.class_name} ({s.section})</td>
+                <td className="py-2 px-3 font-mono print:border print:border-black print:py-1">{s.admission_no}</td>
+                <td className="py-2 px-3 font-mono print:border print:border-black print:py-1">{s.mobile || s.home_tel || '-'}</td>
               </tr>
             ))}
             {filtered.length === 0 && <tr><td colSpan={6} className="py-10 text-center text-slate-400">No birthdays in this month.</td></tr>}
@@ -283,7 +296,7 @@ export const StudentProfileView: React.FC<{ onBack: () => void }> = ({ onBack })
 
   return (
     <div className="space-y-4">
-      <div className="bg-white rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 no-print">
         <h1 className="text-lg font-bold text-slate-900">Student's Profile (Basic Information & Fee Summary)</h1>
         <form onSubmit={handleSearch} className="flex gap-2 text-xs">
           <input value={adm} onChange={(e) => setAdm(e.target.value)} placeholder="Admission No. or Name..." className="px-3 py-1.5 border rounded-xl w-52" />
@@ -315,7 +328,7 @@ export const StudentProfileView: React.FC<{ onBack: () => void }> = ({ onBack })
             <button
               type="button"
               onClick={() => setShowHistoryPdf(true)}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5"
+              className="no-print px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5"
             >
               <Printer className="w-3.5 h-3.5" /> Print / Save Payment History PDF
             </button>

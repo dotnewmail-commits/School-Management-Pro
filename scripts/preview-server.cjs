@@ -6,6 +6,7 @@ const studentQueries = require('../electron/student-queries.cjs');
 const moduleQueries = require('../electron/module-queries.cjs');
 const feeBillQueries = require('../electron/fee-bill-queries.cjs');
 const ledgerService = require('../electron/ledger-service.cjs');
+const voucherSetsService = require('../electron/voucher-sets-service.cjs');
 const examQueries = require('../electron/exam-queries.cjs');
 const attendanceQueries = require('../electron/attendance-queries.cjs');
 const infinityFree = require('../electron/infinityfree-portal.cjs');
@@ -282,6 +283,8 @@ async function handleChannel(channel, arg) {
       return feeBillQueries.saveFeeBillsBatch(db, arg);
     case 'feeBills:history':
       return feeBillQueries.getStudentPaymentHistory(db, arg.admission_no, arg.session);
+    case 'feeBills:historyBatch':
+      return feeBillQueries.getStudentsPaymentHistoryBatch(db, arg.admission_nos, arg.session);
     case 'feeBills:makeNewMonth':
       return feeBillQueries.makeNewMonthTerm(db, arg);
     case 'feeBills:redoMonth':
@@ -346,6 +349,22 @@ async function handleChannel(channel, arg) {
       return ledgerService.getReconciliationSummary(db, arg || {});
     case 'ledger:studentKhata':
       return ledgerService.getStudentKhata(db, arg || {});
+    case 'voucherSets:preview':
+      return voucherSetsService.previewSetFeeBill(db, arg || {});
+    case 'voucherSets:generate':
+      return voucherSetsService.generateSetFeeBill(db, arg || {});
+    case 'voucherSets:find':
+      return voucherSetsService.findVoucherSets(db, arg || {});
+    case 'voucherSets:detail':
+      return voucherSetsService.getVoucherSetDetail(db, arg || {});
+    case 'voucherSets:previewAllocation':
+      return voucherSetsService.previewSetAllocation(db, arg || {});
+    case 'voucherSets:collect':
+      return voucherSetsService.collectSetPayment(db, arg || {});
+    case 'voucherSets:collectFamily':
+      return voucherSetsService.collectFamilySetPayment(db, arg || {});
+    case 'voucherSets:byStudent':
+      return voucherSetsService.getStudentVoucherSets(db, arg || {});
     case 'pdf:issueDocument':
       return ledgerService.issuePdfDocument(db, arg || {});
     case 'pdf:logCirculation':

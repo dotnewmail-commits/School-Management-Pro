@@ -86,6 +86,9 @@ function ensureFeeBillTables(db) {
   if (!fbsCols.has('auto_due_day')) {
     db.getDb().run('ALTER TABLE fee_bill_settings ADD COLUMN auto_due_day INTEGER DEFAULT 10');
   }
+  if (!fbsCols.has('last_auto_generated_period')) {
+    db.getDb().run("ALTER TABLE fee_bill_settings ADD COLUMN last_auto_generated_period TEXT DEFAULT ''");
+  }
   ledger.ensureLedgerTables(db);
 }
 
@@ -305,9 +308,7 @@ function listFeeBillsDetailed(db, payload = {}) {
   }
 
   const billMap = new Map(bills.map((b) => [Number(b.admission_no), b]));
-  const eligibleStudents = students.filter(
-    (s) => billMap.has(Number(s.admission_no)) || !isBeforeAdmissionMonth(s.adm_date, monthName, session)
-  );
+  const eligibleStudents = students.filter((s) => billMap.has(Number(s.admission_no)));
 
   // Flow safety for students who have no generated bill for this month yet:
   //  - carry the previous month's unpaid balance as arrears
@@ -464,22 +465,29 @@ function saveFeeBillsBatch(db, { month_name, session, rows }) {
       const annual_science_charges = Number(r.annual_science_charges) || 0;
       const arrears = Number(r.arrears) || 0;
       const late_fee_fine = Number(r.late_fee_fine) || 0;
-      const paid_amount = Number(r.paid_amount) || 0;
+      const prevBill = db.queryOne(
+        'SELECT id, total_amount, paid_amount, balance, arrears_transferred, status FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
+        [admNo, month_name, sess]
+      );
+      // Preserve authoritative payment & carry-forward settlement values on existing bills
+      // so stale UI snapshots can never wipe collected payments or settled transfers.
+      const paid_amount = prevBill ? (Number(prevBill.paid_amount) || 0) : (Number(r.paid_amount) || 0);
+      const arrears_transferred = prevBill ? (Number(prevBill.arrears_transferred) || 0) : (Number(r.arrears_transferred) || 0);
 
       const { payableBefore, payableAfter, balance } = computeTotals({
         tuition_fee, discount, other_charges, admission_fee,
-        annual_exam_charges, annual_science_charges, arrears, late_fee_fine, paid_amount,
+        annual_exam_charges, annual_science_charges, arrears, late_fee_fine, paid_amount, arrears_transferred,
       });
 
-      const paymentStatus = balance === 0 && payableBefore > 0 ? 'Paid' : paid_amount > 0 ? 'Partial' : 'Unpaid';
-      const feeStatus = r.fee_status || 'Full';
+      const paymentStatus = balance === 0 && payableBefore > 0
+        ? 'Paid'
+        : (paid_amount > 0 || arrears_transferred > 0 ? 'Partial' : 'Unpaid');
+      const feeStatus = paymentStatus === 'Paid'
+        ? 'Paid'
+        : (r.fee_status === 'Paid' ? (paid_amount > 0 ? 'Partial' : 'Full') : (r.fee_status || 'Full'));
 
-      const prevBill = db.queryOne(
-        'SELECT id, total_amount, paid_amount, balance FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
-        [admNo, month_name, sess]
-      );
       if (prevBill && Number(prevBill.paid_amount) > 0 && Number(prevBill.total_amount) !== payableBefore) {
-        ledger.logAudit(db, {
+        ledger.writeAuditLog(db, {
           entity_type: 'fee_bill',
           entity_id: String(prevBill.id),
           action: 'EDIT_PAID_BILL',
@@ -532,6 +540,15 @@ function saveFeeBillsBatch(db, { month_name, session, rows }) {
           r.expiry_date || '', feeStatus,
         ]
       );
+      if (prevBill && Number(prevBill.balance) !== balance) {
+        ledger.cascadeArrearsForward(db, admNo, month_name, sess, balance, 'Admin');
+        ledger.supersedePdfsForScope(db, {
+          admission_no: admNo,
+          month_name,
+          session: sess,
+          reason: 'Fee bill edited in Make Fee Bill',
+        });
+      }
       if (r.family_no && String(r.family_no).trim() !== '' && String(r.family_no).trim() !== String(admNo)) {
         db.getDb().run('UPDATE students SET family_no = ? WHERE admission_no = ?', [String(r.family_no).trim(), admNo]);
       }
@@ -543,11 +560,11 @@ function saveFeeBillsBatch(db, { month_name, session, rows }) {
 
 function getStudentPaymentHistory(db, admissionNo, session) {
   const bills = db.queryAll(
-    'SELECT month_name, total_amount, paid_amount, balance, status FROM fee_bills WHERE admission_no = ? AND session = ?',
+    'SELECT month_name, total_amount, arrears, paid_amount, balance, status FROM fee_bills WHERE admission_no = ? AND session = ?',
     [Number(admissionNo), session || '2026-2027']
   );
   const txRows = db.queryAll(
-    'SELECT month_name, amount, pay_date FROM fee_transactions WHERE admission_no = ? AND session = ? AND COALESCE(amount, 0) > 0 ORDER BY pay_date ASC, id ASC',
+    "SELECT month_name, amount, pay_date FROM fee_transactions WHERE admission_no = ? AND session = ? AND COALESCE(amount, 0) > 0 AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT' AND COALESCE(paid_status, '') != 'Credit' ORDER BY pay_date ASC, id ASC",
     [Number(admissionNo), session || '2026-2027']
   );
   const dateMap = {};
@@ -574,12 +591,71 @@ function getStudentPaymentHistory(db, admissionNo, session) {
     month: m,
     short: m.slice(0, 3),
     total: map[m] ? Number(map[m].total_amount) || 0 : 0,
+    arrears: map[m] ? Number(map[m].arrears) || 0 : 0,
     paid: map[m] ? Number(map[m].paid_amount) || 0 : 0,
     balance: map[m] ? Number(map[m].balance) || 0 : 0,
     status: map[m] ? map[m].status : '-',
     pay_date: dateMap[m] || '',
     payments: paymentsByMonth[m] || [],
   }));
+}
+
+function getStudentsPaymentHistoryBatch(db, admissionNos, session) {
+  const adms = Array.from(new Set((admissionNos || []).map(Number).filter((n) => Number.isFinite(n) && n > 0)));
+  const out = {};
+  if (adms.length === 0) return out;
+  const sess = session || '2026-2027';
+  const ph = adms.map(() => '?').join(',');
+  const bills = db.queryAll(
+    `SELECT admission_no, month_name, total_amount, arrears, paid_amount, balance, status FROM fee_bills WHERE session = ? AND admission_no IN (${ph})`,
+    [sess, ...adms]
+  );
+  const txRows = db.queryAll(
+    `SELECT admission_no, month_name, amount, pay_date FROM fee_transactions WHERE session = ? AND COALESCE(amount, 0) > 0 AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT' AND COALESCE(paid_status, '') != 'Credit' AND admission_no IN (${ph}) ORDER BY pay_date ASC, id ASC`,
+    [sess, ...adms]
+  );
+  const billsByAdm = {};
+  for (const b of bills) {
+    const a = Number(b.admission_no);
+    if (!billsByAdm[a]) billsByAdm[a] = {};
+    billsByAdm[a][b.month_name] = b;
+  }
+  const dateByAdm = {};
+  const paymentsByAdm = {};
+  for (const t of txRows) {
+    if (!t.month_name) continue;
+    const a = Number(t.admission_no);
+    if (!dateByAdm[a]) dateByAdm[a] = {};
+    if (!paymentsByAdm[a]) paymentsByAdm[a] = {};
+    let shortDate = '';
+    if (t.pay_date) {
+      const m = String(t.pay_date).match(/^(\d{4})-(\d{2})-(\d{2})/);
+      shortDate = m ? `${m[3]}/${m[2]}` : String(t.pay_date);
+      dateByAdm[a][t.month_name] = shortDate;
+    }
+    if (!paymentsByAdm[a][t.month_name]) paymentsByAdm[a][t.month_name] = [];
+    paymentsByAdm[a][t.month_name].push({
+      amount: Math.round(Number(t.amount) || 0),
+      date: shortDate,
+    });
+  }
+  for (const a of adms) {
+    const map = billsByAdm[a] || {};
+    const dMap = dateByAdm[a] || {};
+    const pMap = paymentsByAdm[a] || {};
+    out[a] = DEFAULT_MONTHS.map((m) => ({
+      month: m,
+      short: m.slice(0, 3),
+      total: map[m] ? Number(map[m].total_amount) || 0 : 0,
+      arrears: map[m] ? Number(map[m].arrears) || 0 : 0,
+      paid: map[m] ? Number(map[m].paid_amount) || 0 : 0,
+      balance: map[m] ? Number(map[m].balance) || 0 : 0,
+      status: map[m] ? map[m].status : '-',
+      pay_date: dMap[m] || '',
+      payments: pMap[m] || [],
+    }));
+  }
+  return out;
 }
 
 function normalizeDisplayDate(val, fallback) {
@@ -615,6 +691,11 @@ function runAutoMonthlyGenerationIfDue(db) {
 
     const settingsRow = db.queryOne('SELECT session FROM school_settings LIMIT 1') || {};
     const sess = settingsRow.session || '2026-2027';
+    const periodKey = `${sess}:${targetMonth}`;
+    const fbsRow = db.queryOne('SELECT last_auto_generated_period FROM fee_bill_settings WHERE id = 1') || {};
+    if (String(fbsRow.last_auto_generated_period || '') === periodKey) {
+      return { ran: false, skipped_period: periodKey };
+    }
 
     const pad = (n) => String(n).padStart(2, '0');
     const issueMM = pad(mIdx + 1);
@@ -629,6 +710,7 @@ function runAutoMonthlyGenerationIfDue(db) {
       carry_arrears: true,
       use_define_fee: false,
     });
+    db.runSql('UPDATE fee_bill_settings SET last_auto_generated_period = ? WHERE id = 1', [periodKey]);
     return { ran: res.created > 0, ...res };
   } catch {
     return { ran: false };
@@ -658,6 +740,11 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
     ? new Map(db.queryAll('SELECT * FROM fee_bills WHERE month_name = ? AND session = ?', [copy_from_month, sess]).map((b) => [Number(b.admission_no), b]))
     : new Map();
 
+  const hasEarlierBillSet = new Set(
+    db.queryAll('SELECT DISTINCT admission_no FROM fee_bills WHERE session = ? AND month_name <> ?', [sess, mName])
+      .map((r) => Number(r.admission_no))
+  );
+
   const dates = defaultMonthDates(mName, sess);
   let nextBillNo = getMaxNumericBillNo(db);
   let created = 0;
@@ -679,20 +766,16 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
         ? Number(df.tuition_fee) || 0
         : (prev ? Number(prev.tuition_fee) || 0 : (Number(s.monthly_fee) || (df ? Number(df.tuition_fee) || 0 : 0)));
       const discount = prev ? Number(prev.discount) || 0 : (Number(s.discount_subsidy) ? -Math.abs(Number(s.discount_subsidy)) : 0);
-      let arrears = carry_arrears && prev ? Math.max(0, Number(prev.balance) || 0) : 0;
-      if (carry_arrears && !prev && copy_from_month && !isBeforeAdmissionMonth(s.adm_date, copy_from_month, sess)) {
-        const anyPrior = db.queryOne('SELECT id FROM fee_bills WHERE admission_no = ? AND session = ? LIMIT 1', [admNo, sess]);
-        if (!anyPrior) {
-          const prevTuition = Number(s.monthly_fee) > 0 ? Number(s.monthly_fee) : (df ? Number(df.tuition_fee) || 0 : 0);
-          const prevDisc = Math.abs(Number(s.discount_subsidy) || 0);
-          const prevAdm = Number(s.admission_fee) > 0 ? Number(s.admission_fee) : (df ? Number(df.admission_fee) || 0 : 0);
-          arrears = Math.max(0, prevTuition - prevDisc + prevAdm);
-        }
-      }
-      const late_fee_fine = df ? Number(df.late_fee_fine) || 0 : 0;
+      // Only carry arrears from an actual persisted previous-month bill; never invent arrears from an empty month.
+      const arrears = carry_arrears && prev ? Math.max(0, Number(prev.balance) || 0) : 0;
+      const isFirstBillInSession = !hasEarlierBillSet.has(admNo);
+      const admission_fee = isFirstBillInSession ? (Number(s.admission_fee) || 0) : 0;
+      const annual_exam_charges = isFirstBillInSession ? (Number(s.annual_charges) || 0) : 0;
+      const annual_science_charges = isFirstBillInSession ? (Number(s.lab_charges) || 0) : 0;
+      const late_fee_fine = Number(s.late_fee_fine) || (df ? Number(df.late_fee_fine) || 0 : 0);
       const { payableBefore, payableAfter } = computeTotals({
-        tuition_fee, discount, other_charges: 0, admission_fee: 0,
-        annual_exam_charges: 0, annual_science_charges: 0, arrears, late_fee_fine, paid_amount: 0,
+        tuition_fee, discount, other_charges: 0, admission_fee,
+        annual_exam_charges, annual_science_charges, arrears, late_fee_fine, paid_amount: 0,
       });
 
       const stuCredit = Math.max(0, Number(s.credit_balance) || 0);
@@ -708,41 +791,86 @@ function makeNewMonthTerm(db, { month_name, session, issue_date, due_date, expir
           issue_date, due_date, status,
           admission_fee, annual_exam_charges, annual_science_charges, late_fee_fine,
           payable_after_due, bill_no, family_no, expiry_date, fee_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           admNo, s.name || '', s.father_name || '', s.class_name || '', s.section || 'A',
           mName, sess, tuition_fee, arrears, discount, payableBefore, creditApplied, initialBal,
           issue_date ? normalizeDisplayDate(issue_date, dates.issue_date) : dates.issue_date,
           due_date ? normalizeDisplayDate(due_date, dates.due_date) : dates.due_date,
           initialStatus,
+          admission_fee, annual_exam_charges, annual_science_charges,
           late_fee_fine, payableAfter, String(nextBillNo),
           s.family_no || String(admNo),
           expiry_date ? normalizeDisplayDate(expiry_date, dates.expiry_date) : dates.expiry_date,
-          initialStatus === 'Paid' ? 'Paid' : 'Full',
+          initialStatus === 'Paid' ? 'Paid' : (creditApplied > 0 ? 'Partial' : 'Full'),
         ]
       );
+      const createdBill = db.queryOne('SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?', [admNo, mName, sess]);
       if (creditApplied > 0) {
         db.getDb().run('UPDATE students SET credit_balance = MAX(0, COALESCE(credit_balance, 0) - ?) WHERE admission_no = ?', [creditApplied, admNo]);
+        db.getDb().run(
+          `INSERT INTO fee_transactions (
+            invoice_id, admission_no, student_name, father_name, class_name, section,
+            mobile, amount, total, balance, payment_method, pay_date, paid_status,
+            received_by, bank_name, cheque_no, note, bill_id, month_name, session,
+            entry_type, is_reversed, actor_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Credit', ?, ?, 'Admin', '', '', ?, ?, ?, ?, 'PAYMENT', 0, 'Admin')`,
+          [
+            `CRD-${nextBillNo}`,
+            admNo, s.name || '', s.father_name || '', s.class_name || '', s.section || 'A',
+            s.mobile || s.home_tel || '',
+            ledger.toInt(creditApplied), ledger.toInt(payableBefore), ledger.toInt(initialBal),
+            todayLocalIso(), initialStatus,
+            `Auto-applied advance credit balance to ${mName} ${sess}`,
+            createdBill ? createdBill.id : null, mName, sess,
+          ]
+        );
       }
-      if (carry_arrears && prev && arrears > 0) {
-        const createdBill = db.queryOne('SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?', [admNo, mName, sess]);
-        if (createdBill) {
-          ledger.recordCarryForwardLink(db, {
-            admission_no: admNo,
-            session: sess,
-            from_bill: prev,
-            to_bill_id: createdBill.id,
-            to_month: mName,
-            amount: arrears,
-            actor_id: 'Admin',
-          });
-        }
+      if (carry_arrears && prev && arrears > 0 && createdBill) {
+        ledger.recordCarryForwardLink(db, {
+          admission_no: admNo,
+          session: sess,
+          from_bill: prev,
+          to_bill_id: createdBill.id,
+          to_month: mName,
+          amount: arrears,
+          actor_id: 'Admin',
+        });
       }
       created++;
     }
   });
 
   return { created, skipped, month_name: mName };
+}
+
+function cleanupUnpaidBillsAndTransfers(db, deletableIds) {
+  if (!deletableIds || deletableIds.length === 0) return;
+  db.runBatch(() => {
+    const ph = deletableIds.map(() => '?').join(',');
+    // Reopen any previous-month bills whose outgoing carry-forward pointed to the deleted bills
+    const incomingTransfers = db.queryAll(
+      `SELECT DISTINCT from_bill_id FROM carry_forward_transfers WHERE to_bill_id IN (${ph})`,
+      deletableIds
+    );
+    db.getDb().run(
+      `DELETE FROM carry_forward_transfers WHERE from_bill_id IN (${ph}) OR to_bill_id IN (${ph})`,
+      [...deletableIds, ...deletableIds]
+    );
+    for (const row of incomingTransfers) {
+      if (!row || !row.from_bill_id) continue;
+      const fromBill = db.queryOne('SELECT * FROM fee_bills WHERE id = ?', [row.from_bill_id]);
+      if (!fromBill) continue;
+      const bal = Math.max(0, Number(fromBill.balance) || 0);
+      const paid = Math.max(0, Number(fromBill.paid_amount) || 0);
+      const nextState = bal === 0 ? 'PAID_IN_FULL' : (paid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+      db.getDb().run(
+        'UPDATE fee_bills SET carry_forward_out = 0, settlement_state = ? WHERE id = ?',
+        [nextState, fromBill.id]
+      );
+    }
+    db.getDb().run(`DELETE FROM fee_bills WHERE id IN (${ph})`, deletableIds);
+  });
 }
 
 function redoMonthTerm(db, payload) {
@@ -752,12 +880,12 @@ function redoMonthTerm(db, payload) {
   const sess = payload?.session || '2026-2027';
 
   const existing = db.queryAll(
-    'SELECT id, admission_no, paid_amount FROM fee_bills WHERE month_name = ? AND session = ?',
+    'SELECT id, admission_no, paid_amount, arrears_transferred FROM fee_bills WHERE month_name = ? AND session = ?',
     [mName, sess]
   );
   const paidTxAdms = new Set(
     db.queryAll(
-      'SELECT DISTINCT admission_no FROM fee_transactions WHERE month_name = ? AND session = ? AND COALESCE(amount, 0) > 0',
+      "SELECT DISTINCT admission_no FROM fee_transactions WHERE month_name = ? AND session = ? AND COALESCE(amount, 0) > 0 AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT'",
       [mName, sess]
     ).map((r) => Number(r.admission_no))
   );
@@ -765,25 +893,28 @@ function redoMonthTerm(db, payload) {
   const deletableIds = [];
   let preservedPaid = 0;
   for (const b of existing) {
-    if (Number(b.paid_amount) > 0 || paidTxAdms.has(Number(b.admission_no))) {
+    if (Number(b.paid_amount) > 0 || Number(b.arrears_transferred) > 0 || paidTxAdms.has(Number(b.admission_no))) {
       preservedPaid++;
     } else {
       deletableIds.push(b.id);
     }
   }
 
-  if (deletableIds.length > 0) {
-    db.runBatch(() => {
-      const ph = deletableIds.map(() => '?').join(',');
-      try {
-        db.getDb().run(`DELETE FROM fee_ledger WHERE bill_id IN (${ph}) OR to_bill_id IN (${ph})`, [...deletableIds, ...deletableIds]);
-      } catch {}
-      db.getDb().run(`DELETE FROM fee_bills WHERE id IN (${ph})`, deletableIds);
-    });
+  if (preservedPaid > 0 || paidTxAdms.size > 0) {
+    return {
+      ok: false,
+      blocked: true,
+      month_name: mName,
+      deletedUnpaid: 0,
+      preservedPaid,
+      error: `Cannot clear "${mName}" because ${preservedPaid || paidTxAdms.size} student(s) already have paid/settled fees in this month.`,
+    };
   }
 
+  cleanupUnpaidBillsAndTransfers(db, deletableIds);
+
   const res = makeNewMonthTerm(db, payload);
-  return { ...res, deletedUnpaid: deletableIds.length, preservedPaid };
+  return { ok: true, ...res, deletedUnpaid: deletableIds.length, preservedPaid };
 }
 
 function revertMonthTerm(db, { month_name, session }) {
@@ -793,12 +924,12 @@ function revertMonthTerm(db, { month_name, session }) {
   const sess = session || '2026-2027';
 
   const existing = db.queryAll(
-    'SELECT id, admission_no, paid_amount FROM fee_bills WHERE month_name = ? AND session = ?',
+    'SELECT id, admission_no, paid_amount, arrears_transferred FROM fee_bills WHERE month_name = ? AND session = ?',
     [mName, sess]
   );
   const paidTxAdms = new Set(
     db.queryAll(
-      'SELECT DISTINCT admission_no FROM fee_transactions WHERE month_name = ? AND session = ? AND COALESCE(amount, 0) > 0',
+      "SELECT DISTINCT admission_no FROM fee_transactions WHERE month_name = ? AND session = ? AND COALESCE(amount, 0) > 0 AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT'",
       [mName, sess]
     ).map((r) => Number(r.admission_no))
   );
@@ -806,22 +937,27 @@ function revertMonthTerm(db, { month_name, session }) {
   const deletableIds = [];
   let preservedPaid = 0;
   for (const b of existing) {
-    if (Number(b.paid_amount) > 0 || paidTxAdms.has(Number(b.admission_no))) {
+    if (Number(b.paid_amount) > 0 || Number(b.arrears_transferred) > 0 || paidTxAdms.has(Number(b.admission_no))) {
       preservedPaid++;
     } else {
       deletableIds.push(b.id);
     }
   }
 
-  if (deletableIds.length > 0) {
-    db.runBatch(() => {
-      const ph = deletableIds.map(() => '?').join(',');
-      try {
-        db.getDb().run(`DELETE FROM fee_ledger WHERE bill_id IN (${ph}) OR to_bill_id IN (${ph})`, [...deletableIds, ...deletableIds]);
-      } catch {}
-      db.getDb().run(`DELETE FROM fee_bills WHERE id IN (${ph})`, deletableIds);
-    });
+  if (preservedPaid > 0 || paidTxAdms.size > 0) {
+    return {
+      ok: false,
+      blocked: true,
+      month_name: mName,
+      deletedUnpaid: 0,
+      preservedPaid,
+      error: `Cannot clear "${mName}" because ${preservedPaid || paidTxAdms.size} student(s) already have paid/settled fees in this month.`,
+    };
   }
+
+  cleanupUnpaidBillsAndTransfers(db, deletableIds);
+  // Prevent auto-generation from silently re-creating a month the user explicitly reverted
+  db.runSql('UPDATE fee_bill_settings SET last_auto_generated_period = ? WHERE id = 1', [`${sess}:${mName}`]);
 
   return { ok: true, month_name: mName, deletedUnpaid: deletableIds.length, preservedPaid };
 }
@@ -1117,7 +1253,8 @@ function collectFeePaymentCore(db, tx = {}) {
     if (bill) {
       billTotal = Number(bill.total_amount) || 0;
       const currentPaid = Number(bill.paid_amount) || 0;
-      const currentBal = Math.max(0, billTotal - currentPaid);
+      const currentTransferred = Number(bill.arrears_transferred) || 0;
+      const currentBal = Math.max(0, billTotal - currentPaid - currentTransferred);
 
       if (tx.strict_no_overpay === true && billTotal > 0 && amt > currentBal) {
         if (currentBal <= 0) {
@@ -1134,11 +1271,13 @@ function collectFeePaymentCore(db, tx = {}) {
       }
 
       newPaid = currentPaid + appliedHere;
-      newBal = Math.max(0, billTotal - newPaid);
-      billStatus = newBal === 0 && billTotal > 0 ? 'Paid' : (newPaid > 0 ? 'Partial' : 'Unpaid');
+      newBal = Math.max(0, billTotal - newPaid - currentTransferred);
+      billStatus = newBal === 0 && billTotal > 0 ? 'Paid' : (newPaid > 0 || currentTransferred > 0 ? 'Partial' : 'Unpaid');
       const feeStatus = newBal === 0 && billTotal > 0 ? 'Paid' : (newPaid > 0 ? 'Partial' : (bill.fee_status || 'Full'));
 
-      const nextState = newBal === 0 && billTotal > 0 ? 'PAID_IN_FULL' : (newPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+      const nextState = newBal === 0 && billTotal > 0
+        ? (currentTransferred > 0 && newPaid === 0 ? 'SETTLED_LATER' : 'PAID_IN_FULL')
+        : (newPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
       db.getDb().run(
         'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
         [newPaid, newBal, billStatus, feeStatus, nextState, bill.id]
@@ -1216,18 +1355,26 @@ function collectFeePaymentCore(db, tx = {}) {
         if (!nextBill) continue;
         const nextTotal = Number(nextBill.total_amount) || 0;
         const nextPaid = Number(nextBill.paid_amount) || 0;
-        const nextBal = Math.max(0, nextTotal - nextPaid);
+        const nextTransferred = Number(nextBill.arrears_transferred) || 0;
+        const nextBal = Math.max(0, nextTotal - nextPaid - nextTransferred);
         if (nextBal <= 0) continue;
 
         const applyNext = Math.min(remainingCredit, nextBal);
         const updPaid = nextPaid + applyNext;
-        const updBal = Math.max(0, nextTotal - updPaid);
+        const updBal = Math.max(0, nextTotal - updPaid - nextTransferred);
         const updStatus = updBal === 0 ? 'Paid' : 'Partial';
+        const updState = updBal === 0 ? 'PAID_IN_FULL' : 'PARTIALLY_PAID';
         db.getDb().run(
-          'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=? WHERE id=?',
-          [updPaid, updBal, updStatus, updStatus === 'Paid' ? 'Paid' : 'Partial', nextBill.id]
+          'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
+          [updPaid, updBal, updStatus, updStatus === 'Paid' ? 'Paid' : 'Partial', updState, nextBill.id]
         );
         ledger.recalculateSubsequentMonths(db, admNo, nextM, session, updBal, actorId);
+        ledger.supersedePdfsForScope(db, {
+          admission_no: admNo,
+          month_name: nextM,
+          session,
+          reason: `Auto-settled via ${baseInv}`,
+        });
         insertTx(
           `${baseInv}-C${creditStep++}`,
           applyNext,
@@ -1285,20 +1432,30 @@ function deleteFeeTransaction(db, id) {
 
 function listFeeTransactions(db, filters = {}) {
   ensureFeeBillTables(db);
+  const txCols = new Set(db.queryAll('PRAGMA table_info(fee_transactions)').map((r) => r.name));
+  const billNoExpr = txCols.has('bill_no_snapshot')
+    ? "COALESCE(NULLIF(fb.bill_no, ''), ft.bill_no_snapshot, '') AS bill_no"
+    : "COALESCE(fb.bill_no, '') AS bill_no";
+  const setRefExpr = txCols.has('set_ref')
+    ? "COALESCE(ft.set_ref, '') AS set_ref"
+    : "'' AS set_ref";
   let sql = filters.include_reversals
-    ? `SELECT ft.*, COALESCE(fb.total_amount, ft.total) AS total, COALESCE(fb.balance, ft.balance) AS balance
+    ? `SELECT ft.*, COALESCE(fb.total_amount, ft.total) AS total, COALESCE(fb.balance, ft.balance) AS balance, ${billNoExpr}, ${setRefExpr}
        FROM fee_transactions ft
        LEFT JOIN fee_bills fb ON fb.id = ft.bill_id
        WHERE 1=1`
-    : `SELECT ft.*, COALESCE(fb.total_amount, ft.total) AS total, COALESCE(fb.balance, ft.balance) AS balance
+    : `SELECT ft.*, COALESCE(fb.total_amount, ft.total) AS total, COALESCE(fb.balance, ft.balance) AS balance, ${billNoExpr}, ${setRefExpr}
        FROM fee_transactions ft
        LEFT JOIN fee_bills fb ON fb.id = ft.bill_id
        WHERE COALESCE(ft.is_reversed, 0) = 0 AND COALESCE(ft.entry_type, 'PAYMENT') = 'PAYMENT'`;
   const params = [];
   if (filters.search) {
-    sql += ' AND (ft.student_name LIKE ? OR ft.father_name LIKE ? OR ft.invoice_id LIKE ? OR CAST(ft.admission_no AS TEXT) LIKE ?)';
+    sql += txCols.has('set_ref')
+      ? ' AND (ft.student_name LIKE ? OR ft.father_name LIKE ? OR ft.invoice_id LIKE ? OR CAST(ft.admission_no AS TEXT) LIKE ? OR COALESCE(fb.bill_no, \'\') LIKE ? OR COALESCE(ft.set_ref, \'\') LIKE ?)'
+      : ' AND (ft.student_name LIKE ? OR ft.father_name LIKE ? OR ft.invoice_id LIKE ? OR CAST(ft.admission_no AS TEXT) LIKE ? OR COALESCE(fb.bill_no, \'\') LIKE ?)';
     const q = `%${filters.search}%`;
-    params.push(q, q, q, q);
+    params.push(q, q, q, q, q);
+    if (txCols.has('set_ref')) params.push(q);
   }
   if (filters.class_name && filters.class_name !== 'All') {
     sql += ' AND ft.class_name = ?';
@@ -1378,6 +1535,7 @@ function ensureSchoolBrandingSchema(db) {
     ['principal_sig_data', "TEXT DEFAULT ''"],
     ['accountant_sig_data', "TEXT DEFAULT ''"],
     ['stamp_data', "TEXT DEFAULT ''"],
+    ['voucher_element_styles', "TEXT DEFAULT ''"],
     ['security_pin', "TEXT DEFAULT '1234'"],
   ];
   for (const [col, def] of extras) {
@@ -1397,6 +1555,7 @@ function getSchoolSettingsFull(db) {
     principal_sig_data: row.principal_sig_data || '',
     accountant_sig_data: row.accountant_sig_data || '',
     stamp_data: row.stamp_data || '',
+    voucher_element_styles: row.voucher_element_styles || '',
     security_pin: row.security_pin || '1234',
   };
 }
@@ -1424,7 +1583,7 @@ function saveSchoolSettingsFull(db, data = {}, appRoot = null) {
   const res = db.runSql(
     `UPDATE school_settings SET
       school_name=?, session=?, address=?, phone=?, email=?, principal_name=?, currency=?,
-      admin_name=?, logo_data=?, principal_sig_data=?, accountant_sig_data=?, stamp_data=?, security_pin=?
+      admin_name=?, logo_data=?, principal_sig_data=?, accountant_sig_data=?, stamp_data=?, voucher_element_styles=?, security_pin=?
      WHERE id=1`,
     [
       data.school_name || '',
@@ -1439,6 +1598,7 @@ function saveSchoolSettingsFull(db, data = {}, appRoot = null) {
       data.principal_sig_data || '',
       data.accountant_sig_data || '',
       data.stamp_data || '',
+      data.voucher_element_styles || '',
       data.security_pin || '1234',
     ]
   );
@@ -2216,15 +2376,20 @@ module.exports = {
   listFeeBillsDetailed,
   saveFeeBillsBatch,
   getStudentPaymentHistory,
+  getStudentsPaymentHistoryBatch,
   makeNewMonthTerm,
   redoMonthTerm,
   revertMonthTerm,
   makeBulkAdvanceMonths,
   getPreviousMonthBillsMap,
   collectFeePayment,
+  collectFeePaymentCore,
   deleteFeeTransaction,
   listFeeTransactions,
   reconcileUnlinkedTransactions,
+  ensureFamilyReceiptTable,
+  resolveFamilySiblings,
+  computeProportionalAllocation,
   ensureSchoolBrandingSchema,
   getSchoolSettingsFull,
   saveSchoolSettingsFull,

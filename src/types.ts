@@ -12,8 +12,27 @@ export interface SchoolSettings {
   principal_sig_data?: string;
   accountant_sig_data?: string;
   stamp_data?: string;
+  voucher_element_styles?: string;
   security_pin?: string;
 }
+
+export interface VoucherElementStyle {
+  widthMm: number;
+  heightMm: number;
+  scalePct: number;
+  opacity?: number;
+  offsetXMm?: number;
+  offsetYMm?: number;
+  lockAspect?: boolean;
+}
+
+export type VoucherAssetField =
+  | 'logo_data'
+  | 'principal_sig_data'
+  | 'accountant_sig_data'
+  | 'stamp_data';
+
+export type VoucherElementStylesConfig = Partial<Record<VoucherAssetField, VoucherElementStyle>>;
 
 export interface ClassSection {
   id: number;
@@ -87,6 +106,8 @@ export interface FeeTransaction {
   cheque_no: string;
   note: string;
   bill_id?: number | null;
+  bill_no?: string;
+  set_ref?: string;
   month_name?: string;
   session?: string;
 }
@@ -202,6 +223,34 @@ export interface FeeBillSettings {
   auto_due_day?: number;
 }
 
+export interface CombinedMonthBreakdownItem {
+  bill_id: number | null;
+  month_name: string;
+  bill_no: string;
+  tuition_fee: number;
+  discount: number;
+  other_charges: number;
+  admission_fee: number;
+  annual_exam_charges: number;
+  annual_science_charges: number;
+  extra_charges: number;
+  own_net: number;
+  opening_arrears: number;
+  opening_source?: string;
+  paid_amount: number;
+  credit_applied?: number;
+  arrears_transferred: number;
+  closing_balance: number;
+}
+
+export interface CombinedReconciliationInfo {
+  reliable: boolean;
+  issues: string[];
+  blockUnsafeCollection: boolean;
+  expected_months?: string[];
+  missing_months?: string[];
+}
+
 export interface FeeBillDetailedRow {
   bill_id: number | null;
   admission_no: number;
@@ -244,6 +293,13 @@ export interface FeeBillDetailedRow {
   settled_in_period?: string;
   arrears_from_month?: string;
   arrears_transferred?: number;
+  combined_months?: CombinedMonthBreakdownItem[];
+  receipt_no?: string;
+  set_ref?: string;
+  batch_ref?: string;
+  reprint_mode?: 'reprint' | 'statement' | null;
+  snapshot_version?: number;
+  reconciliation?: CombinedReconciliationInfo;
 }
 
 export interface AttendanceRow {
@@ -446,7 +502,8 @@ declare global {
       setModuleStore: (payload: { key: string; data: any }) => Promise<{ ok: boolean }>;
       listFeeBillsDetailed: (payload: { month_name: string; session?: string; include_left?: boolean }) => Promise<FeeBillDetailedRow[]>;
       saveFeeBillsBatch: (payload: { month_name: string; session: string; rows: FeeBillDetailedRow[] }) => Promise<{ saved: number }>;
-      getFeePaymentHistory: (payload: { admission_no: number; session?: string }) => Promise<{ month: string; short: string; total: number; paid: number; balance: number; status: string }[]>;
+      getFeePaymentHistory: (payload: { admission_no: number; session?: string }) => Promise<{ month: string; short: string; total: number; arrears?: number; paid: number; balance: number; status: string; pay_date?: string; payments?: { amount: number; date: string }[] }[]>;
+      getFeePaymentHistoryBatch: (payload: { admission_nos: number[]; session?: string }) => Promise<Record<number, { month: string; short: string; total: number; arrears?: number; paid: number; balance: number; status: string; pay_date?: string; payments?: { amount: number; date: string }[] }[]>>;
       makeNewMonthTerm: (payload: { month_name: string; session: string; issue_date?: string; due_date?: string; expiry_date?: string; copy_from_month?: string; carry_arrears?: boolean; use_define_fee?: boolean }) => Promise<{ created: number; skipped?: number; month_name: string }>;
       redoMonthTerm: (payload: { month_name: string; session: string; issue_date?: string; due_date?: string; expiry_date?: string; copy_from_month?: string; carry_arrears?: boolean; use_define_fee?: boolean }) => Promise<{ created: number; skipped?: number; deletedUnpaid?: number; preservedPaid?: number; month_name: string }>;
       revertMonthTerm: (payload: { month_name: string; session: string }) => Promise<{ ok: boolean; month_name: string; deletedUnpaid: number; preservedPaid: number }>;
@@ -506,6 +563,74 @@ declare global {
       editReceipt: (payload: { id: number; amount: number; payment_method?: string; pay_date?: string; note?: string; reason?: string; actor_id?: string }) => Promise<{ edited: number; transaction: any; balance: number }>;
       getReconciliationSummary: (payload?: { session?: string; month_name?: string }) => Promise<any>;
       getStudentKhata: (payload: { admission_no: number; session?: string }) => Promise<any>;
+      previewSetFeeBill: (payload: {
+        start_month: string;
+        end_month: string;
+        session: string;
+        issue_date?: string;
+        due_date?: string;
+        expiry_date?: string;
+        carry_arrears?: boolean;
+        use_define_fee?: boolean;
+        campus_id?: string;
+      }) => Promise<any>;
+      generateSetFeeBill: (payload: {
+        start_month: string;
+        end_month: string;
+        session: string;
+        issue_date: string;
+        due_date: string;
+        expiry_date?: string;
+        carry_arrears?: boolean;
+        use_define_fee?: boolean;
+        campus_id?: string;
+        actor_id?: string;
+      }) => Promise<any>;
+      findVoucherSets: (payload: {
+        query?: string;
+        session?: string;
+        campus_id?: string;
+        class_name?: string;
+        section?: string;
+        batch_ref?: string;
+        admission_no?: number;
+        family_no?: string;
+        father_nic?: string;
+      }) => Promise<any[]>;
+      getVoucherSetDetail: (payload: { set_ref: string; session?: string; campus_id?: string }) => Promise<any>;
+      previewSetAllocation: (payload: { set_ref: string; amount: number; session?: string; campus_id?: string }) => Promise<any>;
+      collectSetPayment: (payload: {
+        set_ref: string;
+        amount: number;
+        pay_date: string;
+        payment_method: string;
+        bank_name?: string;
+        cheque_no?: string;
+        note?: string;
+        received_by?: string;
+        idempotency_key?: string;
+        allow_credit_overpay?: boolean;
+        session?: string;
+        campus_id?: string;
+      }) => Promise<any>;
+      collectFamilySetPayment: (payload: {
+        family_no?: string;
+        father_nic?: string;
+        admission_no?: number;
+        months: string[];
+        session: string;
+        amount: number;
+        pay_date: string;
+        payment_method: string;
+        bank_name?: string;
+        cheque_no?: string;
+        note?: string;
+        received_by?: string;
+        idempotency_key?: string;
+        allocations?: { admission_no: number; set_ref?: string; amount: number }[];
+        campus_id?: string;
+      }) => Promise<any>;
+      getStudentVoucherSets: (payload: { admission_no: number; session?: string }) => Promise<any[]>;
       issuePdfDocument: (payload: { doc_type: string; admission_no?: number; month_name?: string; session?: string; payload?: any; actor_id?: string; preview_only?: boolean }) => Promise<{ doc_id: string; version: number; status: string; verification_hash: string; generated_at: string; superseded_previous_id: string | null; is_reprint?: boolean; is_revised?: boolean; revision_note?: string }>;
       logPdfCirculation: (payload: { doc_id: string; event_type: string; actor_id?: string }) => Promise<{ ok: boolean }>;
       getSscRegistration: (admNo: number) => Promise<any>;

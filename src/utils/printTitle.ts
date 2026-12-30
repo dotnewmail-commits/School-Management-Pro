@@ -39,12 +39,42 @@ export function useDocumentPrintTitle(title?: string) {
   }, [title]);
 }
 
+export async function waitForPrintReady(timeoutMs = 1500): Promise<void> {
+  try {
+    if ((document as any).fonts?.ready) {
+      await Promise.race([
+        (document as any).fonts.ready,
+        new Promise((r) => setTimeout(r, timeoutMs)),
+      ]);
+    }
+  } catch {}
+  try {
+    const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('img')).filter((img) => {
+      const style = window.getComputedStyle(img);
+      return style.display !== 'none' && style.visibility !== 'hidden';
+    });
+    await Promise.all(
+      imgs.map((img) => {
+        if (img.complete) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          const done = () => resolve();
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+          setTimeout(done, timeoutMs);
+        });
+      })
+    );
+  } catch {}
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+}
+
 export async function printWithTitle(title?: string) {
   const prev = document.title;
   if (title) {
     document.title = sanitizePdfFilename(title);
   }
   try {
+    await waitForPrintReady();
     await window.api.printPage();
   } finally {
     if (title) {

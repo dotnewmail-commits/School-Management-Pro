@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Download, Printer, Search } from 'lucide-react';
 import { Student } from '../types';
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
-import { buildStudentDocTitle, printWithTitle, useDocumentPrintTitle } from '../utils/printTitle';
+import { buildStudentDocTitle, printWithTitle, useDocumentPrintTitle, waitForPrintReady } from '../utils/printTitle';
 import { showToast } from '../utils/toast';
 
 interface PrintableAdmissionFormProps {
@@ -40,7 +40,8 @@ export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ 
   const handleSavePdf = async () => {
     setSavingPdf(true);
     try {
-      const res = await window.api.savePdf({ title: docTitle, paperSize: 'A4 portrait' });
+      await waitForPrintReady();
+      const res = await window.api.savePdf({ title: docTitle, paperSize: 'A4 portrait', noMargin: true });
       if (res?.browserPrint) {
         showToast('Select "Save as PDF" as the destination in the print dialog.', 'info');
       } else if (res && !res.canceled && res.filePath) {
@@ -83,6 +84,59 @@ export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ 
 
   return (
     <div className="space-y-4 print:space-y-0">
+      <style>{`
+        @media print {
+          @page { size: A4 portrait; margin: 5mm; }
+          .admission-form-sheet {
+            width: 100% !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+            box-sizing: border-box !important;
+          }
+          .admission-form-frame {
+            padding: 8px 10px !important;
+            font-size: 9.2px !important;
+            line-height: 1.2 !important;
+          }
+          .admission-form-frame table {
+            margin-bottom: 5px !important;
+          }
+          .admission-form-frame td,
+          .admission-form-frame th {
+            padding: 2.5px 5px !important;
+            height: auto !important;
+          }
+          .admission-form-header {
+            margin-bottom: 6px !important;
+          }
+          .admission-form-logo {
+            width: 66px !important;
+            height: 66px !important;
+          }
+          .admission-form-photo {
+            width: 68px !important;
+            height: 82px !important;
+          }
+          .admission-form-sigs {
+            margin-top: 8px !important;
+            padding-top: 4px !important;
+          }
+          .admission-form-sig-gap {
+            height: 24px !important;
+          }
+          .admission-tear-slip {
+            padding-top: 5px !important;
+          }
+          .admission-tear-box {
+            padding: 6px 8px !important;
+            font-size: 9.2px !important;
+          }
+          .admission-tear-logo {
+            width: 42px !important;
+            height: 42px !important;
+          }
+        }
+      `}</style>
       {/* Top Toolbar (Hidden on Print) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 no-print">
         <div className="flex items-center gap-3">
@@ -119,15 +173,16 @@ export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ 
         <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={savingPdf}
+            disabled={savingPdf || (mode === 'filled' && !student)}
             onClick={handleSavePdf}
             className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-2"
           >
             <Download className="w-4 h-4" /> {savingPdf ? 'Saving...' : 'Save PDF'}
           </button>
           <button
+            disabled={mode === 'filled' && !student}
             onClick={() => printWithTitle(docTitle)}
-            className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-2"
+            className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-2"
           >
             <Printer className="w-4 h-4" /> Print Form
           </button>
@@ -135,11 +190,11 @@ export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ 
       </div>
 
       {/* Exact 1:1 Official Admission Form Layout — aligned on a single A4 page */}
-      <div className="mx-auto w-full max-w-[794px] print:max-w-full bg-white text-black">
-        <div className="p-4 border-4 border-double border-black text-[10.5px] leading-tight shadow-sm print:shadow-none print:p-3">
+      <div className="admission-form-sheet mx-auto w-full max-w-[794px] print:max-w-full bg-white text-black">
+        <div className="admission-form-frame p-4 border-4 border-double border-black text-[10.5px] leading-tight shadow-sm print:shadow-none">
           {/* Header (symmetric left/right boxes keep title perfectly centered) */}
-          <div className="flex items-center justify-between gap-3 mb-2.5">
-            <div className="w-24 h-24 flex items-center justify-center shrink-0">
+          <div className="admission-form-header flex items-center justify-between gap-3 mb-2.5">
+            <div className="admission-form-logo w-24 h-24 flex items-center justify-center shrink-0">
               <img src="/api/asset/mono.jpg" alt="Logo" className="max-w-full max-h-full object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
             </div>
             <div className="text-center flex-1 px-2">
@@ -150,7 +205,7 @@ export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ 
                 ADMISSION FORM FOR, {branding?.session || '2026-2027'}
               </div>
             </div>
-            <div className="w-24 h-28 border border-black flex items-center justify-center text-[10px] font-semibold shrink-0 overflow-hidden bg-white">
+            <div className="admission-form-photo w-24 h-28 border border-black flex items-center justify-center text-[10px] font-semibold shrink-0 overflow-hidden bg-white">
               {mode === 'filled' && s.admission_no ? (
                 <img src={`/api/photo/${s.admission_no}`} alt="Photo" className="w-full h-full object-cover" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
               ) : (
@@ -377,21 +432,21 @@ export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ 
           </div>
 
           {/* Signatures Row — bottom-aligned cleanly across one horizontal baseline */}
-          <div className="mt-4 pt-2 grid grid-cols-12 gap-2 items-end text-[9.5px] font-bold">
+          <div className="admission-form-sigs mt-4 pt-2 grid grid-cols-12 gap-2 items-end text-[9.5px] font-bold">
             <div className="col-span-3 text-center">
-              <div className="h-10" />
+              <div className="admission-form-sig-gap h-10" />
               <div className="border-t border-black pt-0.5">Father's Signature</div>
             </div>
             <div className="col-span-1 text-center">
-              <div className="h-10" />
+              <div className="admission-form-sig-gap h-10" />
               <div className="border-t border-black pt-0.5">Thumb</div>
             </div>
             <div className="col-span-4 text-center">
-              <div className="h-10" />
+              <div className="admission-form-sig-gap h-10" />
               <div className="border-t border-black pt-0.5">Mother/Guardian's Signature</div>
             </div>
             <div className="col-span-1 text-center">
-              <div className="h-10" />
+              <div className="admission-form-sig-gap h-10" />
               <div className="border-t border-black pt-0.5">Thumb</div>
             </div>
             <div className="col-span-3 flex justify-center">
@@ -401,13 +456,13 @@ export const PrintableAdmissionForm: React.FC<PrintableAdmissionFormProps> = ({ 
         </div>
 
         {/* Cut-off Tear Slip */}
-        <div className="pt-2 break-inside-avoid">
+        <div className="admission-tear-slip pt-2 break-inside-avoid">
           <div className="flex items-center gap-1 text-black text-xs mb-1">
             <span>✂</span>
             <div className="flex-1 border-b-2 border-dashed border-black" />
           </div>
-          <div className="bg-white border border-black p-2.5 flex items-center gap-3 text-black text-[10.5px]">
-            <div className="w-14 h-14 flex items-center justify-center shrink-0">
+          <div className="admission-tear-box bg-white border border-black p-2.5 flex items-center gap-3 text-black text-[10.5px]">
+            <div className="admission-tear-logo w-14 h-14 flex items-center justify-center shrink-0">
               <img src="/api/asset/mono.jpg" alt="Logo" className="max-w-full max-h-full object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
             </div>
             <div className="flex-1 space-y-1.5">

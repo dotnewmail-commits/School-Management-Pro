@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Camera, Printer, User } from 'lucide-react';
 import { ClassSection, Student } from '../types';
+import { useSchoolBranding } from '../components/OfficialSignature';
+import { printWithTitle } from '../utils/printTitle';
 
 interface StudentPicturesProps {
   onBack: () => void;
 }
 
 export const StudentPictures: React.FC<StudentPicturesProps> = ({ onBack }) => {
+  const branding = useSchoolBranding();
   const [students, setStudents] = useState<Student[]>([]);
   const [classes, setClasses] = useState<ClassSection[]>([]);
   const [admFilter, setAdmFilter] = useState('');
@@ -57,7 +60,13 @@ export const StudentPictures: React.FC<StudentPicturesProps> = ({ onBack }) => {
   const photoSrc = (s: Student) => `/api/photo/${s.admission_no}?v=${imgVersion}`;
 
   return (
-    <div className="space-y-4 h-full flex flex-col">
+    <div className="space-y-4 h-full flex flex-col print:h-auto print:block">
+      <style>{`@media print { @page { size: A4 landscape; margin: 8mm; } }`}</style>
+      <div className="hidden print:block text-center border-b-2 border-black pb-2 mb-2 text-black">
+        <div className="text-base font-extrabold uppercase">{branding?.school_name || 'School Management Pro'}</div>
+        {branding?.address && <div className="text-[11px]">{branding.address}</div>}
+        <div className="text-xs font-bold mt-0.5">Student Name List ({statusMode} Students — Total: {students.length})</div>
+      </div>
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3 no-print">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -90,11 +99,11 @@ export const StudentPictures: React.FC<StudentPicturesProps> = ({ onBack }) => {
         </div>
       </div>
 
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 min-h-0">
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 min-h-0 print:block">
         {/* Table */}
-        <div className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-auto">
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-100 text-slate-700 uppercase border-b border-slate-200 sticky top-0">
+        <div className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-auto print:overflow-visible print:border-0 print:rounded-none print:shadow-none">
+          <table className="w-full text-xs text-left print:border-collapse print:border print:border-black">
+            <thead className="bg-slate-100 text-slate-700 uppercase border-b border-slate-200 sticky top-0 print:static">
               <tr>
                 <th className="py-2.5 px-3">Sr. #</th>
                 <th className="py-2.5 px-3">Admission No.</th>
@@ -170,7 +179,7 @@ export const StudentPictures: React.FC<StudentPicturesProps> = ({ onBack }) => {
             </button>
 
             <button
-              onClick={() => window.api.printPage()}
+              onClick={() => printWithTitle(`Student Name List - ${statusMode}`)}
               className="w-full py-2.5 border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-semibold flex items-center justify-center gap-2"
             >
               <Printer className="w-4 h-4 text-blue-600" /> Print Name List Active students

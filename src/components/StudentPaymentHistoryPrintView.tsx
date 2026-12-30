@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { PageSetupBar, PrintPaperSize } from './PageSetupBar';
 import { OfficialSignature, useSchoolBranding } from './OfficialSignature';
 import { buildStudentDocTitle } from '../utils/printTitle';
+import { FindSetReprintModal, SetReprintLaunch } from './FindSetReprintModal';
+import { FeeBillPrintView } from './FeeBillPrintView';
 
 interface StudentPaymentHistoryPrintViewProps {
   admissionNo: number;
@@ -52,6 +54,8 @@ export const StudentPaymentHistoryPrintView: React.FC<StudentPaymentHistoryPrint
   const [student, setStudent] = useState<any>(studentInfo || null);
   const [docMeta, setDocMeta] = useState<{ doc_id: string; version: number } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [showFindSet, setShowFindSet] = useState(false);
+  const [reprintLaunch, setReprintLaunch] = useState<SetReprintLaunch | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -112,6 +116,39 @@ export const StudentPaymentHistoryPrintView: React.FC<StudentPaymentHistoryPrint
     `Payment History (${session})`
   );
 
+  if (reprintLaunch) {
+    return (
+      <FeeBillPrintView
+        printType={reprintLaunch.printType}
+        month={reprintLaunch.monthLabel}
+        session={session}
+        schoolName={branding?.school_name || 'School Management Pro'}
+        schoolAddress={branding?.address || ''}
+        schoolPhone={branding?.phone || ''}
+        bankAccountNo=""
+        secondaryBankText=""
+        expiryDate=""
+        settings={{
+          bill_heading: 'Fee Bill',
+          secondary_bank_text: '',
+          bottom_note: '',
+          print_new_voucher: false,
+          print_picture: true,
+          print_family_no: false,
+          auto_save: false,
+          upload_copies: 3,
+          expiry_date: '',
+          custom_months: [],
+        }}
+        rows={reprintLaunch.rows}
+        activeRow={reprintLaunch.rows[0]}
+        bulkRows={reprintLaunch.rows}
+        isReceipt={Boolean(reprintLaunch.isReceipt)}
+        onClose={() => setReprintLaunch(null)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-200 p-3 print:bg-white print:p-0">
       <PageSetupBar
@@ -119,8 +156,30 @@ export const StudentPaymentHistoryPrintView: React.FC<StudentPaymentHistoryPrint
         documentTitle={docTitle}
         defaultSize={paperSize}
         onSizeChange={setPaperSize}
+        loading={loading}
+        extraPrintActions={
+          <button
+            type="button"
+            onClick={() => setShowFindSet(true)}
+            className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 rounded-lg text-xs font-bold"
+          >
+            Find Set / Reprint
+          </button>
+        }
         onClose={onBack}
       />
+      {showFindSet && (
+        <FindSetReprintModal
+          session={session}
+          initialAdmissionNo={admissionNo}
+          initialTitle={`Saved Voucher Sets — Student #${admissionNo}`}
+          onLaunchReprint={(payload) => {
+            setShowFindSet(false);
+            setReprintLaunch(payload);
+          }}
+          onClose={() => setShowFindSet(false)}
+        />
+      )}
 
       <div
         className="print-sheet bg-white mx-auto p-5 border border-slate-300 shadow-sm text-black text-xs print:border-0 print:shadow-none"

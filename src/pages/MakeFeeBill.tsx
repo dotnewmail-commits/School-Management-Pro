@@ -9,6 +9,7 @@ import {
   Globe,
   HelpCircle,
   History,
+  Layers,
   MessageCircle,
   MessageSquare,
   Printer,
@@ -24,12 +25,17 @@ import {
   Link2,
   X,
 } from 'lucide-react';
-import { ClassSection, FeeBillDetailedRow, FeeBillSettings } from '../types';
+import { ClassSection, FeeBillDetailedRow, FeeBillSettings, VoucherTemplateId } from '../types';
 import { BillPrintType, FeeBillPrintView } from '../components/FeeBillPrintView';
+import { BulkPrintDialog, BulkPrintLaunchPayload } from '../components/BulkPrintDialog';
+import { FindSetReprintModal, SetReprintLaunch } from '../components/FindSetReprintModal';
+import { compareAcademicRows } from '../utils/academicSort';
+import { PrintPaperSize } from '../components/PageSetupBar';
 import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
 import { FamilyFeeReportPrintView } from '../components/FamilyFeeReportPrintView';
 import { useEscapeHandler } from '../utils/shortcuts';
 import { useSchoolBranding } from '../components/OfficialSignature';
+import { getDefaultCurrentMonth } from '../utils/currentMonth';
 
 interface Props {
   onBack: () => void;
@@ -132,7 +138,7 @@ function calcRow(r: FeeBillDetailedRow): FeeBillDetailedRow {
       (Number(r.arrears) || 0)
   );
   const after = Math.max(0, before + (Number(r.late_fee_fine) || 0));
-  const bal = Math.max(0, before - (Number(r.paid_amount) || 0));
+  const bal = Math.max(0, before - (Number(r.paid_amount) || 0) - (Number(r.arrears_transferred) || 0));
   return { ...r, payable_before: before, payable_after: after, balance: bal };
 }
 
@@ -249,7 +255,7 @@ const StudentHoverTooltip: React.FC<{
 
 export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const branding = useSchoolBranding();
-  const [month, setMonth] = useState('December');
+  const [month, setMonth] = useState(() => getDefaultCurrentMonth());
   const [session, setSession] = useState('2026-2027');
   useEffect(() => {
     if (branding?.session) setSession(branding.session);
@@ -299,6 +305,19 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
   // Print & Modals
   const [printType, setPrintType] = useState<BillPrintType | null>(null);
+  const [showBulkPrintDialog, setShowBulkPrintDialog] = useState(false);
+  const [showFindSetModal, setShowFindSetModal] = useState(false);
+  const [findSetInitAdm, setFindSetInitAdm] = useState<number | undefined>(undefined);
+  const [setStartMonth, setSetStartMonth] = useState('June');
+  const [setEndMonth, setSetEndMonth] = useState('August');
+  const [setPreviewData, setSetPreviewData] = useState<any>(null);
+  const [setPreviewLoading, setSetPreviewLoading] = useState(false);
+  const [bulkLaunchMeta, setBulkLaunchMeta] = useState<{
+    paperSize?: PrintPaperSize;
+    template?: VoucherTemplateId;
+    preloadedHistory?: Record<number, any[]>;
+    nextClassAction?: { label: string; onClick: () => void } | null;
+  } | null>(null);
   const [bulkPrintRows, setBulkPrintRows] = useState<FeeBillDetailedRow[] | null>(null);
   const [bulkMonthFees, setBulkMonthFees] = useState<Record<number, Record<string, number>> | null>(null);
   const [bulkPrintMonthLabel, setBulkPrintMonthLabel] = useState<string>('');
@@ -329,7 +348,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   const [newMonthExpiryDate, setNewMonthExpiryDate] = useState('');
   const [newMonthCarryArrears, setNewMonthCarryArrears] = useState(true);
   const [newMonthUseDefineFee, setNewMonthUseDefineFee] = useState(false);
-  const [newMonthCopyFrom, setNewMonthCopyFrom] = useState('December');
+  const [newMonthCopyFrom, setNewMonthCopyFrom] = useState(() => getDefaultCurrentMonth());
   const [newMonthMode, setNewMonthMode] = useState<'single' | 'bulk_advance'>('single');
   const [isRedoMonth, setIsRedoMonth] = useState(false);
   const [bulkAdvanceCount, setBulkAdvanceCount] = useState<2 | 3>(3);
@@ -401,6 +420,10 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     if (!target) return;
     try {
       const res = await window.api.revertMonthTerm({ month_name: target, session });
+      if (!res?.ok) {
+        showToast((res as any)?.error || `Cannot clear "${target}" because fees have already been paid.`);
+        return;
+      }
       const idx = allMonths.indexOf(target);
       const prevMonth = idx > 0 ? allMonths[idx - 1] : month;
       setActiveModal(null);
@@ -656,7 +679,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
       if (feeStatusFilter !== 'All' && r.fee_status.toLowerCase() !== feeStatusFilter.toLowerCase() && r.payment_status.toLowerCase() !== feeStatusFilter.toLowerCase()) return false;
       if (levelFilter !== 'All' && (r.level || '').toLowerCase() !== levelFilter.toLowerCase()) return false;
       return true;
-    });
+    }).sort(compareAcademicRows);
   }, [rows, siblingsOnly, selectedRow, familyFilter, nicFilter, fatherFilter, nameOrMobileFilter, admFilter, classFilter, sectionFilter, challanFilter, feeStatusFilter, levelFilter]);
 
   const netTotals = useMemo(() => {
@@ -721,7 +744,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     }
     setSelectedAdm(target.admission_no);
     setEditBill({ ...target });
-    setEditPrintBill('Yes');
+    setEditPrintBill('No');
     setApplyClassFields({});
     setActiveModal('edit_bill');
   };
@@ -762,12 +785,18 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
       setRows(nextRows);
       await window.api.saveFeeBillsBatch({ month_name: month, session, rows: changedRows });
+      await loadMonthBills(month, session);
       showToast(
         classFieldsToCopy.length > 0
           ? `Saved ${editBill.name} & updated ${changedRows.length} student(s) in ${editBill.class_name}.`
           : `Saved fee bill for ${editBill.name}.`
       );
+      const shouldPrintAfter = editPrintBill === 'Yes';
       setActiveModal(null);
+      if (shouldPrintAfter) {
+        setSelectedAdm(editBill.admission_no);
+        openPrint('single');
+      }
     } catch (err: any) {
       showToast(err?.message || 'Failed to save fee bill.');
     } finally {
@@ -777,11 +806,28 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
   const handleSaveAll = async () => {
     const res = await window.api.saveFeeBillsBatch({ month_name: month, session, rows: filtered });
+    await loadMonthBills(month, session);
     setIsEditing(false);
     showToast(`Saved ${res.saved} fee bill(s) for ${month}, ${session}.`);
   };
 
+  const handleLaunchBulkPrint = (payload: BulkPrintLaunchPayload) => {
+    setShowBulkPrintDialog(false);
+    setBulkPrintRows(payload.rows);
+    setBulkMonthFees(null);
+    setBulkPrintMonthLabel(payload.monthLabel);
+    setAllRowsWithLeft(null);
+    setBulkLaunchMeta({
+      paperSize: payload.paperSize,
+      template: payload.template,
+      preloadedHistory: payload.preloadedHistory,
+      nextClassAction: payload.nextClassAction || null,
+    });
+    setPrintType(payload.printType);
+  };
+
   const openPrint = async (type: BillPrintType) => {
+    setBulkLaunchMeta(null);
     setBulkPrintRows(null);
     setBulkMonthFees(null);
     setBulkPrintMonthLabel('');
@@ -878,33 +924,41 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
   // Calculation actions
   const applyDefineFeeToVisible = () => {
     const dfMap = new Map(defineFeeRows.map((df) => [normalizeClassKey(df.class_name), df]));
-    let updated = 0;
+    pushUndoSnapshot(rows, 'calc:define_fee');
+    const changed: FeeBillDetailedRow[] = [];
     const nextRows = rows.map((r) => {
       const df = dfMap.get(normalizeClassKey(r.class_name));
       if (!df) return r;
-      updated++;
-      return calcRow({
+      const updated = calcRow({
         ...r,
         tuition_fee: Number(df.tuition_fee) || r.tuition_fee,
         late_fee_fine: Number(df.late_fee_fine) || r.late_fee_fine,
       });
+      changed.push(updated);
+      return updated;
     });
     setRows(nextRows);
+    if (changed.length > 0) scheduleAutoSave(changed);
     setActiveModal(null);
-    showToast(`Applied Define Fee rates to ${updated} student(s). Click Save to persist.`);
+    showToast(`Applied Define Fee rates to ${changed.length} student(s).${billSettings.auto_save ? ' Auto-saving...' : ' Click Save to persist.'}`);
   };
 
   const carryForwardArrears = async () => {
     const balMap = await window.api.getPrevMonthBalances({ prev_month: calcPrevMonth, session });
+    pushUndoSnapshot(rows, 'calc:carry_arrears');
     let count = 0;
+    const changed: FeeBillDetailedRow[] = [];
     const nextRows = rows.map((r) => {
       const prevBal = Number(balMap[r.admission_no]) || 0;
       if (prevBal > 0) count++;
-      return calcRow({ ...r, arrears: prevBal });
+      const updated = calcRow({ ...r, arrears: prevBal });
+      if (updated.arrears !== r.arrears) changed.push(updated);
+      return updated;
     });
     setRows(nextRows);
+    if (changed.length > 0) scheduleAutoSave(changed);
     setActiveModal(null);
-    showToast(`Carried forward arrears from ${calcPrevMonth} for ${count} student(s). Click Save to persist.`);
+    showToast(`Carried forward arrears from ${calcPrevMonth} for ${count} student(s).${billSettings.auto_save ? ' Auto-saving...' : ' Click Save to persist.'}`);
   };
 
   const applyLateFineToUnpaid = () => {
@@ -939,39 +993,43 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     }
 
     if (newMonthMode === 'bulk_advance') {
-      if (bulkAvailableMonths.length === 0) {
-        showToast(`No months remain after ${newMonthCopyFrom} in the current March-February session.`);
-        return;
-      }
-      if (bulkIsTruncated && !bulkConfirmShorter) {
-        showToast(`Only ${bulkAvailableMonths.length} month(s) remain in this session. Please confirm the shorter range.`);
+      const sIdx = DEFAULT_MONTHS.indexOf(setStartMonth);
+      const eIdx = DEFAULT_MONTHS.indexOf(setEndMonth);
+      if (sIdx < 0 || eIdx <= sIdx) {
+        showToast('Choose a valid consecutive range where End Month comes after Start Month (e.g. June → August or December → January).');
         return;
       }
       setBulkGenLoading(true);
       try {
-        const res = await window.api.makeBulkAdvanceMonths({
-          reference_month: newMonthCopyFrom,
-          months_count: bulkAdvanceCount,
+        const res = await window.api.generateSetFeeBill({
+          start_month: setStartMonth,
+          end_month: setEndMonth,
           session,
           issue_date: newMonthIssueDate,
           due_date: newMonthDueDate,
           expiry_date: newMonthExpiryDate || billSettings.expiry_date,
           carry_arrears: newMonthCarryArrears,
           use_define_fee: newMonthUseDefineFee,
-          allow_shorter_range: bulkConfirmShorter,
         });
         const updatedCfg = await window.api.getFeeBillSettings();
         setBillSettings(updatedCfg);
-        if (res.generated_months?.length > 0) {
-          setMonth(res.generated_months[0]);
+        // Auto-open the FINAL month after generation (Phase 2 requirement)
+        if (res.final_month) {
+          setMonth(res.final_month);
+          await loadMonthBills(res.final_month, session);
+        } else if (res.generated_months?.length > 0) {
+          const lastM = res.generated_months[res.generated_months.length - 1];
+          setMonth(lastM);
+          await loadMonthBills(lastM, session);
         }
         setActiveModal(null);
+        setSetPreviewData(null);
         const detail = (res.per_month || [])
-          .map((p) => `${p.month_name}: +${p.created}${p.skipped ? ` (${p.skipped} skipped)` : ''}`)
+          .map((p: any) => `${p.month_name}: +${p.created}${p.skipped ? ` (${p.skipped} skipped)` : ''}`)
           .join(', ');
-        showToast(`Advance bills generated (${detail}).`);
+        showToast(`Set Fee Bill generated (${detail}) • Opened ${res.final_month}. ${res.sets_created || 0} set(s) saved.`);
       } catch (err: any) {
-        showToast(err?.message || 'Failed to generate advance months.');
+        showToast(err?.message || 'Failed to generate Set Fee Bill.');
       } finally {
         setBulkGenLoading(false);
       }
@@ -981,7 +1039,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
     const target = newMonthName.trim();
     if (!target) return;
     if (isRedoMonth) {
-      const res = await window.api.redoMonthTerm({
+      const res: any = await window.api.redoMonthTerm({
         month_name: target,
         session,
         issue_date: newMonthIssueDate,
@@ -991,6 +1049,10 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
         carry_arrears: newMonthCarryArrears,
         use_define_fee: newMonthUseDefineFee,
       });
+      if (res?.blocked || res?.ok === false) {
+        showToast(res?.error || `Cannot recreate "${target}" because fees have already been paid.`);
+        return;
+      }
       const updatedCfg = await window.api.getFeeBillSettings();
       setBillSettings(updatedCfg);
       setMonth(res.month_name);
@@ -1084,11 +1146,16 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           bulkRows={bulkPrintRows}
           bulkMonthFees={bulkMonthFees}
           statusFilterLabel={printListStatus}
+          initialPaperSize={bulkLaunchMeta?.paperSize}
+          initialTemplate={bulkLaunchMeta?.template}
+          preloadedHistory={bulkLaunchMeta?.preloadedHistory}
+          nextClassAction={bulkLaunchMeta?.nextClassAction}
           onClose={() => {
             setPrintType(null);
             setBulkPrintRows(null);
             setBulkMonthFees(null);
             setBulkPrintMonthLabel('');
+            setBulkLaunchMeta(null);
           }}
         />
       );
@@ -1232,8 +1299,17 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
             <input
               value={bankAccountNo}
               onChange={(e) => setBankAccountNo(e.target.value)}
+              onBlur={async () => {
+                try {
+                  const cur = await window.api.getDefineFee();
+                  await window.api.saveDefineFee({
+                    config: { ...(cur?.config || { vat_reg_no: '' }), bank_account_no: bankAccountNo },
+                    rows: cur?.rows || defineFeeRows,
+                  });
+                } catch {}
+              }}
               className="bg-white border border-slate-400 rounded text-xs font-bold px-2 py-1"
-              title="Bank Account No."
+              title="Bank Account No. (auto-saved on blur)"
             />
             <input
               value={billSettings.secondary_bank_text}
@@ -1246,7 +1322,7 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
 
         {/* Checkboxes (2x2 readable grid) */}
         <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs font-bold shrink-0">
-          <label className="flex items-center gap-1.5 cursor-pointer">
+          <label className="flex items-center gap-1.5 cursor-pointer" title="When checked, Bulk Print defaults to Unpaid bills only (new fee vouchers)">
             <input type="checkbox" checked={billSettings.print_new_voucher} onChange={(e) => updateSettings({ print_new_voucher: e.target.checked })} />
             Print new fee voucher
           </label>
@@ -1406,6 +1482,42 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
             <option value="All">All</option>
             {FEE_STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
+        </div>
+        <div className="flex items-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowBulkPrintDialog(true)}
+            className="px-3.5 py-1 h-[28px] bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 rounded text-xs font-extrabold flex items-center gap-1.5 shadow-xs"
+            title="Open Bulk Print dialog for selected class, multiple classes, whole school, or multiple months"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Bulk Print
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFindSetInitAdm(selectedRow?.admission_no);
+              setShowFindSetModal(true);
+            }}
+            className="px-2.5 py-1 h-[28px] bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-400 rounded text-xs font-bold flex items-center gap-1 shadow-xs"
+            title="View Set breakdown for selected student or Find/Reprint any saved set"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            {selectedRow ? 'View Set' : 'Find Set / Reprint'}
+          </button>
+          {selectedRow && (
+            <button
+              type="button"
+              onClick={() => {
+                setFindSetInitAdm(undefined);
+                setShowFindSetModal(true);
+              }}
+              className="px-2.5 py-1 h-[28px] bg-white hover:bg-slate-100 text-slate-800 border border-slate-400 rounded text-xs font-bold shadow-xs"
+              title="Search and reprint any saved voucher set, class, or batch"
+            >
+              Find Set / Reprint
+            </button>
+          )}
         </div>
       </div>
 
@@ -1668,15 +1780,9 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
         />
       </div>
 
-      {/* Middle + Bottom Button Dock (responsive flex-wrap, larger readable buttons) */}
+      {/* Middle + Bottom Button Dock (reports & month controls; all voucher printing via Bulk Print) */}
       <div className="bg-[#e8eeaa] border border-[#a9b35e] rounded-lg p-2 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
-          <button onClick={() => openPrint('bank3')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Bank 3 Copy</button>
-          <button onClick={() => openPrint('bank4')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Bank 4 Copy</button>
-          <button onClick={() => openPrint('two')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Two Copy</button>
-          <button onClick={() => openPrint('single')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Single Copy</button>
-          <button onClick={() => openPrint('a4_single')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Bill on A4</button>
-          <button onClick={() => openPrint('empty_bill')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Empty Bill</button>
           <button onClick={() => openPrint('master_all')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Master Fee Bill</button>
           <button onClick={() => openPrint('master_left')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Master w/ Left</button>
           <button onClick={() => openPrint('master_family')} className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-400 rounded shadow-xs">Master Family</button>
@@ -1950,10 +2056,11 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                     onClick={() => {
                       setNewMonthMode('bulk_advance');
                       setBulkConfirmShorter(false);
+                      setSetPreviewData(null);
                     }}
                     className={`py-1.5 px-2 rounded-lg font-bold transition ${newMonthMode === 'bulk_advance' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
                   >
-                    Bulk Advance (2–3 Months)
+                    Set Fee Bill (2–3 Mos / Range)
                   </button>
                 </div>
                 )}
@@ -2007,65 +2114,129 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
                   </>
                 ) : (
                   <div className="space-y-2.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const idx = Math.max(0, DEFAULT_MONTHS.indexOf(month));
+                          const s = DEFAULT_MONTHS[Math.min(idx + 1, DEFAULT_MONTHS.length - 2)];
+                          const e = DEFAULT_MONTHS[Math.min(idx + 2, DEFAULT_MONTHS.length - 1)];
+                          setSetStartMonth(s);
+                          setSetEndMonth(e);
+                          setBulkAdvanceCount(2);
+                          setSetPreviewData(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 font-bold text-[11px]"
+                      >
+                        Next 2 Months
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSetStartMonth('June');
+                          setSetEndMonth('August');
+                          setBulkAdvanceCount(3);
+                          setSetPreviewData(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-bold text-[11px]"
+                      >
+                        Summer (Jun → Aug)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSetStartMonth('December');
+                          setSetEndMonth('January');
+                          setBulkAdvanceCount(2);
+                          setSetPreviewData(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-950 font-bold text-[11px]"
+                      >
+                        Cross-Year (Dec → Jan)
+                      </button>
+                    </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="font-semibold block mb-1">Reference / Previous Month</label>
+                        <label className="font-semibold block mb-1">Start Month</label>
                         <select
-                          value={DEFAULT_MONTHS.includes(newMonthCopyFrom) ? newMonthCopyFrom : DEFAULT_MONTHS[0]}
+                          value={setStartMonth}
                           onChange={(e) => {
-                            setNewMonthCopyFrom(e.target.value);
-                            setBulkConfirmShorter(false);
+                            const nextStart = e.target.value;
+                            setSetStartMonth(nextStart);
+                            const si = DEFAULT_MONTHS.indexOf(nextStart);
+                            const ei = DEFAULT_MONTHS.indexOf(setEndMonth);
+                            if (ei <= si) setSetEndMonth(DEFAULT_MONTHS[Math.min(si + 1, DEFAULT_MONTHS.length - 1)]);
+                            setSetPreviewData(null);
                           }}
                           className="w-full px-3 py-2 border rounded-xl bg-white"
                         >
-                          {DEFAULT_MONTHS.map((m) => <option key={m} value={m}>{m}</option>)}
+                          {DEFAULT_MONTHS.slice(0, -1).map((m) => <option key={m} value={m}>{m}</option>)}
                         </select>
                       </div>
                       <div>
-                        <label className="font-semibold block mb-1">Generate Next</label>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => { setBulkAdvanceCount(2); setBulkConfirmShorter(false); }}
-                            className={`py-2 rounded-xl border font-bold text-xs ${bulkAdvanceCount === 2 ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-slate-700 border-slate-300'}`}
-                          >
-                            2 Months
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => { setBulkAdvanceCount(3); setBulkConfirmShorter(false); }}
-                            className={`py-2 rounded-xl border font-bold text-xs ${bulkAdvanceCount === 3 ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-slate-700 border-slate-300'}`}
-                          >
-                            3 Months
-                          </button>
-                        </div>
+                        <label className="font-semibold block mb-1">Final Month (Auto-Opens After Generation)</label>
+                        <select
+                          value={setEndMonth}
+                          onChange={(e) => {
+                            setSetEndMonth(e.target.value);
+                            setSetPreviewData(null);
+                          }}
+                          className="w-full px-3 py-2 border rounded-xl bg-white"
+                        >
+                          {DEFAULT_MONTHS.filter((_, i) => i > DEFAULT_MONTHS.indexOf(setStartMonth)).map((m) => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
                       </div>
                     </div>
 
-                    {bulkAvailableMonths.length === 0 ? (
-                      <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-semibold">
-                        No remaining months after <strong>{newMonthCopyFrom}</strong> in the current March–February session ({session}).
+                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
+                      <div>
+                        <strong>Consecutive Range:</strong>{' '}
+                        {DEFAULT_MONTHS.slice(DEFAULT_MONTHS.indexOf(setStartMonth), DEFAULT_MONTHS.indexOf(setEndMonth) + 1).join(' → ')} ({session})
                       </div>
-                    ) : (
-                      <div className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${bulkIsTruncated ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-emerald-50 border-emerald-200 text-emerald-900'}`}>
-                        <div>
-                          <strong>Will generate ({bulkTargetMonths.length}):</strong>{' '}
-                          {bulkTargetMonths.join(' → ')} <span className="opacity-75">({session})</span>
+                      <button
+                        type="button"
+                        disabled={setPreviewLoading}
+                        onClick={async () => {
+                          setSetPreviewLoading(true);
+                          try {
+                            const prev = await window.api.previewSetFeeBill({
+                              start_month: setStartMonth,
+                              end_month: setEndMonth,
+                              session,
+                              carry_arrears: newMonthCarryArrears,
+                              use_define_fee: newMonthUseDefineFee,
+                            });
+                            setSetPreviewData(prev);
+                          } catch (err: any) {
+                            showToast(err?.message || 'Preview failed.');
+                          } finally {
+                            setSetPreviewLoading(false);
+                          }
+                        }}
+                        className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold shrink-0"
+                      >
+                        {setPreviewLoading ? 'Previewing...' : 'Preview Set (Read-Only)'}
+                      </button>
+                    </div>
+
+                    {setPreviewData && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-300 space-y-1.5 text-[11px] max-h-40 overflow-y-auto">
+                        <div className="flex flex-wrap justify-between font-bold text-slate-900">
+                          <span>Read-Only Preview ({setPreviewData.total_students} students)</span>
+                          <span className="text-emerald-700">Create: {setPreviewData.to_create_total} • Existing: {setPreviewData.existing_total} (Paid preserved: {setPreviewData.paid_preserved_total})</span>
                         </div>
-                        <div className="text-[10.5px] opacity-85">
-                          Separate bills per student/month. Existing or paid bills are skipped. Only <strong>{bulkTargetMonths[0]}</strong> carries unpaid arrears from <strong>{newMonthCopyFrom}</strong>; subsequent batch months show their own monthly fees.
+                        <div className="text-indigo-900 font-bold">
+                          Grand Final Balance (counted once per student in {setPreviewData.last_month}): Rs. {Number(setPreviewData.grand_final_balance || 0).toLocaleString()}
                         </div>
-                        {bulkIsTruncated && (
-                          <label className="flex items-center gap-2 font-bold text-amber-950 pt-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={bulkConfirmShorter}
-                              onChange={(e) => setBulkConfirmShorter(e.target.checked)}
-                              className="accent-amber-600"
-                            />
-                            Session ends at February — confirm generating {bulkTargetMonths.length} month(s) ({bulkTargetMonths.join(', ')})
-                          </label>
-                        )}
+                        <div className="flex flex-wrap gap-1.5">
+                          {(setPreviewData.per_month || []).map((pm: any) => (
+                            <span key={pm.month_name} className="px-2 py-0.5 bg-white border border-slate-200 rounded font-mono text-[10px]">
+                              {pm.month_name}: +{pm.to_create} new / {pm.existing_unpaid + pm.existing_paid} existing
+                            </span>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -2626,6 +2797,44 @@ export const MakeFeeBill: React.FC<Props> = ({ onBack }) => {
           </div>
         );
       })()}
+      {showBulkPrintDialog && (
+        <BulkPrintDialog
+          currentMonth={month}
+          currentSession={session}
+          allMonths={allMonths}
+          currentRows={rows}
+          filteredRows={filtered}
+          selectedRow={selectedRow}
+          activeFiltersSummary={[
+            classFilter !== 'All' ? `Class: ${classFilter}` : null,
+            sectionFilter !== 'All' ? `Sec: ${sectionFilter}` : null,
+            feeStatusFilter !== 'All' ? `Status: ${feeStatusFilter}` : null,
+            `${filtered.length} students`,
+          ].filter(Boolean).join(' • ')}
+          defaultTemplate={(billSettings.voucher_template as VoucherTemplateId) || 'classic'}
+          defaultUnpaidOnly={!!billSettings.print_new_voucher}
+          onLaunchPrint={handleLaunchBulkPrint}
+          onClose={() => setShowBulkPrintDialog(false)}
+        />
+      )}
+      {showFindSetModal && (
+        <FindSetReprintModal
+          session={session}
+          initialAdmissionNo={findSetInitAdm}
+          initialTitle={findSetInitAdm ? `View Saved Set — Student #${findSetInitAdm}` : 'Find Saved Voucher Set / Reprint'}
+          onLaunchReprint={(payload: SetReprintLaunch) => {
+            setShowFindSetModal(false);
+            setBulkPrintRows(payload.rows);
+            setBulkPrintMonthLabel(payload.monthLabel);
+            setBulkLaunchMeta({
+              paperSize: payload.printType === 'single' ? 'A4 portrait' : 'A4 landscape',
+              template: (billSettings.voucher_template as VoucherTemplateId) || 'classic',
+            });
+            setPrintType(payload.printType);
+          }}
+          onClose={() => setShowFindSetModal(false)}
+        />
+      )}
     </div>
     </>
   );

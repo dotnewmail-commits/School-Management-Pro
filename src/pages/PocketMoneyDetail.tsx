@@ -4,6 +4,7 @@ import { Student } from '../types';
 import { PageSetupBar, PrintPaperSize } from '../components/PageSetupBar';
 import { OfficialSignature, useSchoolBranding } from '../components/OfficialSignature';
 import { showToast } from '../utils/toast';
+import { getDefaultCurrentMonth } from '../utils/currentMonth';
 
 interface Props {
   onBack: () => void;
@@ -49,7 +50,7 @@ export const PocketMoneyDetail: React.FC<Props> = ({ onBack }) => {
   const branding = useSchoolBranding();
   const [students, setStudents] = useState<Student[]>([]);
   const [classFilter, setClassFilter] = useState('All');
-  const [month, setMonth] = useState('December');
+  const [month, setMonth] = useState(() => getDefaultCurrentMonth());
   const [session, setSession] = useState('2026-2027');
   useEffect(() => {
     if (branding?.session) setSession(branding.session);

@@ -4,6 +4,7 @@ import { FeeBillSettings, GoogleDriveBackupConfig, GoogleDriveBackupFile, Google
 import { useEscapeHandler } from '../utils/shortcuts';
 import { AppFontSize, AppThemeId, applyThemeToDom, FONT_OPTIONS, getSavedFontSize, getSavedTheme, THEME_OPTIONS } from '../utils/theme';
 import { VOUCHER_TEMPLATES } from '../utils/voucherTemplates';
+import { VoucherBrandingPreviewAndEditor } from '../components/VoucherBrandingPreviewAndEditor';
 import { showToast } from '../utils/toast';
 
 export const Settings: React.FC = () => {
@@ -1381,12 +1382,12 @@ export const Settings: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Logo, Signatures & Stamp Uploads */}
+        {/* Right: Logo, Stamp, Signature & Live Voucher Preview + Visual Editor */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="font-bold text-slate-800">Logo, Signatures &amp; Stamp</h2>
-              <p className="text-xs text-slate-500">Transparent PNG recommended for signatures &amp; stamp</p>
+              <h2 className="font-bold text-slate-800">Logo, Stamp, Signature &amp; Voucher Elements</h2>
+              <p className="text-xs text-slate-500">Upload, edit size/width visually, and see live Fee Voucher preview</p>
             </div>
             <button
               type="submit"
@@ -1396,51 +1397,12 @@ export const Settings: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {assetBoxes.map((box) => {
-              const val = (settings[box.field] as string) || '';
-              return (
-                <div key={box.field} className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
-                  <div className="text-xs font-bold text-slate-800">{box.title}</div>
-                  <div className="h-24 bg-white border border-dashed border-slate-300 rounded-lg flex items-center justify-center overflow-hidden p-2">
-                    <img
-                      src={val || box.fallbackUrl}
-                      alt={box.title}
-                      className="max-h-full max-w-full object-contain"
-                      onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                    />
-                  </div>
-                  <p className="text-[11px] text-slate-500 leading-snug">{box.hint}</p>
-                  <div className="flex items-center gap-2">
-                    <label className="flex-1 px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-300 rounded-lg text-xs font-semibold text-blue-700 flex items-center justify-center gap-1.5 cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" /> Upload
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handleImageUpload(box.field, e.target.files?.[0])}
-                      />
-                    </label>
-                    {val && (
-                      <button
-                        type="button"
-                        onClick={() => setSettings({ ...settings, [box.field]: '' })}
-                        className="px-2.5 py-1.5 bg-white hover:bg-red-50 border border-slate-300 rounded-lg text-xs text-red-600"
-                        title="Clear"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    {!val && (
-                      <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                        <ImageIcon className="w-3 h-3" /> Default
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <VoucherBrandingPreviewAndEditor
+            settings={settings}
+            billSettings={billSettings}
+            onChangeSettings={setSettings}
+            onImageUpload={handleImageUpload}
+          />
         </div>
       </form>
       )}

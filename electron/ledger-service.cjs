@@ -43,6 +43,8 @@ function ensureLedgerTables(db) {
     ['reversed_tx_id', 'INTEGER'],
     ['is_reversed', 'INTEGER DEFAULT 0'],
     ['actor_id', "TEXT DEFAULT 'Admin'"],
+    ['set_ref', "TEXT DEFAULT ''"],
+    ['bill_no_snapshot', "TEXT DEFAULT ''"],
   ];
   for (const [col, def] of extraTxCols) {
     if (!txCols.has(col)) {
@@ -85,9 +87,18 @@ function ensureLedgerTables(db) {
       transfer_id INTEGER,
       allocation_type TEXT NOT NULL,
       amount INTEGER NOT NULL,
+      cash_applied INTEGER DEFAULT 0,
+      target_bill_no TEXT DEFAULT '',
       created_at TEXT NOT NULL
     )
   `);
+  const allocCols = new Set(db.queryAll('PRAGMA table_info(settlement_allocations)').map((r) => r.name));
+  if (!allocCols.has('cash_applied')) {
+    db.getDb().run('ALTER TABLE settlement_allocations ADD COLUMN cash_applied INTEGER DEFAULT 0');
+  }
+  if (!allocCols.has('target_bill_no')) {
+    db.getDb().run("ALTER TABLE settlement_allocations ADD COLUMN target_bill_no TEXT DEFAULT ''");
+  }
 
   db.getDb().run(`
     CREATE TABLE IF NOT EXISTS ledger_audit_logs (
@@ -237,12 +248,17 @@ function settleCarryForwardsFifo(db, { admission_no, session, target_bill, payme
   const curIdx = DEFAULT_MONTHS.indexOf(target_bill.month_name);
   if (curIdx <= 0) return { settled_transfers: [] };
 
-  let remainingForArrears = Math.min(carried, payAmt);
+  // Track both remaining new cash available for prior months' OWN unpaid charges
+  // and cumulative arrears settled across the chain so multi-month chained arrears
+  // (e.g., May -> June -> July) never double-count May's arrears against June.
+  let remainingNewCash = Math.min(carried, payAmt);
+  let settledInChain = 0;
   const settledTransfers = [];
   const ts = nowIso();
 
   // FIFO: oldest unpaid earlier month first
-  for (let pi = 0; pi < curIdx && remainingForArrears > 0; pi++) {
+  for (let pi = 0; pi < curIdx; pi++) {
+    if (remainingNewCash <= 0 && settledInChain <= 0) break;
     const prevM = DEFAULT_MONTHS[pi];
     const prevBill = db.queryOne(
       'SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
@@ -256,7 +272,13 @@ function settleCarryForwardsFifo(db, { admission_no, session, target_bill, payme
     const prevRem = Math.max(0, prevTotal - prevPaid - prevTransferred);
     if (prevRem <= 0) continue;
 
-    const settleAmt = Math.min(remainingForArrears, prevRem);
+    const prevArrears = clampNonNegInt(prevBill.arrears);
+    const chainCovered = Math.min(prevArrears, settledInChain, prevRem);
+    const ownRem = Math.max(0, prevRem - chainCovered);
+    const cashForOwn = Math.min(remainingNewCash, ownRem);
+    const settleAmt = Math.min(prevRem, chainCovered + cashForOwn);
+    if (settleAmt <= 0) continue;
+
     const nextTransferred = prevTransferred + settleAmt;
     const nextPrevBal = Math.max(0, prevTotal - prevPaid - nextTransferred);
     const nextPrevStatus = nextPrevBal === 0 ? 'Paid' : 'Partial';
@@ -308,8 +330,8 @@ function settleCarryForwardsFifo(db, { admission_no, session, target_bill, payme
 
     db.getDb().run(
       `INSERT INTO settlement_allocations (
-        idempotency_key, receipt_tx_id, invoice_id, admission_no, target_bill_id, target_month, transfer_id, allocation_type, amount, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'CARRY_FORWARD_SETTLEMENT', ?, ?)`,
+        idempotency_key, receipt_tx_id, invoice_id, admission_no, target_bill_id, target_month, transfer_id, allocation_type, amount, cash_applied, target_bill_no, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'CARRY_FORWARD_SETTLEMENT', ?, ?, ?, ?)`,
       [
         `alloc:${invoice_id}:cf:${prevBill.id}`,
         receipt_tx_id || null,
@@ -319,6 +341,8 @@ function settleCarryForwardsFifo(db, { admission_no, session, target_bill, payme
         prevM,
         transfer ? transfer.id : null,
         settleAmt,
+        cashForOwn,
+        String(prevBill.bill_no || ''),
         ts,
       ]
     );
@@ -328,13 +352,14 @@ function settleCarryForwardsFifo(db, { admission_no, session, target_bill, payme
       entity_id: prevBill.id,
       action: 'FIFO_CARRY_FORWARD_SETTLED',
       actor_id,
-      reason: `Settled ${settleAmt} via ${target_bill.month_name} receipt ${invoice_id}`,
+      reason: `Settled ${settleAmt} (cash ${cashForOwn}) via ${target_bill.month_name} receipt ${invoice_id}`,
       before_snapshot: beforeSnap,
       after_snapshot: { id: prevBill.id, month: prevM, balance: nextPrevBal, status: nextPrevStatus, settlement_state: nextPrevState },
     });
 
-    settledTransfers.push({ from_month: prevM, amount: settleAmt, remaining: nextPrevBal });
-    remainingForArrears -= settleAmt;
+    settledTransfers.push({ from_month: prevM, bill_id: prevBill.id, bill_no: String(prevBill.bill_no || ''), amount: settleAmt, cash_applied: cashForOwn, remaining: nextPrevBal });
+    remainingNewCash -= cashForOwn;
+    settledInChain = chainCovered + cashForOwn;
   }
 
   return { settled_transfers: settledTransfers };
@@ -392,6 +417,15 @@ function cascadeArrearsForward(db, admissionNo, fromMonth, session, startBalance
       }
     }
 
+    // Preserve any carry-forward amount from prevMonth that was ALREADY settled by nextMonth's receipt
+    // so editing prevMonth never shrinks nextMonth's total_amount below what was already paid in nextMonth.
+    const existingTr = db.queryOne(
+      'SELECT settled_amount FROM carry_forward_transfers WHERE admission_no = ? AND session = ? AND from_month = ? AND to_month = ?',
+      [admNo, sess, prevMonth, nextMonth]
+    );
+    const alreadySettledCarry = existingTr ? clampNonNegInt(existingTr.settled_amount) : 0;
+    const effectiveArrears = carried + alreadySettledCarry;
+
     const tuition = toInt(nextBill.tuition_fee);
     const discount = toInt(nextBill.discount);
     const other = toInt(nextBill.other_charges);
@@ -402,7 +436,7 @@ function cascadeArrearsForward(db, admissionNo, fromMonth, session, startBalance
     const paid = clampNonNegInt(nextBill.paid_amount);
     const transferred = clampNonNegInt(nextBill.arrears_transferred);
 
-    const payableBefore = Math.max(0, tuition + discount + other + admFee + examCharges + scienceCharges + carried);
+    const payableBefore = Math.max(0, tuition + discount + other + admFee + examCharges + scienceCharges + effectiveArrears);
     const payableAfter = Math.max(0, payableBefore + lateFine);
     const nextBal = Math.max(0, payableBefore - paid - transferred);
     const nextStatus = nextBal === 0 && payableBefore > 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Unpaid');
@@ -411,10 +445,10 @@ function cascadeArrearsForward(db, admissionNo, fromMonth, session, startBalance
 
     db.getDb().run(
       'UPDATE fee_bills SET arrears=?, total_amount=?, balance=?, payable_after_due=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
-      [carried, payableBefore, nextBal, payableAfter, nextStatus, nextFeeStatus, nextState, nextBill.id]
+      [effectiveArrears, payableBefore, nextBal, payableAfter, nextStatus, nextFeeStatus, nextState, nextBill.id]
     );
 
-    if (carried > 0) {
+    if (effectiveArrears > 0) {
       const prevBill = db.queryOne(
         'SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?',
         [admNo, prevMonth, sess]
@@ -426,7 +460,7 @@ function cascadeArrearsForward(db, admissionNo, fromMonth, session, startBalance
           from_bill: prevBill,
           to_bill_id: nextBill.id,
           to_month: nextMonth,
-          amount: carried,
+          amount: effectiveArrears,
           actor_id,
         });
       }
@@ -449,6 +483,134 @@ function cascadeArrearsForward(db, admissionNo, fromMonth, session, startBalance
   }
 }
 
+function reverseSingleTransactionCore(db, tx, reason, actor_id) {
+  const ts = nowIso();
+  const revAmt = -Math.abs(toInt(tx.amount));
+  const revInv = `REV-${tx.invoice_id || tx.id}`;
+  const admNo = Number(tx.admission_no);
+  const sess = tx.session || '2026-2027';
+
+  // 1. Mark original immutable row as reversed & insert linked REVERSAL entry
+  db.getDb().run('UPDATE fee_transactions SET is_reversed = 1 WHERE id = ?', [tx.id]);
+  db.getDb().run(
+    `INSERT INTO fee_transactions (
+      invoice_id, admission_no, student_name, father_name, class_name, section,
+      mobile, amount, total, balance, payment_method, pay_date, paid_status,
+      received_by, bank_name, cheque_no, note, bill_id, month_name, session,
+      idempotency_key, entry_type, reversed_tx_id, is_reversed, actor_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Reversed', ?, ?, ?, ?, ?, ?, ?, ?, 'REVERSAL', ?, 1, ?)`,
+    [
+      revInv, admNo, tx.student_name || '', tx.father_name || '', tx.class_name || '', tx.section || 'A',
+      tx.mobile || '', revAmt, toInt(tx.total), toInt(tx.total), tx.payment_method || 'Cash',
+      ts.slice(0, 10), actor_id, tx.bank_name || '', tx.cheque_no || '',
+      `REVERSAL of ${tx.invoice_id}: ${reason}`, tx.bill_id || null, tx.month_name || '', sess,
+      `rev:${tx.id}`, tx.id, actor_id,
+    ]
+  );
+
+  // If this was an advance-credit row (paid_status='Credit' and no bill_id), reverse student's credit_balance
+  if (!tx.bill_id && String(tx.paid_status || '').toLowerCase() === 'credit') {
+    db.getDb().run(
+      'UPDATE students SET credit_balance = MAX(0, COALESCE(credit_balance, 0) - ?) WHERE admission_no = ?',
+      [Math.abs(toInt(tx.amount)), admNo]
+    );
+    writeAuditLog(db, {
+      entity_type: 'fee_transaction',
+      entity_id: tx.id,
+      action: 'CREDIT_RECEIPT_REVERSED',
+      actor_id,
+      reason,
+      before_snapshot: tx,
+      after_snapshot: { reversed_tx_id: tx.id, reversal_invoice: revInv, credit_deducted: Math.abs(toInt(tx.amount)) },
+    });
+    return { revInv, reopened: 0 };
+  }
+
+  // 2. Reopen any carry-forward settlements created by this receipt
+  const cfAllocs = db.queryAll(
+    "SELECT * FROM settlement_allocations WHERE invoice_id = ? AND allocation_type = 'CARRY_FORWARD_SETTLEMENT'",
+    [tx.invoice_id]
+  );
+  for (const alloc of cfAllocs) {
+    const prevBill = db.queryOne('SELECT * FROM fee_bills WHERE id = ?', [alloc.target_bill_id]);
+    if (prevBill) {
+      const nextTransferred = Math.max(0, clampNonNegInt(prevBill.arrears_transferred) - clampNonNegInt(alloc.amount));
+      const prevTotal = clampNonNegInt(prevBill.total_amount);
+      const prevPaid = clampNonNegInt(prevBill.paid_amount);
+      const nextBal = Math.max(0, prevTotal - prevPaid - nextTransferred);
+      const nextStatus = nextBal === 0 && prevTotal > 0 ? 'Paid' : (prevPaid > 0 ? 'Partial' : 'Unpaid');
+      const nextState = nextBal > 0 && nextTransferred === 0 ? 'CARRIED_FORWARD_OUT' : (nextBal > 0 ? 'PARTIALLY_PAID' : 'PAID_IN_FULL');
+      db.getDb().run(
+        "UPDATE fee_bills SET arrears_transferred=?, balance=?, status=?, fee_status=?, settlement_state=?, settled_by_receipt_id='', settled_in_period='' WHERE id=?",
+        [nextTransferred, nextBal, nextStatus, nextStatus === 'Paid' ? 'Paid' : (prevPaid > 0 ? 'Partial' : 'Full'), nextState, prevBill.id]
+      );
+    }
+    if (alloc.transfer_id) {
+      const tr = db.queryOne('SELECT * FROM carry_forward_transfers WHERE id = ?', [alloc.transfer_id]);
+      if (tr) {
+        const nextSettled = Math.max(0, clampNonNegInt(tr.settled_amount) - clampNonNegInt(alloc.amount));
+        const nextTrStatus = nextSettled === 0 ? 'OPEN' : 'PARTIALLY_SETTLED';
+        db.getDb().run(
+          "UPDATE carry_forward_transfers SET settled_amount=?, status=?, settled_by_receipt_id='', settled_in_period='', updated_at=? WHERE id=?",
+          [nextSettled, nextTrStatus, ts, tr.id]
+        );
+      }
+    }
+    supersedePdfsForScope(db, { admission_no: admNo, month_name: alloc.target_month, session: sess, reason });
+  }
+
+  // 3. Recompute the target bill's paid/balance from active non-reversed bill-linked transactions
+  let bill = tx.bill_id
+    ? db.queryOne('SELECT * FROM fee_bills WHERE id = ?', [Number(tx.bill_id)])
+    : db.queryOne('SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?', [admNo, tx.month_name || '', sess]);
+
+  if (bill) {
+    const sumRow = db.queryOne(
+      "SELECT COALESCE(SUM(amount), 0) as s FROM fee_transactions WHERE admission_no = ? AND month_name = ? AND session = ? AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT' AND COALESCE(paid_status, '') != 'Credit'",
+      [admNo, bill.month_name, sess]
+    );
+    const newPaid = clampNonNegInt(sumRow ? sumRow.s : 0);
+    const total = clampNonNegInt(bill.total_amount);
+    const transferred = clampNonNegInt(bill.arrears_transferred);
+    const newBal = Math.max(0, total - newPaid - transferred);
+    const st = newBal === 0 && total > 0 ? 'Paid' : (newPaid > 0 ? 'Partial' : 'Unpaid');
+    const state = newBal === 0 && total > 0 ? 'PAID_IN_FULL' : (newPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+    db.getDb().run(
+      'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
+      [newPaid, newBal, st, st === 'Paid' ? 'Paid' : (newPaid > 0 ? 'Partial' : 'Full'), state, bill.id]
+    );
+    cascadeArrearsForward(db, admNo, bill.month_name, sess, newBal, actor_id);
+    supersedePdfsForScope(db, { admission_no: admNo, month_name: bill.month_name, session: sess, reason });
+
+    // Keep any persisted voucher_sets status synced with live balance after reversal
+    try {
+      const hasSetsTable = db.queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='voucher_sets'");
+      if (hasSetsTable) {
+        const sets = db.queryAll(
+          "SELECT id, status FROM voucher_sets WHERE admission_no = ? AND session = ? AND status NOT IN ('INCOMPLETE', 'VOID')",
+          [admNo, sess]
+        );
+        for (const sRow of sets) {
+          const nextSetStatus = newBal === 0 && total > 0 ? 'PAID' : (newPaid > 0 ? 'PARTIAL' : 'COMPLETE');
+          db.getDb().run('UPDATE voucher_sets SET status = ?, updated_at = ? WHERE id = ?', [nextSetStatus, ts, sRow.id]);
+        }
+      }
+    } catch {}
+  }
+
+  writeAuditLog(db, {
+    entity_type: 'fee_transaction',
+    entity_id: tx.id,
+    action: 'RECEIPT_REVERSED',
+    actor_id,
+    reason,
+    before_snapshot: tx,
+    after_snapshot: { reversed_tx_id: tx.id, reversal_invoice: revInv, reopened_transfers: cfAllocs.length },
+  });
+
+  return { revInv, reopened: cfAllocs.length };
+}
+
 function reverseReceiptTransaction(db, id, reason = 'Manual receipt reversal', actor_id = 'Admin') {
   ensureLedgerTables(db);
   return db.runBatch(() => {
@@ -458,98 +620,27 @@ function reverseReceiptTransaction(db, id, reason = 'Manual receipt reversal', a
       throw new Error('This receipt has already been reversed.');
     }
 
-    const ts = nowIso();
-    const revAmt = -Math.abs(toInt(tx.amount));
-    const revInv = `REV-${tx.invoice_id || tx.id}`;
-    const admNo = Number(tx.admission_no);
-    const sess = tx.session || '2026-2027';
-
-    // 1. Mark original immutable row as reversed & insert linked REVERSAL entry
-    db.getDb().run('UPDATE fee_transactions SET is_reversed = 1 WHERE id = ?', [tx.id]);
-    db.getDb().run(
-      `INSERT INTO fee_transactions (
-        invoice_id, admission_no, student_name, father_name, class_name, section,
-        mobile, amount, total, balance, payment_method, pay_date, paid_status,
-        received_by, bank_name, cheque_no, note, bill_id, month_name, session,
-        idempotency_key, entry_type, reversed_tx_id, is_reversed, actor_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Reversed', ?, ?, ?, ?, ?, ?, ?, ?, 'REVERSAL', ?, 1, ?)`,
-      [
-        revInv, admNo, tx.student_name || '', tx.father_name || '', tx.class_name || '', tx.section || 'A',
-        tx.mobile || '', revAmt, toInt(tx.total), toInt(tx.total), tx.payment_method || 'Cash',
-        ts.slice(0, 10), actor_id, tx.bank_name || '', tx.cheque_no || '',
-        `REVERSAL of ${tx.invoice_id}: ${reason}`, tx.bill_id || null, tx.month_name || '', sess,
-        `rev:${tx.id}`, tx.id, actor_id,
-      ]
-    );
-
-    // 2. Reopen any carry-forward settlements created by this receipt
-    const cfAllocs = db.queryAll(
-      "SELECT * FROM settlement_allocations WHERE invoice_id = ? AND allocation_type = 'CARRY_FORWARD_SETTLEMENT'",
-      [tx.invoice_id]
-    );
-    for (const alloc of cfAllocs) {
-      const prevBill = db.queryOne('SELECT * FROM fee_bills WHERE id = ?', [alloc.target_bill_id]);
-      if (prevBill) {
-        const nextTransferred = Math.max(0, clampNonNegInt(prevBill.arrears_transferred) - clampNonNegInt(alloc.amount));
-        const prevTotal = clampNonNegInt(prevBill.total_amount);
-        const prevPaid = clampNonNegInt(prevBill.paid_amount);
-        const nextBal = Math.max(0, prevTotal - prevPaid - nextTransferred);
-        const nextStatus = nextBal === 0 && prevTotal > 0 ? 'Paid' : (prevPaid > 0 ? 'Partial' : 'Unpaid');
-        const nextState = nextBal > 0 && nextTransferred === 0 ? 'CARRIED_FORWARD_OUT' : (nextBal > 0 ? 'PARTIALLY_PAID' : 'PAID_IN_FULL');
-        db.getDb().run(
-          "UPDATE fee_bills SET arrears_transferred=?, balance=?, status=?, fee_status=?, settlement_state=?, settled_by_receipt_id='', settled_in_period='' WHERE id=?",
-          [nextTransferred, nextBal, nextStatus, nextStatus, nextState, prevBill.id]
-        );
+    // If reversing a parent multi-month payment (INV-xxx), also reverse its auto-settled child rows (INV-xxx-C*, INV-xxx-ADV) in reverse order
+    const inv = String(tx.invoice_id || '').trim();
+    let totalReversed = 0;
+    let totalReopened = 0;
+    if (inv && !/-C\d+$/.test(inv) && !/-ADV$/.test(inv)) {
+      const children = db.queryAll(
+        "SELECT * FROM fee_transactions WHERE admission_no = ? AND (invoice_id LIKE ? OR invoice_id = ?) AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT' ORDER BY id DESC",
+        [Number(tx.admission_no), `${inv}-C%`, `${inv}-ADV`]
+      );
+      for (const child of children) {
+        const cr = reverseSingleTransactionCore(db, child, `Linked to ${inv}: ${reason}`, actor_id);
+        totalReversed++;
+        totalReopened += cr.reopened;
       }
-      if (alloc.transfer_id) {
-        const tr = db.queryOne('SELECT * FROM carry_forward_transfers WHERE id = ?', [alloc.transfer_id]);
-        if (tr) {
-          const nextSettled = Math.max(0, clampNonNegInt(tr.settled_amount) - clampNonNegInt(alloc.amount));
-          const nextTrStatus = nextSettled === 0 ? 'OPEN' : 'PARTIALLY_SETTLED';
-          db.getDb().run(
-            "UPDATE carry_forward_transfers SET settled_amount=?, status=?, settled_by_receipt_id='', settled_in_period='', updated_at=? WHERE id=?",
-            [nextSettled, nextTrStatus, ts, tr.id]
-          );
-        }
-      }
-      supersedePdfsForScope(db, { admission_no: admNo, month_name: alloc.target_month, session: sess, reason });
     }
 
-    // 3. Recompute the target bill's paid/balance from active non-reversed transactions
-    let bill = tx.bill_id
-      ? db.queryOne('SELECT * FROM fee_bills WHERE id = ?', [Number(tx.bill_id)])
-      : db.queryOne('SELECT * FROM fee_bills WHERE admission_no = ? AND month_name = ? AND session = ?', [admNo, tx.month_name || '', sess]);
+    const mainRes = reverseSingleTransactionCore(db, tx, reason, actor_id);
+    totalReversed++;
+    totalReopened += mainRes.reopened;
 
-    if (bill) {
-      const sumRow = db.queryOne(
-        "SELECT COALESCE(SUM(amount), 0) as s FROM fee_transactions WHERE admission_no = ? AND month_name = ? AND session = ? AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT'",
-        [admNo, bill.month_name, sess]
-      );
-      const newPaid = clampNonNegInt(sumRow ? sumRow.s : 0);
-      const total = clampNonNegInt(bill.total_amount);
-      const transferred = clampNonNegInt(bill.arrears_transferred);
-      const newBal = Math.max(0, total - newPaid - transferred);
-      const st = newBal === 0 && total > 0 ? 'Paid' : (newPaid > 0 ? 'Partial' : 'Unpaid');
-      const state = newBal === 0 && total > 0 ? 'PAID_IN_FULL' : (newPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
-      db.getDb().run(
-        'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
-        [newPaid, newBal, st, st === 'Paid' ? 'Paid' : 'Full', state, bill.id]
-      );
-      cascadeArrearsForward(db, admNo, bill.month_name, sess, newBal, actor_id);
-      supersedePdfsForScope(db, { admission_no: admNo, month_name: bill.month_name, session: sess, reason });
-    }
-
-    writeAuditLog(db, {
-      entity_type: 'fee_transaction',
-      entity_id: tx.id,
-      action: 'RECEIPT_REVERSED',
-      actor_id,
-      reason,
-      before_snapshot: tx,
-      after_snapshot: { reversed_tx_id: tx.id, reversal_invoice: revInv, reopened_transfers: cfAllocs.length },
-    });
-
-    return { reversed: 1, reversal_invoice: revInv, reopened_transfers: cfAllocs.length };
+    return { reversed: totalReversed, reversal_invoice: mainRes.revInv, reopened_transfers: totalReopened };
   });
 }
 
@@ -623,7 +714,7 @@ function editReceiptTransaction(db, { id, amount, payment_method, pay_date, note
     let newBal = Math.max(0, toInt(tx.total) - nextAmount);
     if (bill) {
       const sumRow = db.queryOne(
-        "SELECT COALESCE(SUM(amount), 0) as s FROM fee_transactions WHERE admission_no = ? AND month_name = ? AND session = ? AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT'",
+        "SELECT COALESCE(SUM(amount), 0) as s FROM fee_transactions WHERE admission_no = ? AND month_name = ? AND session = ? AND COALESCE(is_reversed, 0) = 0 AND COALESCE(entry_type, 'PAYMENT') = 'PAYMENT' AND COALESCE(paid_status, '') != 'Credit'",
         [admNo, bill.month_name, sess]
       );
       const newPaid = clampNonNegInt(sumRow ? sumRow.s : 0);
@@ -634,7 +725,7 @@ function editReceiptTransaction(db, { id, amount, payment_method, pay_date, note
       const state = newBal === 0 && total > 0 ? 'PAID_IN_FULL' : (newPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
       db.getDb().run(
         'UPDATE fee_bills SET paid_amount=?, balance=?, status=?, fee_status=?, settlement_state=? WHERE id=?',
-        [newPaid, newBal, st, st === 'Paid' ? 'Paid' : 'Full', state, bill.id]
+        [newPaid, newBal, st, st === 'Paid' ? 'Paid' : (newPaid > 0 ? 'Partial' : 'Full'), state, bill.id]
       );
 
       db.getDb().run(
@@ -833,7 +924,12 @@ function getReconciliationSummary(db, { session = '2026-2027', month_name = '' }
     }
   }
 
-  for (const t of txs) totalCashCollected += clampNonNegInt(t.amount);
+  for (const t of txs) {
+    // Credit-applied bill rows (payment_method='Credit') draw from previously collected advance cash (-ADV);
+    // do not double-count them in cash_bank_collections.
+    if (String(t.payment_method || '').toLowerCase() === 'credit') continue;
+    totalCashCollected += clampNonNegInt(t.amount);
+  }
   for (const tr of transfers) {
     if (tr.status === 'OPEN' || tr.status === 'PARTIALLY_SETTLED') {
       totalOpenCarryOut += Math.max(0, clampNonNegInt(tr.amount) - clampNonNegInt(tr.settled_amount));

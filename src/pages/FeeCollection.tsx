@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Edit3,
+  Layers,
   MessageCircle,
   Printer,
   RefreshCw,
@@ -24,9 +25,12 @@ import { OfficialSignature, useSchoolBranding } from '../components/OfficialSign
 import { StudentPaymentHistoryPrintView } from '../components/StudentPaymentHistoryPrintView';
 import { FamilyFeeReportPrintView } from '../components/FamilyFeeReportPrintView';
 import { FamilyVoucherPaymentModal } from '../components/FamilyVoucherPaymentModal';
+import { CombinedSetPaymentModal } from '../components/CombinedSetPaymentModal';
+import { FindSetReprintModal, SetReprintLaunch } from '../components/FindSetReprintModal';
 import { SiblingLinkerModal } from '../components/SiblingLinkerModal';
 import { buildStudentDocTitle } from '../utils/printTitle';
 import { useEscapeHandler } from '../utils/shortcuts';
+import { getDefaultCurrentMonth } from '../utils/currentMonth';
 
 const DEFAULT_BILL_SETTINGS: FeeBillSettings = {
   bill_heading: 'Fee Bill',
@@ -84,7 +88,7 @@ function calcTotalDue(r: FeeBillDetailedRow): number {
 }
 
 function calcBalance(r: FeeBillDetailedRow): number {
-  return Math.max(0, calcTotalDue(r) - (Number(r.paid_amount) || 0));
+  return Math.max(0, calcTotalDue(r) - (Number(r.paid_amount) || 0) - (Number(r.arrears_transferred) || 0));
 }
 
 type ReceiptData = {
@@ -132,7 +136,7 @@ interface Props {
 export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   const branding = useSchoolBranding();
   const [activeTab, setActiveTab] = useState<'due' | 'received'>('due');
-  const [month, setMonth] = useState('December');
+  const [month, setMonth] = useState(() => getDefaultCurrentMonth());
   const session = branding?.session || '2026-2027';
   const [schoolInfo, setSchoolInfo] = useState({
     school_name: 'Native School For Girls High School',
@@ -170,6 +174,10 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
   const [showSiblingModal, setShowSiblingModal] = useState(false);
   const [showFamilyPayModal, setShowFamilyPayModal] = useState(false);
+  const [showCombinedSetModal, setShowCombinedSetModal] = useState(false);
+  const [showFindSetModal, setShowFindSetModal] = useState(false);
+  const [setReprintOverlay, setSetReprintOverlay] = useState<SetReprintLaunch | null>(null);
+  const [combinedDueInfo, setCombinedDueInfo] = useState<{ label: string; amount: number; months: string[] } | null>(null);
 
   // Tab 2 (Fee Received detail) filters
   const [userFilterMode, setUserFilterMode] = useState<'all' | 'user'>('all');
@@ -331,6 +339,48 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   }, [month]);
 
   useEffect(() => {
+    let active = true;
+    if (!selectedDue || calcBalance(selectedDue) <= 0) {
+      setCombinedDueInfo(null);
+      return;
+    }
+    window.api.getFeePaymentHistory({ admission_no: selectedDue.admission_no, session }).then((hist) => {
+      if (!active || !Array.isArray(hist)) return;
+      const startIdx = hist.findIndex((h) => h.month === month);
+      if (startIdx < 0) {
+        setCombinedDueInfo(null);
+        return;
+      }
+      const consec: typeof hist = [];
+      for (let i = startIdx; i < hist.length; i++) {
+        const h = hist[i];
+        if (h.status === '-' || (Number(h.balance) || 0) <= 0) break;
+        consec.push(h);
+      }
+      if (consec.length < 2) {
+        setCombinedDueInfo(null);
+        return;
+      }
+      const priorArr = Math.max(0, Number(consec[0].arrears) || 0);
+      const ownSum = consec.reduce((s, h) => s + Math.max(0, (Number(h.total) || 0) - (Number(h.arrears) || 0)), 0);
+      const paidSum = consec.reduce((s, h) => s + Math.max(0, Number(h.paid) || 0), 0);
+      const combinedAmt = Math.max(0, priorArr + ownSum - paidSum);
+      if (combinedAmt > calcBalance(selectedDue)) {
+        setCombinedDueInfo({
+          label: consec.map((c) => c.short).join('+'),
+          amount: combinedAmt,
+          months: consec.map((c) => c.month),
+        });
+      } else {
+        setCombinedDueInfo(null);
+      }
+    }).catch(() => {
+      if (active) setCombinedDueInfo(null);
+    });
+    return () => { active = false; };
+  }, [selectedDue?.admission_no, selectedDue?.balance, month, session]);
+
+  useEffect(() => {
     const onTarget = (ev: any) => {
       const adm = Number(ev?.detail?.admission_no || 0);
       if (!adm) return;
@@ -434,7 +484,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
     for (const r of filteredDue) {
       const tot = calcTotalDue(r);
       const paid = Number(r.paid_amount) || 0;
-      const bal = Math.max(0, tot - paid);
+      const bal = calcBalance(r);
       totalDue += tot;
       totalPaid += paid;
       totalBal += bal;
@@ -461,7 +511,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   const billToReceipt = (r: FeeBillDetailedRow, amountOverride?: number, invoiceId = 'PREVIEW'): ReceiptData => {
     const tot = calcTotalDue(r);
     const paid = amountOverride !== undefined ? amountOverride : (Number(r.paid_amount) || 0);
-    const bal = Math.max(0, tot - (Number(r.paid_amount) || 0));
+    const bal = calcBalance(r);
     return {
       invoice_id: invoiceId,
       admission_no: r.admission_no,
@@ -498,7 +548,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
         showToast('Fee bill for this student/month was not found.', 'err');
         return;
       }
-      const rowWithReceiptNo = invoiceNo ? { ...row, bill_no: invoiceNo } : row;
+      const rowWithReceiptNo = invoiceNo ? { ...row, receipt_no: invoiceNo } : row;
       setPrintMode({ kind: 'voucher', printType: type, row: rowWithReceiptNo, month: monthName });
     } catch (err: any) {
       showToast(err?.message || 'Could not open voucher.', 'err');
@@ -673,7 +723,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
       if (dateFrom && (t.pay_date || '') < dateFrom) return false;
       if (dateTo && (t.pay_date || '') > dateTo) return false;
       if (q) {
-        const hay = `${t.admission_no} ${t.student_name} ${t.father_name} ${t.class_name} ${t.invoice_id} ${t.payment_method} ${t.month_name || ''}`.toLowerCase();
+        const hay = `${t.admission_no} ${t.student_name} ${t.father_name} ${t.class_name} ${t.invoice_id} ${t.bill_no || ''} ${t.set_ref || ''} ${t.payment_method} ${t.month_name || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -763,6 +813,27 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
   };
 
   // --- PRINT VIEWS ---
+  if (setReprintOverlay) {
+    return (
+      <FeeBillPrintView
+        printType={setReprintOverlay.printType}
+        month={setReprintOverlay.monthLabel}
+        session={session}
+        schoolName={schoolInfo.school_name}
+        schoolAddress={schoolInfo.address}
+        schoolPhone={schoolInfo.phone}
+        bankAccountNo={bankAccountNo}
+        secondaryBankText={billSettings.secondary_bank_text}
+        expiryDate={billSettings.expiry_date}
+        settings={billSettings}
+        rows={setReprintOverlay.rows}
+        activeRow={setReprintOverlay.rows[0]}
+        bulkRows={setReprintOverlay.rows}
+        isReceipt={Boolean(setReprintOverlay.isReceipt)}
+        onClose={() => setSetReprintOverlay(null)}
+      />
+    );
+  }
   if (printMode && printMode.kind === 'voucher') {
     return (
       <FeeBillPrintView
@@ -1303,6 +1374,22 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
               >
                 <Users className="w-3.5 h-3.5" /> Family Voucher &amp; Pay
               </button>
+              <button
+                type="button"
+                onClick={() => setShowCombinedSetModal(true)}
+                className="px-2.5 py-1 bg-indigo-700 hover:bg-indigo-800 border border-indigo-800 text-white rounded font-bold flex items-center gap-1 text-[11px] shadow-xs"
+                title="Search & Collect Combined / Summer Voucher Set (FIFO oldest-first)"
+              >
+                <Layers className="w-3.5 h-3.5" /> Combined / Summer Pay
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFindSetModal(true)}
+                className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 rounded font-bold flex items-center gap-1 text-[11px]"
+                title="Find Saved Voucher Set / Reprint Snapshot or Current Statement"
+              >
+                <Printer className="w-3.5 h-3.5" /> Find Set / Reprint
+              </button>
               {(familyFilter.trim() || selectedDue) && (
                 <button
                   type="button"
@@ -1345,6 +1432,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                 <thead className="bg-slate-100 sticky top-0 border-b border-slate-400 font-bold text-slate-900">
                   <tr>
                     <th className="border-r border-slate-300 px-2 py-1 text-center">Admission No.</th>
+                    <th className="border-r border-slate-300 px-2 py-1 text-center">Bill No.</th>
                     <th className="border-r border-slate-300 px-2 py-1 text-left">Student's Name</th>
                     <th className="border-r border-slate-300 px-2 py-1 text-left">Class</th>
                     <th className="border-r border-slate-300 px-2 py-1 text-right">Total Due</th>
@@ -1368,6 +1456,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                         className={`cursor-pointer ${isSel ? 'bg-blue-100/80' : 'hover:bg-slate-50'}`}
                       >
                         <td className="border-r border-slate-200 px-2 py-1 text-center font-mono font-bold">{r.admission_no}</td>
+                        <td className="border-r border-slate-200 px-2 py-1 text-center font-mono text-[10.5px] text-slate-700">{r.bill_no || '-'}</td>
                         <td className="border-r border-slate-200 px-2 py-1 font-semibold">{r.name}</td>
                         <td className="border-r border-slate-200 px-2 py-1">{r.class_name} {r.section}</td>
                         <td className="border-r border-slate-200 px-2 py-1 text-right font-mono font-bold text-red-700">{tot.toLocaleString()}</td>
@@ -1397,7 +1486,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                   })}
                   {filteredDue.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-slate-500">
+                      <td colSpan={9} className="py-10 text-center text-slate-500">
                         {dueRows.length === 0
                           ? 'No active students found. Add a student first.'
                           : allUnpaidCount === 0
@@ -1490,6 +1579,16 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                           >
                             Full: {selectedBalance.toLocaleString()}
                           </button>
+                          {combinedDueInfo && (
+                            <button
+                              type="button"
+                              onClick={() => setAmountDue(String(combinedDueInfo.amount))}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 hover:bg-indigo-200 text-indigo-800 font-extrabold"
+                              title={`Collect combined voucher (${combinedDueInfo.months.join(' + ')}) — allocates oldest month first`}
+                            >
+                              {combinedDueInfo.label}: {combinedDueInfo.amount.toLocaleString()}
+                            </button>
+                          )}
                         </span>
                       )}
                     </label>
@@ -1652,6 +1751,10 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                   <div className="px-1.5 py-0.5 truncate"><strong>Mobile:</strong> {selectedDue?.mobile || '-'}</div>
                   <div className="px-1.5 py-0.5 truncate"><strong>Family #:</strong> {selectedDue?.family_no || '-'}</div>
                 </div>
+                <div className="grid grid-cols-2 divide-x divide-slate-200">
+                  <div className="px-1.5 py-0.5 truncate"><strong>Bill No.:</strong> <span className="font-mono">{selectedDue?.bill_no || '-'}</span></div>
+                  <div className="px-1.5 py-0.5 truncate"><strong>Due Date:</strong> <span className="font-mono">{selectedDue?.due_date || '-'}</span></div>
+                </div>
               </div>
 
               <div className="border border-slate-400 rounded divide-y divide-slate-200 text-slate-700 bg-slate-50/70">
@@ -1809,6 +1912,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                   <tr>
                     <th className="border-r border-slate-300 px-1.5 py-1 text-center">Sr.#</th>
                     <th className="border-r border-slate-300 px-1.5 py-1 text-center">Receipt #</th>
+                    <th className="border-r border-slate-300 px-1.5 py-1 text-center">Bill No.</th>
                     <th className="border-r border-slate-300 px-1.5 py-1 text-right">Adm No.</th>
                     <th className="border-r border-slate-300 px-2 py-1 text-left">Student's Name</th>
                     <th className="border-r border-slate-300 px-2 py-1 text-left">Father's Name</th>
@@ -1832,6 +1936,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                     >
                       <td className="border-r border-slate-200 px-1.5 py-1 text-center">{idx + 1}</td>
                       <td className="border-r border-slate-200 px-1.5 py-1 text-center font-mono text-[10px]">{tx.invoice_id}</td>
+                      <td className="border-r border-slate-200 px-1.5 py-1 text-center font-mono text-[10px] text-indigo-800">{tx.bill_no || '-'}</td>
                       <td className="border-r border-slate-200 px-1.5 py-1 text-right font-mono">{tx.admission_no}</td>
                       <td className="border-r border-slate-200 px-2 py-1 font-semibold">{tx.student_name}</td>
                       <td className="border-r border-slate-200 px-2 py-1">{tx.father_name}</td>
@@ -1846,7 +1951,7 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                   ))}
                   {filteredTx.length === 0 && (
                     <tr>
-                      <td colSpan={12} className="py-10 text-center text-slate-400">No received fee transactions match your filters.</td>
+                      <td colSpan={13} className="py-10 text-center text-slate-400">No received fee transactions match your filters.</td>
                     </tr>
                   )}
                 </tbody>
@@ -1920,6 +2025,13 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
                   className="px-2.5 py-1 bg-white hover:bg-emerald-50 disabled:opacity-40 border border-slate-400 rounded flex items-center gap-1 text-emerald-800"
                 >
                   <Printer className="w-3.5 h-3.5" /> Payment History PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFindSetModal(true)}
+                  className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 border border-amber-400 rounded flex items-center gap-1 text-amber-950"
+                >
+                  <Layers className="w-3.5 h-3.5" /> Find Set / Reprint
                 </button>
               </div>
               <div className="flex items-center gap-2">
@@ -2388,6 +2500,33 @@ export const FeeCollection: React.FC<Props> = ({ onBack }) => {
             showToast('Family fee payment recorded!', 'ok');
           }}
           onClose={() => setShowFamilyPayModal(false)}
+        />
+      )}
+      {showCombinedSetModal && (
+        <CombinedSetPaymentModal
+          session={session}
+          initialQuery={selectedDue ? String(selectedDue.admission_no) : ''}
+          receivedBy={branding?.admin_name || 'Admin'}
+          onPaymentComplete={() => {
+            loadAll(selectedAdm);
+            showToast('Combined voucher set payment recorded!', 'ok');
+          }}
+          onOpenReprint={(_setDetail, _mode, _asReceipt) => {
+            setShowCombinedSetModal(false);
+            setShowFindSetModal(true);
+          }}
+          onClose={() => setShowCombinedSetModal(false)}
+        />
+      )}
+      {showFindSetModal && (
+        <FindSetReprintModal
+          session={session}
+          initialAdmissionNo={selectedDue?.admission_no || selectedTx?.admission_no}
+          onLaunchReprint={(payload) => {
+            setShowFindSetModal(false);
+            setSetReprintOverlay(payload);
+          }}
+          onClose={() => setShowFindSetModal(false)}
         />
       )}
     </div>

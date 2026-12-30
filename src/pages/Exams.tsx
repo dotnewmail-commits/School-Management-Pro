@@ -19,6 +19,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { ExamResult, Student } from '../types';
+import { printWithTitle } from '../utils/printTitle';
 import {
   AddSubjectsMaxMarks,
   DatesheetRollNoSlipModule,
@@ -363,8 +364,9 @@ export const Exams: React.FC = () => {
   const overallPct = sumTotal > 0 ? ((sumObt / sumTotal) * 100).toFixed(1) : '0';
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
+    <div className="space-y-5 print:space-y-0">
+      <style>{`@media print { @page { size: A4 portrait; margin: 8mm; } }`}</style>
+      <div className="flex items-center justify-between no-print">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Exams, Marks &amp; Report Cards — {examName}</h1>
           <p className="text-xs text-slate-500">Enter subject-wise marks and print student report cards</p>
@@ -378,7 +380,7 @@ export const Exams: React.FC = () => {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 print:block">
         {/* Entry Form */}
         <form onSubmit={handleAdd} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3.5 h-fit no-print">
           <h2 className="font-bold text-slate-800 text-sm">Enter Subject Marks</h2>
@@ -426,7 +428,7 @@ export const Exams: React.FC = () => {
                     <p className="text-xs text-slate-500">{reportRows[0].student_name} (Adm #{reportRows[0].admission_no}) &bull; {reportRows[0].class_name}</p>
                   </div>
                 </div>
-                <button onClick={() => window.api.printPage()} className="no-print px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs flex items-center gap-1.5">
+                <button onClick={() => printWithTitle(`Report Card - ${reportRows[0].student_name} - ${examName}`)} className="no-print px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs flex items-center gap-1.5">
                   <Printer className="w-3.5 h-3.5" /> Print Card
                 </button>
               </div>

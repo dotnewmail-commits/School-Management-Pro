@@ -409,22 +409,36 @@ function queryOne(sql, params = []) {
   return rows.length > 0 ? rows[0] : null;
 }
 
+let batchDepth = 0;
+
 function runSql(sql, params = []) {
   db.run(sql, params);
-  saveDatabase();
+  if (batchDepth === 0) saveDatabase();
   const lastIdRow = queryOne('SELECT last_insert_rowid() as id');
   return { lastInsertRowid: lastIdRow ? lastIdRow.id : 0 };
 }
 
 function runBatch(fn) {
-  db.run('BEGIN TRANSACTION');
+  const isOuter = batchDepth === 0;
+  const spName = `sp_batch_${batchDepth}`;
+  batchDepth++;
+  db.run(isOuter ? 'BEGIN TRANSACTION' : `SAVEPOINT ${spName}`);
   try {
     const res = fn();
-    db.run('COMMIT');
-    saveDatabase();
+    db.run(isOuter ? 'COMMIT' : `RELEASE SAVEPOINT ${spName}`);
+    batchDepth--;
+    if (isOuter) saveDatabase();
     return res;
   } catch (err) {
-    db.run('ROLLBACK');
+    try {
+      if (isOuter) {
+        db.run('ROLLBACK');
+      } else {
+        db.run(`ROLLBACK TO SAVEPOINT ${spName}`);
+        db.run(`RELEASE SAVEPOINT ${spName}`);
+      }
+    } catch {}
+    batchDepth = Math.max(0, batchDepth - 1);
     throw err;
   }
 }

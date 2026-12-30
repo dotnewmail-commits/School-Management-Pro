@@ -12,7 +12,7 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
-import { printWithTitle, useDocumentPrintTitle } from '../utils/printTitle';
+import { printWithTitle, useDocumentPrintTitle, waitForPrintReady } from '../utils/printTitle';
 import { showToast } from '../utils/toast';
 
 export type PrintPaperSize = 'A4 portrait' | 'A4 landscape' | 'legal portrait' | 'legal landscape';
@@ -41,6 +41,7 @@ interface PageSetupBarProps {
   onBeforePrintOrExport?: () => Promise<void> | void;
   noPageMargin?: boolean;
   extraPrintActions?: React.ReactNode;
+  loading?: boolean;
 }
 
 const ZOOM_OPTIONS = [50, 75, 100, 125, 150, 175, 200, 250];
@@ -74,6 +75,7 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   onBeforePrintOrExport,
   noPageMargin = false,
   extraPrintActions,
+  loading = false,
 }) => {
   const isExternalPaged = typeof externalTotalPages === 'number' && externalTotalPages > 1 && typeof onExternalPageChange === 'function';
   const barRef = useRef<HTMLDivElement>(null);
@@ -419,9 +421,13 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
   };
 
   const handlePrint = async () => {
+    if (loading) {
+      showToast('Please wait for data to finish loading before printing.', 'info');
+      return;
+    }
     await onBeforePrintOrExport?.();
     await bumpPrintVersion('PRINT');
-    printWithTitle(documentTitle);
+    await printWithTitle(documentTitle);
   };
   const handlePrintRef = useRef(handlePrint);
   handlePrintRef.current = handlePrint;
@@ -442,10 +448,11 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
     <>
       <style>{`
         @media print {
-          @page { size: ${paperSize}; margin: ${noPageMargin ? '0' : '4mm'}; }
+          @page { size: ${paperSize}; margin: ${noPageMargin ? '0' : '6mm'}; }
           .print-sheet:not(.voucher-print-sheet) { content-visibility: visible !important; box-shadow: none !important; border: none !important; }
           .print-sheet[data-preview-hidden="true"] { display: block !important; }
           .print-sheet[data-preview-zoomed="true"] { zoom: 1 !important; }
+          .print-sheet tfoot { display: table-row-group; }
         }
         @media screen {
           [data-preview-fullscreen="true"] {
@@ -587,13 +594,15 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           </select>
           <button
             type="button"
-            disabled={savingPdf}
+            disabled={savingPdf || loading}
             onClick={async () => {
+              if (loading) return;
               setSavingPdf(true);
               try {
                 await onBeforePrintOrExport?.();
+                await waitForPrintReady();
                 await bumpPrintVersion('PDF_EXPORT');
-                const res = await window.api.savePdf({ title: documentTitle || title, paperSize, noMargin: noPageMargin });
+                const res = await window.api.savePdf({ title: documentTitle || title, paperSize, noMargin: true });
                 if (res?.browserPrint) {
                   showToast('Select "Save as PDF" as the destination in the print dialog.', 'info');
                 } else if (res && !res.canceled && res.filePath) {
@@ -611,16 +620,18 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           </button>
           <button
             type="button"
-            disabled={savingPdf}
+            disabled={savingPdf || loading}
             onClick={async () => {
+              if (loading) return;
               setSavingPdf(true);
               try {
                 await onBeforePrintOrExport?.();
+                await waitForPrintReady();
                 await bumpPrintVersion('WHATSAPP_PDF');
                 const res = await window.api.exportPdfForWhatsApp({
                   title: documentTitle || title,
                   paperSize,
-                  noMargin: noPageMargin,
+                  noMargin: true,
                   phone: whatsappPhone,
                   text: whatsappText || `Assalam-o-Alaikum, please find attached ${documentTitle || title}.pdf`,
                 });
@@ -648,8 +659,9 @@ export const PageSetupBar: React.FC<PageSetupBarProps> = ({
           {extraPrintActions}
           <button
             onClick={handlePrint}
+            disabled={loading}
             title="Print (Ctrl+P)"
-            className="px-3.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold flex items-center gap-1.5"
+            className="px-3.5 py-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5"
           >
             <Printer className="w-3.5 h-3.5" /> Print ({paperSize})
           </button>

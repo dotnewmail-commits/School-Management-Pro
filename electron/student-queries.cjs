@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const ledger = require('./ledger-service.cjs');
 
 const BIO_COLS = [
   'admission_no', 'sr_no', 'name', 'father_name', 'mother_name', 'class_name', 'section',
@@ -85,12 +86,23 @@ const MONTH_NAMES = [
 ];
 
 function resolveAdmissionMonthName(admDateStr) {
-  const m = String(admDateStr || '').trim().match(/^(\d{4})-(\d{1,2})/);
+  const raw = String(admDateStr || '').trim();
+  let m = raw.match(/^(\d{4})-(\d{1,2})/);
+  if (m) {
+    const idx = Math.max(0, Math.min(11, Number(m[2]) - 1));
+    return MONTH_NAMES[idx];
+  }
+  m = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
   if (m) {
     const idx = Math.max(0, Math.min(11, Number(m[2]) - 1));
     return MONTH_NAMES[idx];
   }
   return MONTH_NAMES[new Date().getMonth()];
+}
+
+function formatDmy(d) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
 }
 
 function syncInitialStudentFeeBill(db, s, isCreate) {
@@ -99,12 +111,18 @@ function syncInitialStudentFeeBill(db, s, isCreate) {
     if (!admNo) return;
     const sess = String(s.session || '2026-2027').trim() || '2026-2027';
     const monthName = resolveAdmissionMonthName(s.adm_date);
-    const tuition = Number(s.monthly_fee) || 0;
+    let defRow = null;
+    try {
+      const dfRows = db.queryAll('SELECT * FROM define_fee');
+      const normCls = String(s.class_name || '').toLowerCase().trim();
+      defRow = dfRows.find((r) => String(r.class_name || '').toLowerCase().trim() === normCls) || null;
+    } catch {}
+    const tuition = Number(s.monthly_fee) > 0 ? Number(s.monthly_fee) : (defRow ? Number(defRow.tuition_fee) || 0 : 0);
     const disc = s.discount_subsidy ? -Math.abs(Number(s.discount_subsidy)) : 0;
     const admFee = Number(s.admission_fee) || 0;
     const examCharges = Number(s.annual_charges) || 0;
     const scienceCharges = Number(s.lab_charges) || 0;
-    const lateFine = Number(s.late_fee_fine) || 0;
+    const lateFine = Number(s.late_fee_fine) || (defRow ? Number(defRow.late_fee_fine) || 0 : 0);
     const totalAmt = Math.max(0, tuition + disc + admFee + examCharges + scienceCharges);
     const payableAfter = Math.max(0, totalAmt + lateFine);
 
@@ -115,9 +133,12 @@ function syncInitialStudentFeeBill(db, s, isCreate) {
 
     if (!existing && isCreate) {
       const now = new Date();
-      const todayIso = now.toISOString().slice(0, 10);
+      const issueStr = formatDmy(now);
       const dueDt = new Date(now.getTime() + 10 * 86400000);
-      const dueIso = dueDt.toISOString().slice(0, 10);
+      const dueStr = formatDmy(dueDt);
+      const expDt = new Date(now.getTime() + 24 * 86400000);
+      const pad = (n) => String(n).padStart(2, '0');
+      const expiryStr = `${pad(expDt.getDate())}-${pad(expDt.getMonth() + 1)}-${expDt.getFullYear()}`;
       const maxBillRow = db.queryOne(
         "SELECT COALESCE(MAX(CAST(bill_no AS INTEGER)), 0) as m FROM fee_bills WHERE bill_no IS NOT NULL AND TRIM(bill_no) != '' AND bill_no NOT GLOB '*[^0-9]*'"
       );
@@ -128,16 +149,21 @@ function syncInitialStudentFeeBill(db, s, isCreate) {
           tuition_fee, other_charges, arrears, discount, total_amount, paid_amount, balance,
           issue_date, due_date, status,
           admission_fee, annual_exam_charges, annual_science_charges, late_fee_fine,
-          payable_after_due, bill_no, family_no, fee_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, 'Unpaid', ?, ?, ?, ?, ?, ?, ?, 'Full')`,
+          payable_after_due, bill_no, family_no, expiry_date, fee_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, 'Unpaid', ?, ?, ?, ?, ?, ?, ?, ?, 'Full')`,
         [
           admNo, s.name || '', s.father_name || '', s.class_name || '', s.section || 'A',
-          monthName, sess, tuition, disc, totalAmt, totalAmt, todayIso, dueIso,
+          monthName, sess, tuition, disc, totalAmt, totalAmt, issueStr, dueStr,
           admFee, examCharges, scienceCharges, lateFine, payableAfter, billNo,
-          s.family_no || String(admNo),
+          s.family_no || String(admNo), expiryStr,
         ]
       );
-    } else if (existing && Number(existing.paid_amount || 0) === 0 && Number(existing.arrears || 0) === 0) {
+    } else if (
+      existing &&
+      Number(existing.paid_amount || 0) === 0 &&
+      Number(existing.arrears_transferred || 0) === 0 &&
+      Number(existing.arrears || 0) === 0
+    ) {
       const nextTotal = Math.max(0, tuition + disc + Number(existing.other_charges || 0) + admFee + examCharges + scienceCharges);
       const nextAfter = Math.max(0, nextTotal + lateFine);
       db.runSql(
@@ -153,6 +179,11 @@ function syncInitialStudentFeeBill(db, s, isCreate) {
           nextTotal, nextAfter, nextTotal, s.family_no || String(admNo), existing.id,
         ]
       );
+      if (Number(existing.balance) !== nextTotal) {
+        try {
+          ledger.cascadeArrearsForward(db, admNo, monthName, sess, nextTotal, 'Admin');
+        } catch {}
+      }
     }
   } catch {
     // Non-fatal if fee_bills table isn't initialized yet

@@ -381,6 +381,34 @@ export const StaffPayrollPage: React.FC<{ isStandaloneWindow?: boolean; onBack?:
     setPdfPreview({ type: 'slips', entries });
   };
 
+  const waitForPayrollPrintAssets = async () => {
+    try {
+      if ((document as any).fonts?.ready) await (document as any).fonts.ready;
+    } catch {}
+    const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('.print-modal-shell img'));
+    await Promise.all(
+      imgs.map((img) => {
+        if (img.complete) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          const done = () => resolve();
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+          setTimeout(done, 1500);
+        });
+      })
+    );
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  };
+
+  const handlePrintPayroll = async () => {
+    await waitForPayrollPrintAssets();
+    if (window.api?.printPage) {
+      await window.api.printPage();
+    } else {
+      window.print();
+    }
+  };
+
   const handleDownloadPDF = async () => {
     const filename =
       pdfPreview?.type === 'directory'
@@ -390,8 +418,9 @@ export const StaffPayrollPage: React.FC<{ isStandaloneWindow?: boolean; onBack?:
           ? `Salary-Slip-${pdfPreview.entries[0].emp.name.replace(/\s+/g, '_')}-${pdfPreview.entries[0].row.month}.pdf`
           : `Salary-Slips-${month}-${pdfPreview.entries.length}-staff.pdf`
         : `Payroll-Sheet-${month}.pdf`;
+    await waitForPayrollPrintAssets();
     if (window.api?.savePdf) {
-      const res = await window.api.savePdf({ title: filename.replace(/\.pdf$/i, ''), paperSize: 'A4 portrait' });
+      const res = await window.api.savePdf({ title: filename.replace(/\.pdf$/i, ''), paperSize: 'A4 portrait', noMargin: true });
       if (res && !res.canceled && res.filePath) flash(`PDF saved: ${res.filePath}`);
     } else {
       window.print();
@@ -1383,6 +1412,7 @@ export const StaffPayrollPage: React.FC<{ isStandaloneWindow?: boolean; onBack?:
       {/* PDF Preview Modal */}
       {pdfPreview && (
         <div className="print-modal-shell fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex flex-col">
+          <style>{`@media print { @page { size: A4 portrait; margin: 8mm; } }`}</style>
           <div className="no-print bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <h3 className="text-[15.5px] font-bold">
@@ -1437,7 +1467,7 @@ export const StaffPayrollPage: React.FC<{ isStandaloneWindow?: boolean; onBack?:
 
             <div className="flex items-center gap-2">
               <button
-                onClick={() => window.print()}
+                onClick={handlePrintPayroll}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-[12.5px] font-medium border border-slate-200 dark:border-slate-700"
               >
                 <Printer className="w-4 h-4" /> Print

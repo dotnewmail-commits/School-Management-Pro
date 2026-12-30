@@ -50,7 +50,8 @@ export const StudentIdCards: React.FC<Props> = ({ onBack }) => {
 
   if (previewOpen) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 print:space-y-0">
+        <style>{`@media print { @page { size: A4 portrait; margin: 8mm; } }`}</style>
         <div className="bg-white rounded-2xl border p-3 flex justify-between no-print">
           <button onClick={() => setPreviewOpen(false)} className="px-4 py-1.5 border rounded-xl text-xs font-semibold flex items-center gap-1"><X className="w-4 h-4" /> Close Preview</button>
           <button
@@ -95,8 +96,8 @@ export const StudentIdCards: React.FC<Props> = ({ onBack }) => {
   }
 
   return (
-    <div className="space-y-4 h-full flex flex-col">
-      <div className="bg-white rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4 h-full flex flex-col print:h-auto print:block">
+      <div className="bg-white rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 no-print">
         <div>
           <h1 className="text-lg font-bold text-slate-900">STUDENT ID CARD — Students Cards</h1>
           <p className="text-xs text-slate-500">Select students and card background template to print</p>
@@ -112,15 +113,15 @@ export const StudentIdCards: React.FC<Props> = ({ onBack }) => {
         </div>
       </div>
 
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 min-h-0">
-        <div className="lg:col-span-3 bg-white rounded-2xl border overflow-auto">
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 min-h-0 print:block">
+        <div className="lg:col-span-3 bg-white rounded-2xl border overflow-auto print:overflow-visible print:border-0">
           <table className="w-full text-xs text-left">
-            <thead className="bg-slate-100 uppercase border-b sticky top-0">
+            <thead className="bg-slate-100 uppercase border-b sticky top-0 print:static">
               <tr>
                 <th className="py-2 px-3">Adm No.</th>
                 <th className="py-2 px-3">Student's Name</th>
                 <th className="py-2 px-3">Father's Name</th>
-                <th className="py-2 px-3 text-center">Print</th>
+                <th className="py-2 px-3 text-center no-print">Print</th>
                 <th className="py-2 px-3">Class</th>
                 <th className="py-2 px-3">Address</th>
               </tr>
@@ -131,7 +132,7 @@ export const StudentIdCards: React.FC<Props> = ({ onBack }) => {
                   <td className="py-1.5 px-3 font-mono font-bold text-blue-700">{s.admission_no}</td>
                   <td className="py-1.5 px-3 font-semibold">{s.name}</td>
                   <td className="py-1.5 px-3 text-slate-600">{s.father_name}</td>
-                  <td className="py-1.5 px-3 text-center">
+                  <td className="py-1.5 px-3 text-center no-print">
                     <input type="checkbox" checked={!!selectedIds[s.id]} onChange={(e) => setSelectedIds({ ...selectedIds, [s.id]: e.target.checked })} />
                   </td>
                   <td className="py-1.5 px-3">{s.class_name}</td>
@@ -142,7 +143,7 @@ export const StudentIdCards: React.FC<Props> = ({ onBack }) => {
           </table>
         </div>
 
-        <div className="bg-white rounded-2xl border p-4 flex flex-col justify-between">
+        <div className="bg-white rounded-2xl border p-4 flex flex-col justify-between no-print">
           <div className="space-y-3">
             <div className="text-xs font-bold text-center text-slate-700">Select card background</div>
             <div className="grid grid-cols-2 gap-1.5">
