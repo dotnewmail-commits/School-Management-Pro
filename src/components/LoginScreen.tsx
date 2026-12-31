@@ -234,6 +234,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
     switch (usbInfo?.status) {
       case 'registered_usb_detected':
         return <span className="text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full font-bold">Registered USB Connected ({usbInfo.drive?.driveLetter})</span>;
+      case 'adoptable_usb_detected':
+        return <span className="text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-full font-bold">School USB Found ({usbInfo.drive?.driveLetter}) — Adopt</span>;
+      case 'usb_id_mismatch':
+        return <span className="text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full font-bold">USB ID Mismatch ({usbInfo.drive?.driveLetter})</span>;
       case 'usb_revoked':
         return <span className="text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full font-bold">Revoked / Old USB</span>;
       case 'backup_folder_missing':
@@ -267,7 +271,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
         <div className="p-6 space-y-4 text-xs">
           {/* Status Summary Strip */}
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-            <div><span className="text-slate-500 font-semibold">Registered USB:</span> <span className="font-mono font-bold text-slate-800">{authStatus?.syncState?.usbRegistrationId ? authStatus.syncState.usbRegistrationId.slice(0, 14) : 'Not registered'}</span></div>
+            <div><span className="text-slate-500 font-semibold">Registered USB:</span> <span className="font-mono font-bold text-slate-800">{(authStatus?.syncState?.usbRegistrationId || usbInfo?.usbIdentity?.usbRegistrationId) ? (authStatus?.syncState?.usbRegistrationId || usbInfo?.usbIdentity?.usbRegistrationId).slice(0, 18) : 'Not registered'}</span></div>
             <div><span className="text-slate-500 font-semibold">Backup Folder:</span> <span className="font-mono text-slate-700">{usbInfo?.folderPath || authStatus?.syncState?.usbRelativeFolder || '—'}</span></div>
             <div><span className="text-slate-500 font-semibold">Local DB:</span> <span className="text-emerald-700 font-bold">{authStatus?.dbPath ? 'Ready (Internal SQLite)' : 'Initializing'}</span></div>
             <div><span className="text-slate-500 font-semibold">Last Sync:</span> <span className="text-slate-700">{authStatus?.syncState?.lastSyncAt ? new Date(authStatus.syncState.lastSyncAt).toLocaleString() : 'Never'}</span></div>
@@ -354,6 +358,56 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
                 Save Administrator Account &amp; Continue
               </button>
             </form>
+          )}
+
+          {mode === 'login' && (usbInfo?.status === 'adoptable_usb_detected' || usbInfo?.status === 'usb_id_mismatch') && (
+            <div className="p-3 bg-sky-50 border border-sky-300 rounded-xl space-y-2">
+              <div className="font-bold text-sky-900">
+                {usbInfo.status === 'usb_id_mismatch'
+                  ? 'USB Registration ID Mismatch Detected'
+                  : 'Existing Registered School USB Detected'}
+              </div>
+              <p className="text-[11px] text-sky-900">
+                {usbInfo.status === 'usb_id_mismatch'
+                  ? `This PC expects ${usbInfo.localRegistrationId}, but the connected USB has permanent ID ${usbInfo.usbIdentity?.usbRegistrationId}. Enter your recovery password to adopt this USB without overwriting either database.`
+                  : `USB ID: ${usbInfo.usbIdentity?.usbRegistrationId} (${usbInfo.usbIdentity?.schoolName || 'School'}). Enter your backup recovery password to remember this USB on this computer.`}
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={recoveryPass}
+                  onChange={(e) => setRecoveryPass(e.target.value)}
+                  placeholder="Backup Recovery Password"
+                  className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg bg-white"
+                />
+                <button
+                  type="button"
+                  disabled={submitting || !recoveryPass}
+                  onClick={async () => {
+                    setError('');
+                    setSubmitting(true);
+                    try {
+                      const res = await window.api.usbSyncAdoptUsb({
+                        driveRoot: usbInfo.drive?.rootPath,
+                        folderPath: usbInfo.folderPath,
+                        recoveryPassword: recoveryPass,
+                        operator: username || 'Admin',
+                      });
+                      setRecoveryPass('');
+                      setInfoMsg(res?.message || 'USB adopted on this computer.');
+                      await refreshStatusAndUsb();
+                    } catch (err: any) {
+                      setError(err?.message || 'Could not adopt USB.');
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-lg font-bold"
+                >
+                  Verify &amp; Adopt USB
+                </button>
+              </div>
+            </div>
           )}
 
           {mode === 'login' && (

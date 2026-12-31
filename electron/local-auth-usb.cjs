@@ -491,53 +491,95 @@ async function detectAndVerifyRegisteredUsb(userDataDir, dataDir) {
   if (drives.length === 0) {
     return { status: 'usb_not_connected', drives: [], syncState };
   }
+
+  // Always scan removable drives for existing USB_Identity.json first (never rely on drive letter)
+  const allCandidates = [];
+  for (const drive of drives) {
+    const found = findUsbFolderCandidates(drive.rootPath, syncState.usbRelativeFolder, '');
+    for (const cand of found) {
+      if (cand.usbIdentity?.usbRegistrationId) {
+        allCandidates.push({ drive, ...cand });
+      }
+    }
+  }
+
+  // On a new computer without a local usbRegistrationId yet, present the USB's permanent ID for adoption
   if (!syncState.usbRegistrationId) {
+    if (allCandidates.length > 0) {
+      const first = allCandidates[0];
+      return {
+        status: 'adoptable_usb_detected',
+        message: 'Registered school USB detected. Enter your backup recovery password to adopt this USB on this computer.',
+        drive: first.drive,
+        folderPath: first.folderPath,
+        relativeFolder: first.relativeFolder,
+        usbIdentity: first.usbIdentity,
+        manifest: first.manifest,
+        candidates: allCandidates,
+        drives,
+        syncState,
+      };
+    }
     return { status: 'usb_not_registered', drives, syncState };
   }
 
-  for (const drive of drives) {
-    const found = findUsbFolderCandidates(drive.rootPath, syncState.usbRelativeFolder, syncState.schoolId);
-    for (const cand of found) {
-      const uid = cand.usbIdentity;
-      if (!uid) continue;
-      if (uid.usbRegistrationId === syncState.usbRegistrationId && uid.schoolId === syncState.schoolId) {
-        if (Number(uid.registrationGeneration || 1) < Number(syncState.minAcceptedGeneration || 1)) {
-          return {
-            status: 'usb_revoked',
-            message: 'This USB is no longer registered as the active backup device for this school.',
-            drive,
-            folderPath: cand.folderPath,
-            drives,
-            syncState,
-          };
-        }
-        // Auto-update moved/renamed folder relative path
-        if (cand.relativeFolder !== syncState.usbRelativeFolder) {
-          syncState.usbRelativeFolder = cand.relativeFolder;
-          saveSyncState(dataDir, syncState);
-        }
-        return {
-          status: 'registered_usb_detected',
-          drive,
-          folderPath: cand.folderPath,
-          relativeFolder: cand.relativeFolder,
-          usbIdentity: uid,
-          manifest: cand.manifest,
-          drives,
-          syncState,
-        };
-      }
-      if (uid.schoolId === syncState.schoolId && Number(uid.registrationGeneration || 1) < Number(syncState.minAcceptedGeneration || 1)) {
+  for (const cand of allCandidates) {
+    const uid = cand.usbIdentity;
+    if (uid.usbRegistrationId === syncState.usbRegistrationId && uid.schoolId === syncState.schoolId) {
+      if (Number(uid.registrationGeneration || 1) < Number(syncState.minAcceptedGeneration || 1)) {
         return {
           status: 'usb_revoked',
           message: 'This USB is no longer registered as the active backup device for this school.',
-          drive,
+          drive: cand.drive,
           folderPath: cand.folderPath,
           drives,
           syncState,
         };
       }
+      if (cand.relativeFolder !== syncState.usbRelativeFolder) {
+        syncState.usbRelativeFolder = cand.relativeFolder;
+        saveSyncState(dataDir, syncState);
+      }
+      return {
+        status: 'registered_usb_detected',
+        drive: cand.drive,
+        folderPath: cand.folderPath,
+        relativeFolder: cand.relativeFolder,
+        usbIdentity: uid,
+        manifest: cand.manifest,
+        drives,
+        syncState,
+      };
     }
+  }
+
+  // Check for same-school USB with different registration ID (revoked old USB or mismatch between computers)
+  const sameSchool = allCandidates.find((c) => c.usbIdentity?.schoolId === syncState.schoolId);
+  if (sameSchool) {
+    const uid = sameSchool.usbIdentity;
+    if (Number(uid.registrationGeneration || 1) < Number(syncState.minAcceptedGeneration || 1)) {
+      return {
+        status: 'usb_revoked',
+        message: 'This USB is no longer registered as the active backup device for this school.',
+        drive: sameSchool.drive,
+        folderPath: sameSchool.folderPath,
+        usbIdentity: uid,
+        drives,
+        syncState,
+      };
+    }
+    return {
+      status: 'usb_id_mismatch',
+      message: `USB registration ID mismatch (This PC expects ${syncState.usbRegistrationId}, connected USB has ${uid.usbRegistrationId}). Administrator review required before syncing.`,
+      localRegistrationId: syncState.usbRegistrationId,
+      drive: sameSchool.drive,
+      folderPath: sameSchool.folderPath,
+      relativeFolder: sameSchool.relativeFolder,
+      usbIdentity: uid,
+      manifest: sameSchool.manifest,
+      drives,
+      syncState,
+    };
   }
 
   // Registered USB connected, check if folder was deleted
@@ -552,7 +594,7 @@ async function detectAndVerifyRegisteredUsb(userDataDir, dataDir) {
     };
   }
 
-  return { status: 'unknown_usb_detected', drives, syncState };
+  return { status: 'unknown_usb_detected', candidates: allCandidates, drives, syncState };
 }
 
 function compareRevisions(localSync, remoteManifest) {
@@ -703,6 +745,24 @@ async function performUsbRestore({ db, userDataDir, backupFilePath, recoveryPass
 
   const nowIso = new Date().toISOString();
   const curSync = loadSyncState(dataDir);
+
+  // Locate USB_Identity.json near backupFilePath so this PC remembers the USB's permanent registration ID
+  let usbIdentity = null;
+  let inferredRelFolder = curSync.usbRelativeFolder;
+  try {
+    const parent1 = path.dirname(backupFilePath);
+    const parent2 = path.dirname(parent1);
+    const parent3 = path.dirname(parent2);
+    for (const candidateDir of [parent1, parent2, parent3]) {
+      const idPath = path.join(candidateDir, USB_IDENTITY_FILE);
+      if (fs.existsSync(idPath)) {
+        usbIdentity = JSON.parse(fs.readFileSync(idPath, 'utf8'));
+        const root = path.parse(candidateDir).root;
+        inferredRelFolder = path.relative(root, candidateDir) || curSync.usbRelativeFolder;
+        break;
+      }
+    }
+  } catch {}
   const logEntry = {
     at: nowIso,
     direction: 'import_from_usb',
@@ -727,9 +787,10 @@ async function performUsbRestore({ db, userDataDir, backupFilePath, recoveryPass
     lastSyncedRevisionId: metadata.revisionId || curSync.revisionId,
     ancestry: Array.isArray(metadata.ancestry) ? metadata.ancestry : curSync.ancestry,
     revisionCounter: Number(metadata.revisionCounter || curSync.revisionCounter || 1),
-    registrationGeneration: Number(metadata.registrationGeneration || curSync.registrationGeneration || 1),
-    minAcceptedGeneration: Math.max(Number(curSync.minAcceptedGeneration || 1), Number(metadata.registrationGeneration || 1)),
-    usbRegistrationId: metadata.usbRegistrationId || curSync.usbRegistrationId,
+    registrationGeneration: Number(usbIdentity?.registrationGeneration || metadata.registrationGeneration || curSync.registrationGeneration || 1),
+    minAcceptedGeneration: Math.max(Number(curSync.minAcceptedGeneration || 1), Number(usbIdentity?.registrationGeneration || metadata.registrationGeneration || 1)),
+    usbRegistrationId: usbIdentity?.usbRegistrationId || metadata.usbRegistrationId || curSync.usbRegistrationId,
+    usbRelativeFolder: inferredRelFolder || curSync.usbRelativeFolder,
     lastRestoreAt: nowIso,
     lastSyncAt: nowIso,
     lastDbSha256: metadata.dbSha256 || crypto.createHash('sha256').update(dbBuffer).digest('hex'),
@@ -740,7 +801,94 @@ async function performUsbRestore({ db, userDataDir, backupFilePath, recoveryPass
   return { ok: true, metadata, syncState: nextSync, ...out };
 }
 
+function adoptExistingUsb({ db, userDataDir, safeStorage, driveRoot, folderPath, recoveryPassword, rememberRecovery = true, operator = 'Admin' }) {
+  const idPath = path.join(folderPath, USB_IDENTITY_FILE);
+  if (!fs.existsSync(idPath)) {
+    throw new Error('USB_Identity.json not found in the selected folder.');
+  }
+  const usbIdentity = JSON.parse(fs.readFileSync(idPath, 'utf8'));
+  if (!usbIdentity?.usbRegistrationId) {
+    throw new Error('Invalid USB_Identity.json: missing usbRegistrationId.');
+  }
+
+  // Verify encrypted backup with recoveryPassword if Latest backup exists on the USB
+  const latestEnc = path.join(folderPath, LATEST_REL_PATH);
+  if (fs.existsSync(latestEnc)) {
+    const encBuf = fs.readFileSync(latestEnc);
+    const dec = decryptBackupPackage(encBuf, recoveryPassword);
+    if (usbIdentity.schoolId && dec.metadata?.schoolId && dec.metadata.schoolId !== usbIdentity.schoolId) {
+      throw new Error('Backup school identity does not match USB_Identity.json.');
+    }
+  } else if (!recoveryPassword || String(recoveryPassword).length < 4) {
+    throw new Error('Backup recovery password (min 4 characters) is required.');
+  }
+
+  const dbPath = db.getDbPath();
+  const dataDir = path.dirname(dbPath);
+  const curSync = loadSyncState(dataDir);
+  const effectiveRoot = driveRoot || path.parse(folderPath).root;
+  const relFolder = path.relative(effectiveRoot, folderPath) || 'SchoolManagementPro';
+
+  const nextSync = {
+    ...curSync,
+    schoolId: usbIdentity.schoolId || curSync.schoolId,
+    schoolName: usbIdentity.schoolName || curSync.schoolName,
+    dbId: usbIdentity.dbId || curSync.dbId,
+    usbRegistrationId: usbIdentity.usbRegistrationId,
+    registrationGeneration: Number(usbIdentity.registrationGeneration || 1),
+    minAcceptedGeneration: Math.max(Number(curSync.minAcceptedGeneration || 1), Number(usbIdentity.registrationGeneration || 1)),
+    usbRelativeFolder: relFolder,
+  };
+  saveSyncState(dataDir, nextSync);
+
+  const profCfg = loadProfilesConfig(userDataDir);
+  const sId = nextSync.schoolId;
+  profCfg.activeSchoolId = sId;
+  profCfg.schools[sId] = {
+    ...(profCfg.schools[sId] || {}),
+    schoolId: sId,
+    schoolName: nextSync.schoolName,
+    dataRoot: path.dirname(dataDir),
+    recoveryHash: hashPassword(recoveryPassword),
+    recoveryEnc: rememberRecovery ? protectLocalSecret(recoveryPassword, safeStorage) : '',
+  };
+  saveProfilesConfig(userDataDir, profCfg);
+
+  logAuthAudit(db, {
+    eventType: 'usb_adopted',
+    username: operator,
+    schoolId: sId,
+    computerId: getComputerId(userDataDir),
+    usbId: usbIdentity.usbRegistrationId,
+    status: 'ok',
+    details: `Adopted permanent USB ID ${usbIdentity.usbRegistrationId} (Gen ${nextSync.registrationGeneration}) at ${relFolder}`,
+  });
+
+  return {
+    ok: true,
+    adopted: true,
+    usbIdentity,
+    syncState: nextSync,
+    message: `Adopted existing USB (${usbIdentity.usbRegistrationId}) without changing its registration ID.`,
+  };
+}
+
 function registerUsbDevice({ db, userDataDir, safeStorage, driveRoot, folderPath, recoveryPassword, rememberRecovery = true, isReplacement = false, operator = 'Admin' }) {
+  // Never generate a new USB ID if USB_Identity.json already exists and this is NOT an explicit replacement
+  const existingIdPath = path.join(folderPath, USB_IDENTITY_FILE);
+  if (!isReplacement && fs.existsSync(existingIdPath)) {
+    return adoptExistingUsb({
+      db,
+      userDataDir,
+      safeStorage,
+      driveRoot,
+      folderPath,
+      recoveryPassword,
+      rememberRecovery,
+      operator,
+    });
+  }
+
   const dbPath = db.getDbPath();
   const dataDir = path.dirname(dbPath);
   const curSync = loadSyncState(dataDir);
@@ -843,5 +991,6 @@ module.exports = {
   compareRevisions,
   performUsbBackup,
   performUsbRestore,
+  adoptExistingUsb,
   registerUsbDevice,
 };

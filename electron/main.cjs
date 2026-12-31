@@ -1093,6 +1093,20 @@ function registerIpcHandlers() {
     return { canceled: false, filePath: res.filePaths[0] };
   });
 
+  ipcMain.handle('usbSync:adoptUsb', (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    return localAuthUsb.adoptExistingUsb({
+      db,
+      userDataDir,
+      safeStorage,
+      driveRoot: payload?.driveRoot || path.parse(payload?.folderPath || '').root,
+      folderPath: payload?.folderPath || '',
+      recoveryPassword: payload?.recoveryPassword || '',
+      rememberRecovery: payload?.rememberRecovery !== false,
+      operator: payload?.operator || 'Admin',
+    });
+  });
+
   ipcMain.handle('usbSync:registerUsb', (_event, payload = {}) => {
     const userDataDir = app.getPath('userData');
     return localAuthUsb.registerUsbDevice({

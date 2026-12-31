@@ -111,7 +111,38 @@ async function runTests() {
   assert.strictEqual(usbAuth.compareRevisions({ ...localSync, revisionId: 'rev-3-ccc', ancestry: ['rev-1', 'rev-2-aaa', 'rev-3-ccc'], hasLocalChanges: true, lastDbSha256: 'sha3c' }, { revisionId: 'rev-2-aaa', dbSha256: 'sha2' }).relation, 'local_newer');
   assert.strictEqual(usbAuth.compareRevisions({ ...localSync, revisionId: 'rev-3-ccc', ancestry: ['rev-1', 'rev-2-aaa', 'rev-3-ccc'], hasLocalChanges: true, lastDbSha256: 'sha3c' }, { revisionId: 'rev-3-bbb', parentRevisionId: 'rev-2-aaa', ancestry: ['rev-1', 'rev-2-aaa', 'rev-3-bbb'], dbSha256: 'sha3b' }).relation, 'conflict');
 
-  // 5. USB replacement increments generation & invalidates old USB
+  // 4b. Same physical USB connected to Computer B (different drive letter G:, fresh local PC state) retains exact same USB Registration ID
+  const homePcDir = path.join(tmpRoot, 'HomePC');
+  const homeUserData = path.join(tmpRoot, 'HomeUserData');
+  fs.mkdirSync(homeUserData, { recursive: true });
+  const dbHome = require('../electron/db.cjs');
+  await dbHome.initDatabase(homePcDir);
+  // Wrong recovery password must NOT adopt
+  assert.throws(() => usbAuth.adoptExistingUsb({
+    db: dbHome,
+    userDataDir: homeUserData,
+    safeStorage,
+    driveRoot: usbDriveRoot,
+    folderPath: renamedFolder,
+    recoveryPassword: 'WrongPassword',
+  }), /Incorrect backup recovery password/);
+
+  // Registering/adopting without isReplacement preserves exact USB ID from USB_Identity.json
+  const adoptRes = usbAuth.registerUsbDevice({
+    db: dbHome,
+    userDataDir: homeUserData,
+    safeStorage,
+    driveRoot: usbDriveRoot,
+    folderPath: renamedFolder,
+    recoveryPassword: 'RecoverySecret99',
+    isReplacement: false,
+    operator: 'admin',
+  });
+  assert.strictEqual(adoptRes.adopted, true);
+  assert.strictEqual(adoptRes.usbIdentity.usbRegistrationId, regRes.usbIdentity.usbRegistrationId, 'USB Registration ID must remain identical across computers');
+  assert.strictEqual(adoptRes.syncState.usbRegistrationId, regRes.usbIdentity.usbRegistrationId);
+
+  // 5. Explicit USB replacement increments generation & invalidates old USB
   const usb2Folder = path.join(tmpRoot, 'UsbDriveG', 'SchoolManagementPro');
   const repRes = usbAuth.registerUsbDevice({
     db: dbMod,

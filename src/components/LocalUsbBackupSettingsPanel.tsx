@@ -16,6 +16,7 @@ export const LocalUsbBackupSettingsPanel: React.FC = () => {
   const [regFolder, setRegFolder] = useState('');
   const [regRoot, setRegRoot] = useState('');
   const [regRecoveryPass, setRegRecoveryPass] = useState('');
+  const [explicitReplace, setExplicitReplace] = useState(false);
 
   // New user form
   const [newUser, setNewUser] = useState({ username: '', displayName: '', role: 'staff' as 'admin' | 'staff', password: '' });
@@ -113,7 +114,7 @@ export const LocalUsbBackupSettingsPanel: React.FC = () => {
         driveRoot: regRoot,
         folderPath: regFolder,
         recoveryPassword: regRecoveryPass,
-        isReplacement: Boolean(syncState.usbRegistrationId),
+        isReplacement: explicitReplace,
       });
       setShowRegModal(false);
       setRegRecoveryPass('');
@@ -235,6 +236,12 @@ export const LocalUsbBackupSettingsPanel: React.FC = () => {
               <span className="font-mono text-[11px] text-slate-700 truncate">{regFolder || 'No folder selected'}</span>
             </div>
             <input required type="password" value={regRecoveryPass} onChange={(e) => setRegRecoveryPass(e.target.value)} placeholder="Backup Recovery Password (AES-256-GCM)" className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white" />
+            {syncState.usbRegistrationId && (
+              <label className="flex items-center gap-2 text-[11px] text-amber-900 font-semibold cursor-pointer">
+                <input type="checkbox" checked={explicitReplace} onChange={(e) => setExplicitReplace(e.target.checked)} />
+                <span>Generate a new USB Registration ID (only check this if replacing a lost/damaged USB)</span>
+              </label>
+            )}
             <div className="flex gap-2">
               <button type="submit" disabled={busy} className="px-4 py-1.5 bg-sky-600 text-white rounded-lg font-bold">Register USB &amp; Create Encrypted Backup</button>
               <button type="button" onClick={() => setShowRegModal(false)} className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold">Cancel</button>

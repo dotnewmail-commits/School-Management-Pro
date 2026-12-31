@@ -812,6 +812,7 @@ declare global {
       usbSyncDetect: () => Promise<any>;
       usbSyncChooseFolder: () => Promise<{ canceled?: boolean; folderPath?: string; driveRoot?: string }>;
       usbSyncChooseBackupFile: () => Promise<{ canceled?: boolean; filePath?: string }>;
+      usbSyncAdoptUsb: (payload: { driveRoot?: string; folderPath: string; recoveryPassword: string; rememberRecovery?: boolean; operator?: string }) => Promise<any>;
       usbSyncRegisterUsb: (payload: { driveRoot?: string; folderPath: string; recoveryPassword: string; rememberRecovery?: boolean; isReplacement?: boolean; operator?: string }) => Promise<any>;
       usbSyncBackupNow: (payload?: { folderPath?: string; recoveryPassword?: string; backupType?: string; operator?: string }) => Promise<any>;
       usbSyncSyncNow: (payload?: { recoveryPassword?: string; resolution?: 'use_usb' | 'use_local'; operator?: string }) => Promise<any>;

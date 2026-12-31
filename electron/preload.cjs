@@ -184,6 +184,7 @@ contextBridge.exposeInMainWorld('api', {
   usbSyncDetect: () => ipcRenderer.invoke('usbSync:detect'),
   usbSyncChooseFolder: () => ipcRenderer.invoke('usbSync:chooseFolder'),
   usbSyncChooseBackupFile: () => ipcRenderer.invoke('usbSync:chooseBackupFile'),
+  usbSyncAdoptUsb: (payload) => ipcRenderer.invoke('usbSync:adoptUsb', payload),
   usbSyncRegisterUsb: (payload) => ipcRenderer.invoke('usbSync:registerUsb', payload),
   usbSyncBackupNow: (payload) => ipcRenderer.invoke('usbSync:backupNow', payload),
   usbSyncSyncNow: (payload) => ipcRenderer.invoke('usbSync:syncNow', payload),
