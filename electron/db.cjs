@@ -132,6 +132,45 @@ function atomicWriteBuffer(targetPath, buffer) {
   }
 }
 
+function ensureBaseSchemaFromTemplate(SQL) {
+  if (!db) return;
+  try {
+    const res = db.exec("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='school_settings'");
+    const count = res?.[0]?.values?.[0]?.[0] || 0;
+    if (count > 0) return;
+
+    const candidates = [
+      process.resourcesPath ? path.join(process.resourcesPath, 'data', 'school.db') : null,
+      path.join(__dirname, '..', 'data', 'school.db'),
+    ].filter(Boolean);
+
+    for (const tplPath of candidates) {
+      if (fs.existsSync(tplPath) && path.resolve(tplPath) !== path.resolve(dbPath)) {
+        try {
+          const tplBuf = fs.readFileSync(tplPath);
+          if (tplBuf.length > 0) {
+            const tplDb = new SQL.Database(tplBuf);
+            const ddlRes = tplDb.exec("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2 WHEN 'view' THEN 3 ELSE 4 END");
+            const stmts = (ddlRes?.[0]?.values || []).map((r) => r[0]).filter(Boolean);
+            tplDb.close();
+            for (const sql of stmts) {
+              try { db.run(sql); } catch {}
+            }
+            try {
+              db.run("INSERT OR IGNORE INTO school_settings (id, school_name, session) VALUES (1, 'School Management Pro', '2026-2027')");
+            } catch {}
+            saveDatabase(true);
+            console.log('[DB] Initialized empty database schema from template:', tplPath);
+            return;
+          }
+        } catch {}
+      }
+    }
+  } catch (err) {
+    console.warn('[DB] ensureBaseSchemaFromTemplate warning:', err?.message || err);
+  }
+}
+
 async function initDatabase(appPath) {
   dbPath = path.join(appPath, 'data', 'school.db');
   const wasmPath = path.join(path.dirname(require.resolve('sql.js')), 'sql-wasm.wasm');
@@ -142,6 +181,7 @@ async function initDatabase(appPath) {
       const fileBuffer = fs.readFileSync(dbPath);
       if (fileBuffer.length > 0) {
         db = new SQL.Database(fileBuffer);
+        ensureBaseSchemaFromTemplate(SQL);
         return db;
       }
     } catch (err) {
@@ -161,6 +201,7 @@ async function initDatabase(appPath) {
         if (buf.length > 0) {
           db = new SQL.Database(buf);
           atomicWriteBuffer(dbPath, buf);
+          ensureBaseSchemaFromTemplate(SQL);
           console.warn('[DB] Recovered school.db from daily backup:', f);
           return db;
         }
@@ -169,6 +210,7 @@ async function initDatabase(appPath) {
   }
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   db = new SQL.Database();
+  ensureBaseSchemaFromTemplate(SQL);
   return db;
 }
 

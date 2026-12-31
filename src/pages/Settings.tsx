@@ -240,7 +240,13 @@ export const Settings: React.FC = () => {
     }
   };
 
-  if (!settings) return null;
+  if (!settings) {
+    return (
+      <div className="p-6 text-sm text-slate-600 flex items-center gap-2">
+        <RefreshCw className="w-4 h-4 animate-spin text-sky-600" /> Loading settings...
+      </div>
+    );
+  }
 
   const assetBoxes: {
     field: 'logo_data' | 'principal_sig_data' | 'accountant_sig_data' | 'stamp_data';
