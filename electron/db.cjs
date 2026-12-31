@@ -157,6 +157,7 @@ function ensureBaseSchemaFromTemplate(SQL) {
               try { db.run(sql); } catch {}
             }
             try {
+              db.run("PRAGMA journal_mode = DELETE;");
               db.run("INSERT OR IGNORE INTO school_settings (id, school_name, session) VALUES (1, 'School Management Pro', '2026-2027')");
             } catch {}
             saveDatabase(true);
@@ -216,9 +217,19 @@ async function initDatabase(appPath) {
 
 function saveDatabase(forceDaily = false) {
   if (!db || !dbPath) return;
-  const data = db.export();
-  const buffer = Buffer.from(data);
-  atomicWriteBuffer(dbPath, buffer);
+  let buffer;
+  try {
+    const data = db.export();
+    buffer = Buffer.from(data);
+    atomicWriteBuffer(dbPath, buffer);
+  } catch (exportErr) {
+    console.warn('[DB] db.export() warning:', exportErr?.message || exportErr);
+    if (fs.existsSync(dbPath)) {
+      buffer = fs.readFileSync(dbPath);
+    } else {
+      return;
+    }
+  }
 
   const now = Date.now();
   if (forceDaily || now - lastDailyWriteMs >= 2000) {
