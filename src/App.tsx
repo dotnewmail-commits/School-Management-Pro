@@ -185,6 +185,7 @@ export default function App() {
     lastHeartbeatAt?: string;
   } | null>(null);
   const [checkingSessionLock, setCheckingSessionLock] = useState(false);
+  const [usbSyncProgress, setUsbSyncProgress] = useState<{ stage: string; percent: number } | null>(null);
   const branding = useSchoolBranding();
 
   useEffect(() => {
@@ -215,7 +216,8 @@ export default function App() {
 
         if (det.status === 'registered_usb_detected') {
           const now = Date.now();
-          if (det.syncState?.hasLocalChanges && now - lastSyncAttempt >= 55000) {
+          const intervalMs = Math.max(1, Number(det.syncState?.autoSyncIntervalMin || 5)) * 60 * 1000;
+          if (det.syncState?.hasLocalChanges && now - lastSyncAttempt >= intervalMs) {
             lastSyncAttempt = now;
             setDriveSyncStatus('syncing');
             const res = await window.api.usbSyncSyncNow?.();
@@ -236,9 +238,13 @@ export default function App() {
         }
       } catch {}
     };
+    const unsubProg = window.api.onUsbSyncProgress?.((p) => {
+      if (p?.stage) setUsbSyncProgress(p);
+    });
     pollUsb();
     timer = setInterval(pollUsb, 5000);
     return () => {
+      if (unsubProg) unsubProg();
       if (timer) clearInterval(timer);
     };
   }, [isUnlocked]);
@@ -727,7 +733,21 @@ export default function App() {
           {driveSyncStatus === 'syncing' ? (
             <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-300/30 text-sky-100 text-[11px] font-semibold">
               <RefreshCw className="w-3 h-3 animate-spin text-sky-300" />
-              <span className="hidden md:inline">Synchronizing USB...</span>
+              <span className="hidden md:inline">
+                {usbSyncProgress ? `${usbSyncProgress.stage} (${usbSyncProgress.percent}%)` : 'Checking USB...'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  window.api.usbSyncCancel?.().catch(() => {});
+                  setDriveSyncStatus('pending');
+                  setUsbSyncProgress(null);
+                }}
+                className="ml-1 px-1 rounded hover:bg-white/20 text-sky-200 font-bold"
+                title="Cancel USB Sync"
+              >
+                ×
+              </button>
             </span>
           ) : driveSyncStatus === 'synced' ? (
             <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-300/30 text-emerald-100 text-[11px] font-semibold">

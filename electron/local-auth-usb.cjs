@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const { execFile } = require('child_process');
+const { Worker } = require('worker_threads');
 
 const ENC_MAGIC = Buffer.from('SMPENC01', 'utf8');
 const USB_IDENTITY_FILE = 'USB_Identity.json';
@@ -387,6 +388,12 @@ function saveSyncState(dataDir, state) {
 function refreshLocalRevision(dbPath, dataDir) {
   const state = loadSyncState(dataDir);
   if (!dbPath || !fs.existsSync(dbPath)) return state;
+  let st;
+  try { st = fs.statSync(dbPath); } catch { return state; }
+  // Fast path (< 0.1 ms): skip reading/hashing school.db if mtime and size are unchanged
+  if (state.lastDbSha256 && state.lastDbMtimeMs === st.mtimeMs && state.lastDbSize === st.size) {
+    return state;
+  }
   const buf = fs.readFileSync(dbPath);
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
   if (state.lastDbSha256 && sha !== state.lastDbSha256) {
@@ -400,13 +407,15 @@ function refreshLocalRevision(dbPath, dataDir) {
       revisionCounter: nextCounter,
       ancestry,
       lastDbSha256: sha,
+      lastDbMtimeMs: st.mtimeMs,
+      lastDbSize: st.size,
       hasLocalChanges: true,
     };
     saveSyncState(dataDir, updated);
     return updated;
   }
-  if (!state.lastDbSha256) {
-    const updated = { ...state, lastDbSha256: sha };
+  if (!state.lastDbSha256 || state.lastDbMtimeMs !== st.mtimeMs || state.lastDbSize !== st.size) {
+    const updated = { ...state, lastDbSha256: sha, lastDbMtimeMs: st.mtimeMs, lastDbSize: st.size };
     saveSyncState(dataDir, updated);
     return updated;
   }
@@ -414,8 +423,10 @@ function refreshLocalRevision(dbPath, dataDir) {
 }
 
 // --- WINDOWS REMOVABLE USB DETECTION ---
+let detectDrivesPromise = null;
 function detectRemovableDrives() {
-  return new Promise((resolve) => {
+  if (detectDrivesPromise) return detectDrivesPromise;
+  detectDrivesPromise = new Promise((resolve) => {
     if (process.platform !== 'win32') {
       resolve([]);
       return;
@@ -441,7 +452,10 @@ function detectRemovableDrives() {
         resolve([]);
       }
     });
+  }).finally(() => {
+    detectDrivesPromise = null;
   });
+  return detectDrivesPromise;
 }
 
 function findUsbFolderCandidates(driveRoot, preferredRelFolder = 'SchoolManagementPro', targetSchoolId = '') {
@@ -1035,6 +1049,139 @@ function registerUsbDevice({ db, userDataDir, safeStorage, driveRoot, folderPath
   };
 }
 
+let usbBackupInFlight = false;
+let activeSyncWorker = null;
+let activeSyncReject = null;
+
+function cancelUsbBackup() {
+  if (!usbBackupInFlight || !activeSyncWorker) {
+    return { ok: false, message: 'No active USB backup to cancel.' };
+  }
+  const w = activeSyncWorker;
+  const rej = activeSyncReject;
+  activeSyncWorker = null;
+  activeSyncReject = null;
+  usbBackupInFlight = false;
+  try { w.terminate(); } catch {}
+  if (rej) rej(new Error('USB synchronization cancelled by user.'));
+  return { ok: true, message: 'USB synchronization cancelled safely.' };
+}
+
+function performUsbBackupAsync({ db, userDataDir, usbFolderPath, recoveryPassword, backupType = 'auto', operator = 'Admin', onProgress = null }) {
+  if (usbBackupInFlight) {
+    return Promise.resolve({ ok: false, skipped: true, message: 'USB backup already in progress.' });
+  }
+  const snap = db.backupNow();
+  if (!snap.dbPath || !fs.existsSync(snap.dbPath)) {
+    return Promise.reject(new Error('Local SQLite database not found.'));
+  }
+  const dataDir = path.dirname(snap.dbPath);
+  const syncState = refreshLocalRevision(snap.dbPath, dataDir);
+  const dbBuffer = fs.readFileSync(snap.dbPath);
+  const nowIso = new Date().toISOString();
+  const computerId = getComputerId(userDataDir);
+
+  const manifest = {
+    app: 'School Management Pro',
+    schoolId: syncState.schoolId,
+    schoolName: syncState.schoolName,
+    dbId: syncState.dbId,
+    revisionId: syncState.revisionId,
+    parentRevisionId: syncState.parentRevisionId,
+    ancestry: syncState.ancestry,
+    revisionCounter: syncState.revisionCounter,
+    schemaVersion: syncState.schemaVersion || 1,
+    usbRegistrationId: syncState.usbRegistrationId,
+    registrationGeneration: syncState.registrationGeneration,
+    computerId,
+    operator,
+    backupType,
+    createdAt: nowIso,
+  };
+
+  const logEntry = {
+    at: nowIso,
+    direction: 'export_to_usb',
+    backupType,
+    schoolId: syncState.schoolId,
+    computerId,
+    usbRegistrationId: syncState.usbRegistrationId,
+    operator,
+    revisionId: syncState.revisionId,
+    sizeBytes: 0,
+    integrity: 'verified',
+    status: 'ok',
+  };
+
+  usbBackupInFlight = true;
+  return new Promise((resolve, reject) => {
+    const workerPath = path.join(__dirname, 'usb-sync-worker.cjs');
+    const worker = new Worker(workerPath, {
+      workerData: { dbBuffer, dataDir, usbFolderPath, recoveryPassword, manifest, logEntry },
+    });
+    activeSyncWorker = worker;
+    activeSyncReject = reject;
+    let settled = false;
+    const stallTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      usbBackupInFlight = false;
+      activeSyncWorker = null;
+      activeSyncReject = null;
+      try { worker.terminate(); } catch {}
+      reject(new Error('USB synchronization timed out (slow or disconnected USB).'));
+    }, 60000);
+
+    const cleanup = () => {
+      clearTimeout(stallTimer);
+      activeSyncWorker = null;
+      activeSyncReject = null;
+      usbBackupInFlight = false;
+    };
+
+    worker.on('message', (msg) => {
+      if (msg?.type === 'progress') {
+        try { onProgress?.({ stage: msg.stage, percent: msg.percent }); } catch {}
+        return;
+      }
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!msg?.ok) {
+        reject(new Error(msg?.error || 'USB background backup failed.'));
+        return;
+      }
+      const st = fs.statSync(snap.dbPath);
+      const nextSync = {
+        ...syncState,
+        lastSyncedRevisionId: syncState.revisionId,
+        lastBackupAt: nowIso,
+        lastSyncAt: nowIso,
+        lastDbSha256: msg.dbSha256,
+        lastDbMtimeMs: st.mtimeMs,
+        lastDbSize: st.size,
+        hasLocalChanges: false,
+        syncLogs: [msg.logEntry, ...(syncState.syncLogs || [])].slice(0, 100),
+      };
+      saveSyncState(dataDir, nextSync);
+      resolve({ ok: true, status: 'Safe to Remove USB', manifest: msg.manifest, syncState: nextSync });
+    });
+    worker.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+    worker.once('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(new Error(`USB worker exited unexpectedly (code ${code}).`));
+      }
+    });
+  });
+}
+
 module.exports = {
   USB_IDENTITY_FILE,
   BACKUP_MANIFEST_FILE,
@@ -1063,6 +1210,8 @@ module.exports = {
   detectAndVerifyRegisteredUsb,
   compareRevisions,
   performUsbBackup,
+  performUsbBackupAsync,
+  cancelUsbBackup,
   performUsbRestore,
   adoptExistingUsb,
   registerUsbDevice,

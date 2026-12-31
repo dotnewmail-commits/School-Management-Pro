@@ -187,6 +187,12 @@ contextBridge.exposeInMainWorld('api', {
   usbSyncAdoptUsb: (payload) => ipcRenderer.invoke('usbSync:adoptUsb', payload),
   usbSyncRegisterUsb: (payload) => ipcRenderer.invoke('usbSync:registerUsb', payload),
   usbSyncBackupNow: (payload) => ipcRenderer.invoke('usbSync:backupNow', payload),
+  usbSyncCancel: () => ipcRenderer.invoke('usbSync:cancel'),
+  onUsbSyncProgress: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('usbSync:progress', handler);
+    return () => ipcRenderer.removeListener('usbSync:progress', handler);
+  },
   usbSyncSyncNow: (payload) => ipcRenderer.invoke('usbSync:syncNow', payload),
   usbSyncRestoreFile: (payload) => ipcRenderer.invoke('usbSync:restoreFile', payload),
   usbSyncUpdateConfig: (payload) => ipcRenderer.invoke('usbSync:updateConfig', payload),

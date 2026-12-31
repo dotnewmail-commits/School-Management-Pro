@@ -151,10 +151,9 @@ function createWindow() {
           const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
           const recPass = localAuthUsb.unprotectLocalSecret(profCfg.schools?.[syncState.schoolId]?.recoveryEnc || '', safeStorage);
           if (recPass) {
-            localAuthUsb.performUsbBackup({
+            await localAuthUsb.performUsbBackupAsync({
               db,
               userDataDir,
-              safeStorage,
               usbFolderPath: det.folderPath,
               recoveryPassword: recPass,
               backupType: 'auto_on_close',
@@ -1129,15 +1128,23 @@ function registerIpcHandlers() {
     const syncState = localAuthUsb.loadSyncState(dataDir);
     const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
     const recPass = payload?.recoveryPassword || localAuthUsb.unprotectLocalSecret(profCfg.schools?.[syncState.schoolId]?.recoveryEnc || '', safeStorage);
-    return localAuthUsb.performUsbBackup({
+    return localAuthUsb.performUsbBackupAsync({
       db,
       userDataDir,
-      safeStorage,
       usbFolderPath: payload?.folderPath || '',
       recoveryPassword: recPass,
       backupType: payload?.backupType || 'manual',
       operator: payload?.operator || 'Admin',
+      onProgress: (p) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('usbSync:progress', p);
+        }
+      },
     });
+  });
+
+  ipcMain.handle('usbSync:cancel', () => {
+    return localAuthUsb.cancelUsbBackup();
   });
 
   ipcMain.handle('usbSync:syncNow', async (_event, payload = {}) => {
@@ -1176,14 +1183,18 @@ function registerIpcHandlers() {
       });
       return { ok: true, relation: 'usb_newer', restored: true, message: 'Synchronization Complete — Updated from USB.', ...res };
     }
-    const res = localAuthUsb.performUsbBackup({
+    const res = await localAuthUsb.performUsbBackupAsync({
       db,
       userDataDir,
-      safeStorage,
       usbFolderPath: det.folderPath,
       recoveryPassword: recPass,
       backupType: 'two_way_sync',
       operator: payload?.operator || 'Admin',
+      onProgress: (p) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('usbSync:progress', p);
+        }
+      },
     });
     return { ok: true, relation: 'local_newer', exported: true, message: 'Synchronization Complete — Safe to Remove USB.', ...res };
   });
