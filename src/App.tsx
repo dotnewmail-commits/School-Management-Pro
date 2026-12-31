@@ -190,12 +190,33 @@ export default function App() {
   useEffect(() => {
     if (!isUnlocked || isStandaloneSubWindow) return;
     let timer: any = null;
+    let lastSyncAttempt = 0;
     const pollUsb = async () => {
       try {
         const det = await window.api.usbSyncDetect?.();
         if (!det) return;
+        const hasRegisteredUsb = Boolean(det.syncState?.usbRegistrationId);
+        const isEmergency = (() => {
+          try { return sessionStorage.getItem('smp_emergency_session') === '1'; } catch { return false; }
+        })();
+
+        // Automatically log out when the registered USB is disconnected
+        if (hasRegisteredUsb && !isEmergency && det.status !== 'registered_usb_detected') {
+          try {
+            await window.api.backupNow?.().catch(() => null);
+            localStorage.removeItem('smp_unlocked');
+            sessionStorage.removeItem('smp_unlocked');
+          } catch {}
+          setDriveSyncStatus('idle');
+          setIsUnlocked(false);
+          showToast('Registered USB disconnected — logged out for security.', 'info');
+          return;
+        }
+
         if (det.status === 'registered_usb_detected') {
-          if (det.syncState?.hasLocalChanges) {
+          const now = Date.now();
+          if (det.syncState?.hasLocalChanges && now - lastSyncAttempt >= 55000) {
+            lastSyncAttempt = now;
             setDriveSyncStatus('syncing');
             const res = await window.api.usbSyncSyncNow?.();
             if (res?.ok) {
@@ -205,7 +226,7 @@ export default function App() {
             } else {
               setDriveSyncStatus('pending');
             }
-          } else {
+          } else if (!det.syncState?.hasLocalChanges) {
             setDriveSyncStatus('synced');
           }
         } else if (det.syncState?.hasLocalChanges) {
@@ -216,7 +237,7 @@ export default function App() {
       } catch {}
     };
     pollUsb();
-    timer = setInterval(pollUsb, 60 * 1000);
+    timer = setInterval(pollUsb, 5000);
     return () => {
       if (timer) clearInterval(timer);
     };

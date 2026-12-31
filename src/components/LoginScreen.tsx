@@ -72,10 +72,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
   const isUsbVerified = usbInfo?.status === 'registered_usb_detected';
   const usbNotRequiredYet = !authStatus?.syncState?.usbRegistrationId;
 
-  const finishUnlock = (uname: string) => {
+  const finishUnlock = (uname: string, isEmergency = false) => {
     try {
       if (rememberMe) localStorage.setItem('smp_remembered_user', uname);
       else localStorage.removeItem('smp_remembered_user');
+      if (isEmergency) sessionStorage.setItem('smp_emergency_session', '1');
+      else sessionStorage.removeItem('smp_emergency_session');
     } catch {}
     onUnlock(uname);
   };
@@ -104,7 +106,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
         }
         if (syncRes?.message) setInfoMsg(syncRes.message);
       }
-      finishUnlock(res.user.displayName || res.user.username);
+      finishUnlock(res.user.displayName || res.user.username, false);
     } catch (err: any) {
       setError(err?.message || 'Login failed.');
     } finally {
@@ -122,7 +124,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
         setError(res?.error || 'Emergency administrator authentication failed.');
         return;
       }
-      finishUnlock(res.user.displayName || res.user.username);
+      finishUnlock(res.user.displayName || res.user.username, true);
     } catch (err: any) {
       setError(err?.message || 'Emergency access failed.');
     } finally {
