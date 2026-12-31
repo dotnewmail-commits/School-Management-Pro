@@ -386,6 +386,185 @@ async function ensureDriveBackupFolder(accessToken) {
   return createJson.id;
 }
 
+const MEDIA_EXT_MIME = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+};
+
+async function findOrCreateSubfolder(accessToken, parentFolderId, folderName, createIfMissing = true) {
+  const safeName = String(folderName).replace(/'/g, "\\'");
+  const q = encodeURIComponent(
+    `name='${safeName}' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`
+  );
+  const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const listJson = await listRes.json();
+  if (listRes.ok && listJson.files?.length > 0) {
+    return listJson.files[0].id;
+  }
+  if (!createIfMissing) return null;
+
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: folderName,
+      parents: [parentFolderId],
+      mimeType: 'application/vnd.google-apps.folder',
+    }),
+  });
+  const createJson = await createRes.json();
+  if (!createRes.ok || !createJson.id) {
+    throw new Error(createJson.error?.message || `Failed to create Google Drive subfolder ${folderName}.`);
+  }
+  return createJson.id;
+}
+
+async function listAllDriveFolderFiles(accessToken, folderId) {
+  const files = [];
+  let pageToken = '';
+  do {
+    const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+    const url = `https://www.googleapis.com/drive/v3/files?q=${q}&pageSize=1000&fields=nextPageToken,files(id,name,size,modifiedTime)${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+    const json = await res.json();
+    if (!res.ok) {
+      throw new Error(json.error?.message || 'Failed to list Google Drive folder files.');
+    }
+    if (Array.isArray(json.files)) files.push(...json.files);
+    pageToken = json.nextPageToken || '';
+  } while (pageToken);
+  return files;
+}
+
+async function uploadMediaFileToDrive(accessToken, folderId, existingId, fileName, fileBuffer, mimeType) {
+  const boundary = `smp_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const metadata = existingId ? { name: fileName } : { name: fileName, parents: [folderId] };
+  const headerPart = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    'utf8'
+  );
+  const footerPart = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+  const bodyBuffer = Buffer.concat([headerPart, fileBuffer, footerPart]);
+  const url = existingId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=multipart&fields=id,name,size`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size`;
+  const uploadRes = await fetch(url, {
+    method: existingId ? 'PATCH' : 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+    },
+    body: bodyBuffer,
+  });
+  const uploadJson = await uploadRes.json();
+  if (!uploadRes.ok || !uploadJson.id) {
+    throw new Error(uploadJson.error?.message || `Failed to upload ${fileName}`);
+  }
+  return uploadJson;
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  let idx = 0;
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (idx < items.length) {
+      const current = items[idx++];
+      await worker(current);
+    }
+  });
+  await Promise.all(runners);
+}
+
+async function syncMediaDirToDrive(accessToken, parentFolderId, subFolderName, localDir) {
+  if (!localDir || !fs.existsSync(localDir)) return { uploaded: 0, skipped: 0 };
+  const subId = await findOrCreateSubfolder(accessToken, parentFolderId, subFolderName, true);
+  const remoteFiles = await listAllDriveFolderFiles(accessToken, subId);
+  const remoteByName = new Map(remoteFiles.map((f) => [f.name, f]));
+
+  const localNames = fs.readdirSync(localDir).filter((name) => {
+    const ext = path.extname(name).toLowerCase();
+    return Boolean(MEDIA_EXT_MIME[ext]);
+  });
+
+  const toUpload = [];
+  let skipped = 0;
+  for (const name of localNames) {
+    const fullPath = path.join(localDir, name);
+    let stat;
+    try {
+      stat = fs.statSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size === 0) continue;
+    const remote = remoteByName.get(name);
+    if (remote && Number(remote.size) === stat.size) {
+      skipped++;
+      continue;
+    }
+    toUpload.push({ name, fullPath, existingId: remote?.id || null, ext: path.extname(name).toLowerCase() });
+  }
+
+  let uploaded = 0;
+  await runWithConcurrency(toUpload, 6, async (item) => {
+    const buf = fs.readFileSync(item.fullPath);
+    await uploadMediaFileToDrive(accessToken, subId, item.existingId, item.name, buf, MEDIA_EXT_MIME[item.ext] || 'application/octet-stream');
+    uploaded++;
+  });
+  return { uploaded, skipped };
+}
+
+async function restoreMediaDirFromDrive(accessToken, parentFolderId, subFolderName, localDir) {
+  if (!localDir) return { downloaded: 0, skipped: 0 };
+  const subId = await findOrCreateSubfolder(accessToken, parentFolderId, subFolderName, false);
+  if (!subId) return { downloaded: 0, skipped: 0 };
+  fs.mkdirSync(localDir, { recursive: true });
+
+  const remoteFiles = await listAllDriveFolderFiles(accessToken, subId);
+  const toDownload = [];
+  let skipped = 0;
+  for (const rf of remoteFiles) {
+    if (!rf?.id || !rf?.name) continue;
+    const ext = path.extname(rf.name).toLowerCase();
+    if (!MEDIA_EXT_MIME[ext]) continue;
+    const destPath = path.join(localDir, path.basename(rf.name));
+    if (fs.existsSync(destPath)) {
+      try {
+        const st = fs.statSync(destPath);
+        if (st.isFile() && st.size > 0 && (!rf.size || Number(rf.size) === st.size)) {
+          skipped++;
+          continue;
+        }
+      } catch {}
+    }
+    toDownload.push({ id: rf.id, destPath });
+  }
+
+  let downloaded = 0;
+  await runWithConcurrency(toDownload, 6, async (item) => {
+    const dlRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(item.id)}?alt=media`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!dlRes.ok) return;
+    const buf = Buffer.from(await dlRes.arrayBuffer());
+    if (buf.length === 0) return;
+    const tmpPath = `${item.destPath}.tmp`;
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, item.destPath);
+    downloaded++;
+  });
+  return { downloaded, skipped };
+}
+
 function getOrCreateDeviceId(userDataDir, safeStorage) {
   const cur = loadState(userDataDir, safeStorage);
   if (cur.deviceId) return cur.deviceId;
@@ -547,6 +726,15 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwr
     const latestMeta = await upsertDriveFile(accessToken, folderId, latestName, buf, appProperties);
     const dailyMeta = await upsertDriveFile(accessToken, folderId, dailyName, buf, appProperties);
 
+    const dataDir = path.dirname(snap.dbPath);
+    let mediaSync = { photos: { uploaded: 0, skipped: 0 }, assets: { uploaded: 0, skipped: 0 } };
+    try {
+      mediaSync.photos = await syncMediaDirToDrive(accessToken, folderId, 'photos', path.join(dataDir, 'photos'));
+      mediaSync.assets = await syncMediaDirToDrive(accessToken, folderId, 'assets', path.join(dataDir, 'assets'));
+    } catch (mediaErr) {
+      console.warn('[GDrive] Non-fatal media sync warning:', mediaErr?.message || mediaErr);
+    }
+
     const nowIso = new Date().toISOString();
     const updated = {
       ...cur,
@@ -567,6 +755,7 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwr
       fileName: dailyName,
       latestName,
       sizeBytes: buf.length,
+      mediaSync,
       state: sanitizePublicState(updated, userDataDir),
     };
   } catch (err) {
@@ -690,6 +879,19 @@ async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) 
   const buf = Buffer.from(arrBuf);
   const out = await db.restoreFromBuffer(buf);
 
+  let mediaRestored = { photos: { downloaded: 0, skipped: 0 }, assets: { downloaded: 0, skipped: 0 } };
+  try {
+    const folderId = await ensureDriveBackupFolder(accessToken);
+    const dbPath = typeof db.getDbPath === 'function' ? db.getDbPath() : '';
+    if (dbPath) {
+      const dataDir = path.dirname(dbPath);
+      mediaRestored.photos = await restoreMediaDirFromDrive(accessToken, folderId, 'photos', path.join(dataDir, 'photos'));
+      mediaRestored.assets = await restoreMediaDirFromDrive(accessToken, folderId, 'assets', path.join(dataDir, 'assets'));
+    }
+  } catch (mediaErr) {
+    console.warn('[GDrive] Non-fatal media restore warning:', mediaErr?.message || mediaErr);
+  }
+
   const nowIso = new Date().toISOString();
   const updated = {
     ...cur,
@@ -705,7 +907,7 @@ async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) 
     lastRemoteDeviceId: targetMeta?.appProperties?.deviceId || '',
   };
   saveState(userDataDir, updated);
-  return { ok: true, restoredFile: targetMeta?.name || targetId, state: sanitizePublicState(updated, userDataDir), ...out };
+  return { ok: true, restoredFile: targetMeta?.name || targetId, mediaRestored, state: sanitizePublicState(updated, userDataDir), ...out };
 }
 
 function isSessionLockActiveFromOtherPc(lockObj, myDeviceId, nowMs = Date.now()) {

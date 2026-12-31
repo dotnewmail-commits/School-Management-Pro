@@ -704,7 +704,16 @@ export const StudentBioDataForm: React.FC<StudentBioDataFormProps> = ({ mode, on
         <div className="text-xs font-bold uppercase tracking-wider text-slate-700 border-b border-slate-200 pb-1.5">FOR OFFICE USE ONLY</div>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
           <div><label className="block font-semibold text-slate-600 mb-1">Admission No. <span className="text-red-600">*</span></label><input type="number" required disabled={mode === 'edit'} value={form.admission_no} onChange={(e) => setForm({ ...form, admission_no: Number(e.target.value) })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-slate-50 font-mono font-bold" /></div>
-          <div><label className="block font-semibold text-slate-600 mb-1">Admitted class</label><select value={form.adm_class} onChange={(e) => setForm({ ...form, adm_class: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white">{uniqueClasses.map((c) => <option key={c} value={c}>{c}</option>)}</select></div>
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">Admitted class</label>
+            <select value={form.adm_class || ''} onChange={(e) => setForm({ ...form, adm_class: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white">
+              <option value="">-- Select --</option>
+              {form.adm_class && !uniqueClasses.includes(form.adm_class) && (
+                <option value={form.adm_class}>{form.adm_class}</option>
+              )}
+              {uniqueClasses.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
           <div>
             <label className="block font-semibold text-slate-600 mb-1">Current Class <span className="text-red-600">*</span></label>
             <select
