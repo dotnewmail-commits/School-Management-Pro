@@ -653,6 +653,15 @@ function setupAutoUpdater() {
   }, 5 * 60 * 1000);
 }
 
+function getActiveGoogleEmail() {
+  try {
+    const st = googleOAuthDrive.loadState(app.getPath('userData'), safeStorage);
+    return String(st?.user?.email || '').trim().toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 function getGDriveConfigPath() {
   return path.join(app.getPath('userData'), 'google-drive-backup.json');
 }
@@ -673,7 +682,16 @@ function getGDriveConfig() {
   try {
     const p = getGDriveConfigPath();
     if (fs.existsSync(p)) {
-      return { ...defaults, ...JSON.parse(fs.readFileSync(p, 'utf8')) };
+      const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const email = getActiveGoogleEmail();
+      if (raw && typeof raw === 'object' && raw.accounts && typeof raw.accounts === 'object') {
+        if (email) {
+          return raw.accounts[email] ? { ...defaults, ...raw.accounts[email] } : { ...defaults };
+        }
+        return { ...defaults, ...(raw.defaultConfig || {}) };
+      }
+      // Legacy single-account format: bind to current/first email or defaultConfig
+      return { ...defaults, ...raw };
     }
   } catch {}
   return defaults;
@@ -683,7 +701,29 @@ function saveGDriveConfig(cfg) {
   try {
     const p = getGDriveConfigPath();
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify(cfg, null, 2));
+    const email = getActiveGoogleEmail();
+    let raw = {};
+    if (fs.existsSync(p)) {
+      try {
+        raw = JSON.parse(fs.readFileSync(p, 'utf8')) || {};
+      } catch {}
+    }
+    const existingAccounts = raw.accounts && typeof raw.accounts === 'object' ? { ...raw.accounts } : {};
+    const existingDefault = raw.defaultConfig && typeof raw.defaultConfig === 'object'
+      ? raw.defaultConfig
+      : (!raw.accounts && raw.driveFolderPath ? { ...raw } : {});
+    const cleanCfg = { ...cfg };
+    delete cleanCfg.accounts;
+    delete cleanCfg.defaultConfig;
+
+    if (email) {
+      existingAccounts[email] = cleanCfg;
+    }
+    const nextStore = {
+      defaultConfig: email ? existingDefault : cleanCfg,
+      accounts: existingAccounts,
+    };
+    fs.writeFileSync(p, JSON.stringify(nextStore, null, 2));
   } catch {}
 }
 
@@ -843,7 +883,14 @@ function registerIpcHandlers() {
 
     const dataLocFile = path.join(app.getPath('userData'), 'data-location.json');
     fs.mkdirSync(path.dirname(dataLocFile), { recursive: true });
-    fs.writeFileSync(dataLocFile, JSON.stringify({ dataRoot: chosenRoot }, null, 2));
+    let prevLoc = {};
+    try {
+      if (fs.existsSync(dataLocFile)) prevLoc = JSON.parse(fs.readFileSync(dataLocFile, 'utf8')) || {};
+    } catch {}
+    const perAccount = prevLoc.perAccount && typeof prevLoc.perAccount === 'object' ? { ...prevLoc.perAccount } : {};
+    const activeEmail = getActiveGoogleEmail();
+    if (activeEmail) perAccount[activeEmail] = chosenRoot;
+    fs.writeFileSync(dataLocFile, JSON.stringify({ dataRoot: chosenRoot, perAccount }, null, 2));
     dbBaseDir = chosenRoot;
     await db.initDatabase(dbBaseDir);
     const snap = db.backupNow();
@@ -971,7 +1018,34 @@ function registerIpcHandlers() {
 
   ipcMain.handle('googleAuth:signIn', async (_event, purpose = 'login') => {
     const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.signInWithGoogle({ userDataDir, safeStorage, shell, purpose });
+    const result = await googleOAuthDrive.signInWithGoogle({ userDataDir, safeStorage, shell, purpose });
+    const accountId = String(result?.state?.accountId || '').trim();
+    const email = String(result?.state?.user?.email || '').trim().toLowerCase();
+    let switchedDataRoot = '';
+    let needsDataFolderSelection = false;
+    if (accountId || email) {
+      const dataLocFile = path.join(userDataDir, 'data-location.json');
+      let loc = {};
+      try {
+        if (fs.existsSync(dataLocFile)) loc = JSON.parse(fs.readFileSync(dataLocFile, 'utf8')) || {};
+      } catch {}
+      const perAccount = loc.perAccount && typeof loc.perAccount === 'object' ? { ...loc.perAccount } : {};
+      const mappedRoot = perAccount[accountId] || perAccount[email] || result?.state?.localDataRoot || '';
+      if (mappedRoot && fs.existsSync(mappedRoot) && fs.existsSync(path.join(mappedRoot, 'data', 'school.db'))) {
+        if (path.resolve(mappedRoot) !== path.resolve(dbBaseDir)) {
+          try { db.saveDatabase(true); } catch {}
+          dbBaseDir = mappedRoot;
+          await db.initDatabase(dbBaseDir);
+          if (accountId) perAccount[accountId] = mappedRoot;
+          if (email) perAccount[email] = mappedRoot;
+          fs.writeFileSync(dataLocFile, JSON.stringify({ dataRoot: mappedRoot, perAccount }, null, 2));
+          switchedDataRoot = mappedRoot;
+        }
+      } else {
+        needsDataFolderSelection = true;
+      }
+    }
+    return { ...result, switchedDataRoot, needsDataFolderSelection };
   });
 
   ipcMain.handle('googleAuth:signOut', async () => {
@@ -991,7 +1065,9 @@ function registerIpcHandlers() {
     const next = {
       ...cur,
       ...(typeof partial.branchName === 'string' ? { branchName: partial.branchName.trim() || 'Main Branch' } : {}),
+      ...(typeof partial.schoolName === 'string' ? { schoolName: partial.schoolName.trim() || 'Main School' } : {}),
       ...(typeof partial.autoBackupOnClose === 'boolean' ? { autoBackupOnClose: partial.autoBackupOnClose } : {}),
+      ...(typeof partial.autoBackupIntervalMin === 'number' ? { autoBackupIntervalMin: Math.max(1, Math.round(partial.autoBackupIntervalMin)) } : {}),
       ...(typeof partial.allowedEmails === 'string' ? { allowedEmails: partial.allowedEmails } : {}),
       ...(typeof partial.offlineCredsConfigured === 'boolean' ? { offlineCredsConfigured: partial.offlineCredsConfigured } : {}),
     };
@@ -999,19 +1075,110 @@ function registerIpcHandlers() {
     return googleOAuthDrive.sanitizePublicState(next, userDataDir);
   });
 
-  ipcMain.handle('googleAuth:backupNow', async () => {
+  ipcMain.handle('googleAuth:backupNow', async (_event, opts = {}) => {
     const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.backupDatabaseToDrive({ db, userDataDir, safeStorage });
+    return googleOAuthDrive.backupDatabaseToDrive({
+      db,
+      userDataDir,
+      safeStorage,
+      forceOverwrite: Boolean(opts?.forceOverwrite),
+    });
   });
 
-  ipcMain.handle('googleAuth:listBackups', async () => {
+  ipcMain.handle('googleAuth:listBackups', async (_event, folderId = '') => {
     const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.listDriveBackups({ userDataDir, safeStorage });
+    return googleOAuthDrive.listDriveBackups({ userDataDir, safeStorage, folderId });
   });
 
-  ipcMain.handle('googleAuth:restoreBackup', async (_event, fileId) => {
+  ipcMain.handle('googleAuth:restoreBackup', async (_event, payload) => {
     const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId });
+    const fileId = typeof payload === 'string' ? payload : (payload?.fileId || '');
+    const folderId = typeof payload === 'object' && payload ? (payload.folderId || '') : '';
+    return googleOAuthDrive.restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId, folderId });
+  });
+
+  ipcMain.handle('googleAuth:listDriveFolders', async (_event, search = '') => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.listDriveFoldersForAccount({ userDataDir, safeStorage, search });
+  });
+
+  ipcMain.handle('googleAuth:createDriveFolder', async (_event, folderName = '') => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.createDriveFolderForAccount({ userDataDir, safeStorage, folderName });
+  });
+
+  ipcMain.handle('googleAuth:verifyDriveFolder', async (_event, folderId = '') => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.verifyDriveFolderForAccount({ userDataDir, safeStorage, folderId });
+  });
+
+  ipcMain.handle('googleAuth:registerDriveFolder', async (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.registerDriveFolderForAccount({
+      userDataDir,
+      safeStorage,
+      folderId: payload?.folderId || '',
+      folderName: payload?.folderName || '',
+      schoolName: payload?.schoolName || '',
+      schoolId: payload?.schoolId || '',
+      confirmCopy: Boolean(payload?.confirmCopy),
+    });
+  });
+
+  ipcMain.handle('googleAuth:discoverBackups', async () => {
+    const userDataDir = app.getPath('userData');
+    return googleOAuthDrive.discoverBackupsForAccount({ userDataDir, safeStorage });
+  });
+
+  ipcMain.handle('googleAuth:startNewSchoolDb', async (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    const cur = googleOAuthDrive.loadState(userDataDir, safeStorage);
+    if (!cur.connected || !cur.accountId) {
+      throw new Error('Please sign in with Google first.');
+    }
+    const schoolName = String(payload?.schoolName || cur.schoolName || 'New School').trim();
+    const schoolId = String(payload?.schoolId || `school-${Date.now()}`).trim();
+    const profileRoot = googleOAuthDrive.getDefaultProfileRoot(userDataDir, cur.accountId, schoolId);
+    fs.mkdirSync(path.join(profileRoot, 'data'), { recursive: true });
+    try { db.saveDatabase(true); } catch {}
+    dbBaseDir = profileRoot;
+    await db.initDatabase(dbBaseDir);
+    if (schoolName) {
+      try {
+        db.runSql('UPDATE school_settings SET school_name = ? WHERE id = 1', [schoolName]);
+      } catch {}
+    }
+    const dataLocFile = path.join(userDataDir, 'data-location.json');
+    let loc = {};
+    try {
+      if (fs.existsSync(dataLocFile)) loc = JSON.parse(fs.readFileSync(dataLocFile, 'utf8')) || {};
+    } catch {}
+    const perAccount = loc.perAccount && typeof loc.perAccount === 'object' ? { ...loc.perAccount } : {};
+    perAccount[cur.accountId] = profileRoot;
+    if (cur.user?.email) perAccount[String(cur.user.email).toLowerCase()] = profileRoot;
+    fs.writeFileSync(dataLocFile, JSON.stringify({ dataRoot: profileRoot, perAccount }, null, 2));
+    const next = {
+      ...cur,
+      schoolId,
+      schoolName,
+      localDataRoot: profileRoot,
+      firstLoginCompleted: true,
+      dbVersion: 1,
+      lastRemoteVersion: 0,
+    };
+    googleOAuthDrive.saveState(userDataDir, next);
+    return {
+      ok: true,
+      dataRoot: profileRoot,
+      state: googleOAuthDrive.sanitizePublicState(next, userDataDir),
+    };
+  });
+
+  ipcMain.handle('googleAuth:openDriveFolderUrl', async (_event, folderId = '') => {
+    const id = String(folderId || '').trim();
+    if (!id) return { ok: false };
+    await shell.openExternal(`https://drive.google.com/drive/folders/${encodeURIComponent(id)}`);
+    return { ok: true };
   });
 
   ipcMain.handle('googleAuth:checkNewerRemote', async () => {

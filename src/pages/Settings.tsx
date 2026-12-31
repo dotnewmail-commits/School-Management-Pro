@@ -7,6 +7,7 @@ import { VOUCHER_TEMPLATES } from '../utils/voucherTemplates';
 import { VoucherBrandingPreviewAndEditor } from '../components/VoucherBrandingPreviewAndEditor';
 import { PrinterSettingsPanel } from '../components/PrinterSettingsPanel';
 import { SortingSettingsPanel } from '../components/SortingSettingsPanel';
+import { GoogleAccountSetupModal } from '../components/GoogleAccountSetupModal';
 import { showToast } from '../utils/toast';
 
 export const Settings: React.FC = () => {
@@ -73,6 +74,9 @@ export const Settings: React.FC = () => {
   const [driveBackups, setDriveBackups] = useState<GoogleDriveBackupFile[]>([]);
   const [loadingDriveBackups, setLoadingDriveBackups] = useState(false);
   const [restoringDriveId, setRestoringDriveId] = useState<string | null>(null);
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
+  const [setupModalMode, setSetupModalMode] = useState<'setup' | 'change_folder' | 'discover_restore'>('setup');
+  const [showDriveHistory, setShowDriveHistory] = useState(false);
   const [loginRequired, setLoginRequired] = useState(() => {
     try {
       return localStorage.getItem('smp_login_required') !== '0';
@@ -738,7 +742,22 @@ export const Settings: React.FC = () => {
                   try {
                     const res = await window.api.googleSignIn('backup');
                     if (res?.state) setGOAuth(res.state);
-                    showToast(`Signed in as ${res?.state?.user?.email || 'Google Account'}`, 'success');
+                    const [gdInfo, dfInfo] = await Promise.all([
+                      window.api.getGoogleDriveBackup?.(),
+                      window.api.getDataFolder?.(),
+                    ]);
+                    if (gdInfo?.config) setGDriveCfg(gdInfo.config);
+                    if (dfInfo) setDataFolder(dfInfo);
+                    if (res?.isFirstTimeAccount || !res?.state?.driveFolderId) {
+                      setSetupModalMode('setup');
+                      setSetupModalOpen(true);
+                    }
+                    showToast(
+                      res?.switchedDataRoot
+                        ? `Signed in as ${res?.state?.user?.email} (Data folder: ${res.switchedDataRoot})`
+                        : `Signed in as ${res?.state?.user?.email || 'Google Account'}`,
+                      'success'
+                    );
                   } catch (err: any) {
                     showToast(err?.message || 'Google Sign-In failed.', 'error');
                   } finally {
@@ -764,6 +783,10 @@ export const Settings: React.FC = () => {
                         showToast(`Backed up to Google Drive!${kb}`, 'success');
                         const list = await window.api.googleDriveListBackups().catch(() => []);
                         if (Array.isArray(list)) setDriveBackups(list);
+                      } else if (res?.folderError) {
+                        showToast(res.folderError.message || 'Registered Google Drive folder is missing or inaccessible.', 'error');
+                        setSetupModalMode('change_folder');
+                        setSetupModalOpen(true);
                       } else if (res?.conflict && res?.remote) {
                         window.dispatchEvent(new CustomEvent('app:newer-remote-backup', { detail: res.remote }));
                         showToast(res.error || 'Newer backup found on another PC — restore it first!', 'error');
@@ -806,7 +829,22 @@ export const Settings: React.FC = () => {
                       const res = await window.api.googleSignIn('backup');
                       if (res?.state) setGOAuth(res.state);
                       setDriveBackups([]);
-                      showToast(`Switched to ${res?.state?.user?.email}`, 'success');
+                      const [gdInfo, dfInfo] = await Promise.all([
+                        window.api.getGoogleDriveBackup?.(),
+                        window.api.getDataFolder?.(),
+                      ]);
+                      if (gdInfo?.config) setGDriveCfg(gdInfo.config);
+                      if (dfInfo) setDataFolder(dfInfo);
+                      if (res?.isFirstTimeAccount || !res?.state?.driveFolderId) {
+                        setSetupModalMode('setup');
+                        setSetupModalOpen(true);
+                      }
+                      showToast(
+                        res?.switchedDataRoot
+                          ? `Switched to ${res?.state?.user?.email} (Data folder: ${res.switchedDataRoot})`
+                          : `Switched to ${res?.state?.user?.email}`,
+                        'success'
+                      );
                     } catch (err: any) {
                       showToast(err?.message || 'Could not switch Google account.', 'error');
                     } finally {
@@ -823,15 +861,76 @@ export const Settings: React.FC = () => {
                     const next = await window.api.googleSignOut();
                     setGOAuth(next);
                     setDriveBackups([]);
+                    const gdInfo = await window.api.getGoogleDriveBackup?.();
+                    if (gdInfo?.config) setGDriveCfg(gdInfo.config);
                     showToast('Signed out of Google Account.', 'info');
                   }}
                   className="px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold"
                 >
-                  Sign Out
+                  Disconnect Google Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setSetupModalMode('change_folder'); setSetupModalOpen(true); }}
+                  className="px-3 py-2 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-xl text-xs font-bold"
+                >
+                  Change Backup Folder
+                </button>
+                {gOAuth?.driveFolderId && (
+                  <button
+                    type="button"
+                    onClick={() => window.api.googleOpenDriveFolderUrl(gOAuth.driveFolderId)}
+                    className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold"
+                  >
+                    Open Backup Folder
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowDriveHistory((v) => !v)}
+                  className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold"
+                >
+                  {showDriveHistory ? 'Hide History' : 'View Backup History'}
                 </button>
               </>
             )}
           </div>
+
+          {gOAuth?.connected && (
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+              <div><span className="font-semibold text-slate-500">Account:</span> <span className="font-bold text-slate-800">{gOAuth.user?.email}</span></div>
+              <div><span className="font-semibold text-slate-500">School:</span> <span className="font-bold text-slate-800">{gOAuth.schoolName || 'Main School'}</span></div>
+              <div>
+                <span className="font-semibold text-slate-500">Drive Folder:</span>{' '}
+                {gOAuth.driveFolderId ? (
+                  <span className="font-bold text-emerald-700">{gOAuth.driveFolderName || 'Selected'} <span className="font-mono text-[10px] text-slate-500">({gOAuth.driveFolderId})</span></span>
+                ) : (
+                  <span className="font-bold text-amber-700">Not selected — click Change Backup Folder</span>
+                )}
+              </div>
+              <div><span className="font-semibold text-slate-500">Local DB:</span> <span className="font-mono text-[10px] text-slate-700">{dataFolder?.dbPath || gOAuth.localDataRoot || 'Default'}</span></div>
+              <div><span className="font-semibold text-slate-500">DB Version:</span> <span className="font-mono font-bold text-slate-800">v{gOAuth.dbVersion || 1}</span> <span className="text-slate-400">• Interval: {gOAuth.autoBackupIntervalMin || 15}m</span></div>
+              <div><span className="font-semibold text-slate-500">Pending Sync:</span> <span className={`font-bold ${gOAuth.pendingCloudBackup ? 'text-amber-700' : 'text-emerald-700'}`}>{gOAuth.pendingCloudBackup ? 'Yes (Queued)' : 'Up to date'}</span></div>
+              <div><span className="font-semibold text-slate-500">Last Backup:</span> <span className="text-slate-700">{gOAuth.lastBackupAt ? new Date(gOAuth.lastBackupAt).toLocaleString() : 'Never'}</span></div>
+              <div><span className="font-semibold text-slate-500">Last Restore:</span> <span className="text-slate-700">{gOAuth.lastRestoreAt ? new Date(gOAuth.lastRestoreAt).toLocaleString() : 'Never'}</span></div>
+            </div>
+          )}
+
+          {showDriveHistory && gOAuth?.backupHistory && gOAuth.backupHistory.length > 0 && (
+            <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-1.5 text-[11px]">
+              <div className="font-bold text-slate-700">Account Backup &amp; Restore History ({gOAuth.user?.email})</div>
+              <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                {gOAuth.backupHistory.map((h, i) => (
+                  <div key={i} className="py-1 flex items-center justify-between gap-2">
+                    <span className="font-semibold uppercase text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">{h.type}</span>
+                    <span className="font-mono text-slate-700 truncate flex-1">{h.fileName} (v{h.dbVersion || 1})</span>
+                    <span className="text-slate-500">{h.folderName || h.folderId || ''}</span>
+                    <span className="text-slate-400">{new Date(h.at).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Config Fields */}
@@ -1466,6 +1565,22 @@ export const Settings: React.FC = () => {
           </form>
         </div>
       )}
+      <GoogleAccountSetupModal
+        open={setupModalOpen}
+        state={gOAuth}
+        initialMode={setupModalMode}
+        onClose={() => setSetupModalOpen(false)}
+        onCompleted={async (nextState, message, shouldReload) => {
+          setGOAuth(nextState);
+          setSetupModalOpen(false);
+          const dfInfo = await window.api.getDataFolder?.();
+          if (dfInfo) setDataFolder(dfInfo);
+          showToast(message, 'success');
+          if (shouldReload) {
+            setTimeout(() => window.location.reload(), 600);
+          }
+        }}
+      />
     </div>
   );
 };

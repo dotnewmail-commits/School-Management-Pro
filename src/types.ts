@@ -156,24 +156,58 @@ export interface GoogleDriveBackupConfig {
 export interface GoogleOAuthState {
   configured: boolean;
   connected: boolean;
+  accountId?: string;
   user: {
+    id?: string;
     email: string;
     name?: string;
     picture?: string;
   } | null;
+  schoolId?: string;
+  schoolName?: string;
   branchName: string;
+  driveFolderId?: string;
+  driveFolderName?: string;
+  localDataRoot?: string;
+  firstLoginCompleted?: boolean;
   autoBackupOnClose: boolean;
+  autoBackupIntervalMin?: number;
   allowedEmails: string;
   lastBackupAt: string;
   lastBackupFile: string;
   lastBackupSize: number;
+  lastRestoreAt?: string;
   lastStatus: string;
   lastError: string;
   pendingCloudBackup?: boolean;
   offlineCredsConfigured?: boolean;
   deviceId?: string;
+  dbVersion?: number;
+  lastRemoteVersion?: number;
   lastSyncedRemoteTime?: string;
   blockedByNewerRemote?: boolean;
+  backupHistory?: Array<{
+    type: 'backup' | 'restore';
+    at: string;
+    fileName: string;
+    sizeBytes?: number;
+    dbVersion?: number;
+    folderId?: string;
+    folderName?: string;
+    deviceName?: string;
+  }>;
+  authorizedDevices?: Array<{ deviceId: string; deviceName: string; lastSeenAt: string }>;
+  savedAccounts?: Array<{
+    accountId: string;
+    email: string;
+    name?: string;
+    schoolId?: string;
+    schoolName?: string;
+    driveFolderId?: string;
+    driveFolderName?: string;
+    localDataRoot?: string;
+    lastBackupAt?: string;
+  }>;
 }
 
 export interface GoogleRemoteBackupInfo {
@@ -749,12 +783,19 @@ declare global {
       openGoogleDriveFolder: () => Promise<{ ok: boolean; opened: 'folder' | 'web' }>;
       restoreFromGoogleDrive: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
       googleAuthGetState: () => Promise<GoogleOAuthState>;
-      googleSignIn: (purpose?: 'login' | 'backup') => Promise<{ ok: boolean; state: GoogleOAuthState }>;
+      googleSignIn: (purpose?: 'login' | 'backup') => Promise<{ ok: boolean; isFirstTimeAccount?: boolean; state: GoogleOAuthState; switchedDataRoot?: string; needsDataFolderSelection?: boolean }>;
       googleSignOut: () => Promise<GoogleOAuthState>;
-      googleAuthSaveConfig: (partial: Partial<Pick<GoogleOAuthState, 'branchName' | 'autoBackupOnClose' | 'allowedEmails' | 'offlineCredsConfigured'>>) => Promise<GoogleOAuthState>;
-      googleDriveBackupNow: () => Promise<{ ok: boolean; conflict?: boolean; remote?: GoogleRemoteBackupInfo; fileName?: string; latestName?: string; sizeBytes?: number; error?: string; state?: GoogleOAuthState }>;
-      googleDriveListBackups: () => Promise<GoogleDriveBackupFile[]>;
-      googleDriveRestoreBackup: (fileId: string) => Promise<{ ok: boolean; restoredFile?: string; dbPath?: string; state?: GoogleOAuthState }>;
+      googleAuthSaveConfig: (partial: Partial<Pick<GoogleOAuthState, 'branchName' | 'schoolName' | 'autoBackupOnClose' | 'autoBackupIntervalMin' | 'allowedEmails' | 'offlineCredsConfigured'>>) => Promise<GoogleOAuthState>;
+      googleDriveBackupNow: (opts?: { forceOverwrite?: boolean }) => Promise<{ ok: boolean; conflict?: boolean; folderError?: any; remote?: GoogleRemoteBackupInfo; localVersion?: number; fileName?: string; latestName?: string; sizeBytes?: number; error?: string; state?: GoogleOAuthState }>;
+      googleDriveListBackups: (folderId?: string) => Promise<GoogleDriveBackupFile[]>;
+      googleDriveRestoreBackup: (payload: string | { fileId?: string; folderId?: string }) => Promise<{ ok: boolean; restoredFile?: string; dbPath?: string; state?: GoogleOAuthState }>;
+      googleListDriveFolders: (search?: string) => Promise<Array<{ id: string; name: string; modifiedTime?: string }>>;
+      googleCreateDriveFolder: (folderName?: string) => Promise<{ id: string; name: string }>;
+      googleVerifyDriveFolder: (folderId?: string) => Promise<{ ok: boolean; reason?: string; folderId?: string; folderName?: string; message?: string; manifest?: any }>;
+      googleRegisterDriveFolder: (payload: { folderId: string; folderName?: string; schoolName?: string; schoolId?: string; confirmCopy?: boolean }) => Promise<{ ok: boolean; state: GoogleOAuthState }>;
+      googleDiscoverBackups: () => Promise<Array<{ folderId: string; folderName: string; schoolId: string; schoolName: string; dbVersion: number; modifiedTime: string; latestFile?: any }>>;
+      googleStartNewSchoolDb: (payload?: { schoolName?: string; schoolId?: string }) => Promise<{ ok: boolean; dataRoot: string; state: GoogleOAuthState }>;
+      googleOpenDriveFolderUrl: (folderId?: string) => Promise<{ ok: boolean }>;
       googleCheckNewerRemote: () => Promise<{ hasNewer: boolean; remote?: GoogleRemoteBackupInfo; state?: GoogleOAuthState }>;
       googleAcquireSessionLock: (opts?: { force?: boolean }) => Promise<{ ok: boolean; lockedByOther?: boolean; offline?: boolean; skipped?: boolean; lock?: GoogleSessionLockInfo; error?: string }>;
       googleHeartbeatSessionLock: () => Promise<{ ok: boolean; takenOver?: boolean; offline?: boolean; skipped?: boolean; lock?: GoogleSessionLockInfo; error?: string }>;

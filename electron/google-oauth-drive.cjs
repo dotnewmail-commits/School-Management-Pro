@@ -80,66 +80,196 @@ function unprotectSecret(stored, safeStorage) {
   return '';
 }
 
-function loadState(userDataDir, safeStorage) {
-  const defaults = {
+const MANIFEST_FILE = 'school_backup_manifest.json';
+
+function sanitizeId(raw) {
+  return String(raw || '').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'default';
+}
+
+function getDefaultProfileRoot(userDataDir, accountId, schoolId = 'school-main') {
+  return path.join(userDataDir, 'Profiles', sanitizeId(accountId), sanitizeId(schoolId));
+}
+
+function defaultAccountProfile(overrides = {}) {
+  return {
+    accountId: '',
     connected: false,
-    user: null, // { email, name, picture }
+    user: null, // { id, email, name, picture }
+    schoolId: 'school-main',
+    schoolName: 'Main School',
     branchName: 'Main Branch',
+    driveFolderId: '',
+    driveFolderName: '',
+    driveFolderParents: [],
+    localDataRoot: '',
     autoBackupOnClose: true,
-    allowedEmails: '',
+    autoBackupIntervalMin: 15,
+    keepDays: 30,
+    firstLoginCompleted: false,
     lastBackupAt: '',
     lastBackupFile: '',
     lastBackupSize: 0,
+    lastRestoreAt: '',
     lastStatus: '',
     lastError: '',
     pendingCloudBackup: false,
-    offlineCredsConfigured: false,
-    deviceId: '',
+    pendingReason: '',
+    dbVersion: 1,
+    lastRemoteVersion: 0,
+    lastDbSha256: '',
     lastSyncedRemoteTime: '',
     lastRemoteBackupId: '',
     lastRemoteDeviceId: '',
     blockedByNewerRemote: false,
+    backupHistory: [],
+    authorizedDevices: [],
     accessTokenEnc: '',
     refreshTokenEnc: '',
     expiresAt: 0,
+    ...overrides,
+  };
+}
+
+function loadStore(userDataDir) {
+  const empty = {
+    version: 2,
+    activeAccountId: '',
+    deviceId: '',
+    allowedEmails: '',
+    offlineCredsConfigured: false,
+    accounts: {},
   };
   try {
     const p = getStatePath(userDataDir);
-    if (fs.existsSync(p)) {
-      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-      return { ...defaults, ...parsed };
+    if (!fs.existsSync(p)) return empty;
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (parsed && parsed.version === 2 && parsed.accounts && typeof parsed.accounts === 'object') {
+      return { ...empty, ...parsed };
     }
-  } catch {}
-  return defaults;
+    // Migrate legacy v1 single-account state safely (only for that single account, with recovery backup)
+    try {
+      const bakPath = `${p}.pre-v2.bak.json`;
+      if (!fs.existsSync(bakPath)) fs.copyFileSync(p, bakPath);
+    } catch {}
+    const legacyEmail = String(parsed?.user?.email || '').trim().toLowerCase();
+    const legacyId = String(parsed?.user?.id || (legacyEmail ? `email:${legacyEmail}` : '')).trim();
+    const migrated = {
+      ...empty,
+      deviceId: parsed?.deviceId || '',
+      allowedEmails: parsed?.allowedEmails || '',
+      offlineCredsConfigured: Boolean(parsed?.offlineCredsConfigured),
+      activeAccountId: parsed?.connected && legacyId ? legacyId : '',
+      accounts: {},
+    };
+    if (legacyId) {
+      migrated.accounts[legacyId] = defaultAccountProfile({
+        ...parsed,
+        accountId: legacyId,
+        firstLoginCompleted: Boolean(parsed?.connected),
+      });
+    }
+    fs.writeFileSync(p, JSON.stringify(migrated, null, 2));
+    return migrated;
+  } catch {
+    return empty;
+  }
 }
 
-function saveState(userDataDir, state) {
+function saveStore(userDataDir, store) {
   try {
     const p = getStatePath(userDataDir);
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify(state, null, 2));
+    fs.writeFileSync(p, JSON.stringify(store, null, 2));
   } catch {}
+}
+
+function loadState(userDataDir, safeStorage) {
+  const store = loadStore(userDataDir);
+  const activeId = store.activeAccountId || '';
+  const prof = activeId && store.accounts[activeId]
+    ? defaultAccountProfile(store.accounts[activeId])
+    : defaultAccountProfile();
+  return {
+    ...prof,
+    accountId: activeId || prof.accountId || '',
+    deviceId: store.deviceId || prof.deviceId || '',
+    allowedEmails: store.allowedEmails || prof.allowedEmails || '',
+    offlineCredsConfigured: Boolean(store.offlineCredsConfigured || prof.offlineCredsConfigured),
+  };
+}
+
+function saveState(userDataDir, state) {
+  const store = loadStore(userDataDir);
+  const nextStore = {
+    ...store,
+    deviceId: state.deviceId || store.deviceId || '',
+    allowedEmails: typeof state.allowedEmails === 'string' ? state.allowedEmails : store.allowedEmails,
+    offlineCredsConfigured: typeof state.offlineCredsConfigured === 'boolean'
+      ? state.offlineCredsConfigured
+      : store.offlineCredsConfigured,
+  };
+  const acctId = String(state.accountId || state.user?.id || store.activeAccountId || '').trim();
+  if (acctId) {
+    const existing = store.accounts[acctId] || defaultAccountProfile({ accountId: acctId });
+    nextStore.accounts[acctId] = defaultAccountProfile({
+      ...existing,
+      ...state,
+      accountId: acctId,
+    });
+    if (state.connected) {
+      nextStore.activeAccountId = acctId;
+    } else if (store.activeAccountId === acctId && state.connected === false) {
+      nextStore.activeAccountId = '';
+    }
+  }
+  saveStore(userDataDir, nextStore);
 }
 
 function sanitizePublicState(state, userDataDir) {
   const client = getClientConfig(userDataDir);
+  const store = loadStore(userDataDir);
+  const savedAccounts = Object.values(store.accounts || {}).map((a) => ({
+    accountId: a.accountId,
+    email: a.user?.email || '',
+    name: a.user?.name || '',
+    schoolId: a.schoolId || 'school-main',
+    schoolName: a.schoolName || 'Main School',
+    driveFolderId: a.driveFolderId || '',
+    driveFolderName: a.driveFolderName || '',
+    localDataRoot: a.localDataRoot || '',
+    lastBackupAt: a.lastBackupAt || '',
+  }));
   return {
     configured: Boolean(client?.client_id),
     connected: Boolean(state.connected && state.user?.email),
+    accountId: state.accountId || state.user?.id || '',
     user: state.user || null,
+    schoolId: state.schoolId || 'school-main',
+    schoolName: state.schoolName || 'Main School',
     branchName: state.branchName || 'Main Branch',
+    driveFolderId: state.driveFolderId || '',
+    driveFolderName: state.driveFolderName || '',
+    localDataRoot: state.localDataRoot || '',
+    firstLoginCompleted: Boolean(state.firstLoginCompleted),
     autoBackupOnClose: state.autoBackupOnClose !== false,
+    autoBackupIntervalMin: Number(state.autoBackupIntervalMin) || 15,
     allowedEmails: state.allowedEmails || '',
     lastBackupAt: state.lastBackupAt || '',
     lastBackupFile: state.lastBackupFile || '',
     lastBackupSize: Number(state.lastBackupSize) || 0,
+    lastRestoreAt: state.lastRestoreAt || '',
     lastStatus: state.lastStatus || '',
     lastError: state.lastError || '',
     pendingCloudBackup: Boolean(state.pendingCloudBackup),
     offlineCredsConfigured: Boolean(state.offlineCredsConfigured),
     deviceId: state.deviceId || '',
+    dbVersion: Number(state.dbVersion) || 1,
+    lastRemoteVersion: Number(state.lastRemoteVersion) || 0,
     lastSyncedRemoteTime: state.lastSyncedRemoteTime || '',
     blockedByNewerRemote: Boolean(state.blockedByNewerRemote),
+    backupHistory: Array.isArray(state.backupHistory) ? state.backupHistory.slice(0, 20) : [],
+    authorizedDevices: Array.isArray(state.authorizedDevices) ? state.authorizedDevices : [],
+    savedAccounts,
   };
 }
 
@@ -283,9 +413,9 @@ async function signInWithGoogle({ userDataDir, safeStorage, shell, purpose = 'lo
     throw new Error('Could not fetch Google user profile.');
   }
 
-  const cur = loadState(userDataDir, safeStorage);
-  if (purpose === 'login' && cur.allowedEmails && cur.allowedEmails.trim()) {
-    const allowed = cur.allowedEmails
+  const store = loadStore(userDataDir);
+  if (purpose === 'login' && store.allowedEmails && store.allowedEmails.trim()) {
+    const allowed = store.allowedEmails
       .split(/[,;\s]+/)
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
@@ -294,23 +424,66 @@ async function signInWithGoogle({ userDataDir, safeStorage, shell, purpose = 'lo
     }
   }
 
-  const next = {
-    ...cur,
+  const emailLower = String(userJson.email).trim().toLowerCase();
+  const accountId = String(userJson.id || '').trim() || `email:${emailLower}`;
+
+  // Promote any legacy email-keyed profile to stable Google OAuth ID
+  let existingProfile = store.accounts[accountId] || store.accounts[`email:${emailLower}`] || null;
+  const isFirstTimeAccount = !existingProfile || !existingProfile.firstLoginCompleted;
+  if (!existingProfile) {
+    existingProfile = defaultAccountProfile({
+      accountId,
+      schoolId: `school-${sanitizeId(accountId).slice(0, 12)}`,
+      localDataRoot: getDefaultProfileRoot(userDataDir, accountId, `school-${sanitizeId(accountId).slice(0, 12)}`),
+    });
+  } else if (store.accounts[`email:${emailLower}`] && !store.accounts[accountId]) {
+    delete store.accounts[`email:${emailLower}`];
+  }
+
+  // Suspend / clear previous active session tokens cleanly before switching
+  if (store.activeAccountId && store.activeAccountId !== accountId && store.accounts[store.activeAccountId]) {
+    store.accounts[store.activeAccountId].connected = false;
+  }
+
+  const deviceId = store.deviceId || crypto.randomUUID();
+  const deviceName = String(os.hostname() || 'School PC').slice(0, 64);
+  const devList = Array.isArray(existingProfile.authorizedDevices) ? [...existingProfile.authorizedDevices] : [];
+  const devIdx = devList.findIndex((d) => d.deviceId === deviceId);
+  const devEntry = { deviceId, deviceName, lastSeenAt: new Date().toISOString() };
+  if (devIdx >= 0) devList[devIdx] = devEntry;
+  else devList.push(devEntry);
+
+  const nextProfile = defaultAccountProfile({
+    ...existingProfile,
+    accountId,
     connected: true,
     user: {
+      id: userJson.id || accountId,
       email: userJson.email,
       name: userJson.name || userJson.email,
       picture: userJson.picture || '',
     },
+    localDataRoot: existingProfile.localDataRoot || getDefaultProfileRoot(userDataDir, accountId, existingProfile.schoolId || 'school-main'),
+    authorizedDevices: devList.slice(-20),
     accessTokenEnc: protectSecret(tokenJson.access_token, safeStorage),
     refreshTokenEnc: tokenJson.refresh_token
       ? protectSecret(tokenJson.refresh_token, safeStorage)
-      : cur.refreshTokenEnc,
+      : existingProfile.refreshTokenEnc,
     expiresAt: Date.now() + (Number(tokenJson.expires_in) || 3600) * 1000,
     lastError: '',
+  });
+
+  store.deviceId = deviceId;
+  store.activeAccountId = accountId;
+  store.accounts[accountId] = nextProfile;
+  saveStore(userDataDir, store);
+
+  const fullState = loadState(userDataDir, safeStorage);
+  return {
+    ok: true,
+    isFirstTimeAccount,
+    state: sanitizePublicState(fullState, userDataDir),
   };
-  saveState(userDataDir, next);
-  return { ok: true, state: sanitizePublicState(next, userDataDir) };
 }
 
 async function getValidAccessToken(userDataDir, safeStorage) {
@@ -652,19 +825,236 @@ async function upsertDriveFile(accessToken, folderId, fileName, fileBuffer, appP
   return uploadJson;
 }
 
+async function readDriveJsonFile(accessToken, folderId, fileName) {
+  try {
+    const q = encodeURIComponent(`name='${fileName}' and '${folderId}' in parents and trashed=false`);
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const json = await res.json();
+    const id = res.ok ? json.files?.[0]?.id : null;
+    if (!id) return null;
+    const dl = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!dl.ok) return null;
+    return await dl.json();
+  } catch {
+    return null;
+  }
+}
+
+async function verifyDriveFolder(accessToken, folderId, expectedSchoolId = '', expectedAccountId = '') {
+  if (!folderId) {
+    return { ok: false, reason: 'not_configured', message: 'No Google Drive backup folder is selected for this account.' };
+  }
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=id,name,mimeType,trashed,parents,capabilities(canAddChildren,canEdit,canListChildren)`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (res.status === 404) {
+    return { ok: false, reason: 'missing_or_deleted', message: 'The registered Google Drive backup folder was not found or was deleted.' };
+  }
+  const meta = await res.json();
+  if (!res.ok || !meta?.id) {
+    return { ok: false, reason: 'inaccessible', message: meta?.error?.message || 'Cannot access the registered Google Drive folder.' };
+  }
+  if (meta.trashed) {
+    return { ok: false, reason: 'trashed', folderName: meta.name || '', message: `Backup folder "${meta.name}" is in Google Drive Trash. Restore it or select another folder.` };
+  }
+  if (meta.mimeType !== 'application/vnd.google-apps.folder') {
+    return { ok: false, reason: 'not_a_folder', message: 'The registered Google Drive ID is not a folder.' };
+  }
+  if (meta.capabilities && (meta.capabilities.canAddChildren === false || meta.capabilities.canEdit === false)) {
+    return { ok: false, reason: 'no_write_permission', folderName: meta.name || '', message: `Your Google account does not have write permission for "${meta.name}".` };
+  }
+  const manifest = await readDriveJsonFile(accessToken, folderId, MANIFEST_FILE);
+  if (manifest && manifest.folderId && manifest.folderId !== folderId) {
+    return {
+      ok: false,
+      reason: 'copied_folder',
+      folderId,
+      folderName: meta.name || '',
+      manifest,
+      message: `Folder "${meta.name}" appears to be a copy of another backup folder (original ID: ${manifest.folderId}). Please confirm before using it.`,
+    };
+  }
+  if (manifest && expectedSchoolId && manifest.schoolId && manifest.schoolId !== expectedSchoolId) {
+    return {
+      ok: false,
+      reason: 'school_mismatch',
+      folderId,
+      folderName: meta.name || '',
+      manifest,
+      message: `Folder "${meta.name}" belongs to a different school (${manifest.schoolName || manifest.schoolId}).`,
+    };
+  }
+  return {
+    ok: true,
+    folderId: meta.id,
+    folderName: meta.name || '',
+    parents: meta.parents || [],
+    capabilities: meta.capabilities || {},
+    manifest,
+  };
+}
+
+async function listDriveFolders(accessToken, search = '') {
+  const safeSearch = String(search || '').trim().replace(/'/g, "\\'");
+  const qStr = safeSearch
+    ? `mimeType='application/vnd.google-apps.folder' and trashed=false and name contains '${safeSearch}'`
+    : `mimeType='application/vnd.google-apps.folder' and trashed=false`;
+  const q = encodeURIComponent(qStr);
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=100&fields=files(id,name,parents,modifiedTime,capabilities(canAddChildren,canEdit))`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error?.message || 'Failed to list Google Drive folders.');
+  }
+  return (json.files || []).filter((f) => !f.capabilities || f.capabilities.canAddChildren !== false);
+}
+
+async function createDriveFolder(accessToken, folderName) {
+  const name = String(folderName || '').trim() || DRIVE_FOLDER_NAME;
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,parents', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name,
+      mimeType: 'application/vnd.google-apps.folder',
+    }),
+  });
+  const createJson = await createRes.json();
+  if (!createRes.ok || !createJson.id) {
+    throw new Error(createJson.error?.message || 'Failed to create Google Drive folder.');
+  }
+  return { id: createJson.id, name: createJson.name || name, parents: createJson.parents || [] };
+}
+
+async function discoverAccountBackupsOnDrive(accessToken) {
+  const q = encodeURIComponent(`(name='${MANIFEST_FILE}' or (name contains 'school_' and name contains '_latest.db')) and trashed=false`);
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=50&fields=files(id,name,parents,size,modifiedTime,appProperties)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error?.message || 'Failed to search Google Drive backups.');
+  }
+  const files = json.files || [];
+  const byFolder = new Map();
+  for (const f of files) {
+    const folderId = f.parents?.[0] || '';
+    if (!folderId) continue;
+    const entry = byFolder.get(folderId) || { folderId, folderName: '', dbFiles: [], manifest: null, modifiedTime: f.modifiedTime || '' };
+    if (f.name === MANIFEST_FILE) {
+      entry.manifest = await readDriveJsonFile(accessToken, folderId, MANIFEST_FILE);
+    } else if (String(f.name || '').endsWith('.db')) {
+      entry.dbFiles.push(f);
+    }
+    if (!entry.modifiedTime || (f.modifiedTime && f.modifiedTime > entry.modifiedTime)) {
+      entry.modifiedTime = f.modifiedTime;
+    }
+    byFolder.set(folderId, entry);
+  }
+  const results = [];
+  for (const [folderId, item] of byFolder.entries()) {
+    try {
+      const fRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=id,name,trashed`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (fRes.ok) {
+        const fMeta = await fRes.json();
+        if (fMeta.trashed) continue;
+        item.folderName = fMeta.name || item.manifest?.folderName || folderId;
+      }
+    } catch {}
+    results.push({
+      folderId,
+      folderName: item.folderName || folderId,
+      schoolId: item.manifest?.schoolId || '',
+      schoolName: item.manifest?.schoolName || item.folderName || 'School Backup',
+      dbVersion: Number(item.manifest?.dbVersion) || 0,
+      modifiedTime: item.modifiedTime || '',
+      latestFile: item.dbFiles[0] || null,
+      manifest: item.manifest,
+    });
+  }
+  return results;
+}
+
+async function registerDriveFolderForAccount({ userDataDir, safeStorage, folderId, folderName = '', schoolName = '', schoolId = '', confirmCopy = false }) {
+  const cur = loadState(userDataDir, safeStorage);
+  if (!cur.connected || !cur.accountId) {
+    throw new Error('Please sign in with Google first.');
+  }
+  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  const v = await verifyDriveFolder(accessToken, folderId, '', cur.accountId);
+  if (!v.ok) {
+    if (v.reason === 'copied_folder' && confirmCopy) {
+      // Operator explicitly confirmed registering the copied folder
+    } else {
+      throw new Error(v.message || 'Selected Google Drive folder is not accessible.');
+    }
+  }
+  const nextSchoolName = String(schoolName || v.manifest?.schoolName || cur.schoolName || 'Main School').trim();
+  const nextSchoolId = String(schoolId || v.manifest?.schoolId || cur.schoolId || `school-${sanitizeId(cur.accountId).slice(0, 12)}`).trim();
+  const nextProfile = {
+    ...cur,
+    driveFolderId: folderId,
+    driveFolderName: v.folderName || folderName || cur.driveFolderName,
+    driveFolderParents: v.parents || [],
+    schoolId: nextSchoolId,
+    schoolName: nextSchoolName,
+    firstLoginCompleted: true,
+    lastError: '',
+  };
+  saveState(userDataDir, nextProfile);
+  return { ok: true, verification: v, state: sanitizePublicState(nextProfile, userDataDir) };
+}
+
+async function resolveVerifiedAccountFolder(accessToken, cur, userDataDir, safeStorage) {
+  if (!cur.driveFolderId) {
+    return {
+      ok: false,
+      reason: 'not_configured',
+      message: 'No Google Drive backup folder is registered for this account. Please select or create one in Google Drive Settings.',
+    };
+  }
+  const v = await verifyDriveFolder(accessToken, cur.driveFolderId, cur.schoolId, cur.accountId);
+  if (!v.ok) return v;
+  // Auto-update folder name/parents if user renamed or relocated the folder in Google Drive
+  if (v.folderName && v.folderName !== cur.driveFolderName) {
+    saveState(userDataDir, {
+      ...cur,
+      driveFolderName: v.folderName,
+      driveFolderParents: v.parents || [],
+    });
+  }
+  return v;
+}
+
 async function checkNewerRemoteBackup({ userDataDir, safeStorage }) {
   const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
   const cur = { ...loadState(userDataDir, safeStorage), deviceId };
-  if (!cur.connected || !cur.user?.email) return { hasNewer: false };
+  if (!cur.connected || !cur.user?.email || !cur.driveFolderId) return { hasNewer: false };
   const accessToken = await getValidAccessToken(userDataDir, safeStorage);
-  const folderId = await ensureDriveBackupFolder(accessToken);
-  const remote = await getDriveLatestBranchFile(accessToken, folderId, cur.branchName);
-  if (isRemoteNewerFromOtherPc(remote, cur)) {
-    const updated = { ...cur, blockedByNewerRemote: true };
+  const v = await resolveVerifiedAccountFolder(accessToken, cur, userDataDir, safeStorage);
+  if (!v.ok) {
+    return { hasNewer: false, folderError: v, state: sanitizePublicState(cur, userDataDir) };
+  }
+  const remote = await getDriveLatestBranchFile(accessToken, v.folderId, cur.branchName);
+  const remoteVer = Number(v.manifest?.dbVersion || remote?.appProperties?.dbVersion || 0);
+  const hasNewerVersion = remoteVer > 0 && cur.lastRemoteVersion > 0 && remoteVer > cur.lastRemoteVersion;
+  if (hasNewerVersion || isRemoteNewerFromOtherPc(remote, cur)) {
+    const updated = { ...cur, driveFolderName: v.folderName || cur.driveFolderName, blockedByNewerRemote: true };
     saveState(userDataDir, updated);
     return {
       hasNewer: true,
-      remote: formatRemoteInfo(remote),
+      remote: { ...formatRemoteInfo(remote), dbVersion: remoteVer },
       state: sanitizePublicState(updated, userDataDir),
     };
   }
@@ -676,32 +1066,52 @@ async function checkNewerRemoteBackup({ userDataDir, safeStorage }) {
   return { hasNewer: false, state: sanitizePublicState(cur, userDataDir) };
 }
 
-async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwrite = false }) {
+async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwrite = false, expectedAccountId = '' }) {
   const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
   const cur = { ...loadState(userDataDir, safeStorage), deviceId };
+  const jobAccountId = cur.accountId || '';
+  if (expectedAccountId && expectedAccountId !== jobAccountId) {
+    return { ok: false, aborted: true, error: 'Backup cancelled because the active Google account changed.' };
+  }
   try {
     const accessToken = await getValidAccessToken(userDataDir, safeStorage);
-    const folderId = await ensureDriveBackupFolder(accessToken);
+    const folderCheck = await resolveVerifiedAccountFolder(accessToken, cur, userDataDir, safeStorage);
+    if (!folderCheck.ok) {
+      const updated = { ...cur, lastStatus: 'error', lastError: folderCheck.message, pendingCloudBackup: true };
+      saveState(userDataDir, updated);
+      return { ok: false, folderError: folderCheck, error: folderCheck.message, state: sanitizePublicState(updated, userDataDir) };
+    }
+    const folderId = folderCheck.folderId;
 
-    if (!forceOverwrite) {
-      const existingRemote = await getDriveLatestBranchFile(accessToken, folderId, cur.branchName);
-      if (isRemoteNewerFromOtherPc(existingRemote, cur)) {
-        const msg = `Newer backup found from ${existingRemote.appProperties?.deviceName || 'another PC'}. Restore it first before uploading.`;
-        const updated = {
-          ...cur,
-          blockedByNewerRemote: true,
-          lastStatus: 'error',
-          lastError: msg,
-        };
-        saveState(userDataDir, updated);
-        return {
-          ok: false,
-          conflict: true,
-          remote: formatRemoteInfo(existingRemote),
-          error: msg,
-          state: sanitizePublicState(updated, userDataDir),
-        };
-      }
+    const existingRemote = await getDriveLatestBranchFile(accessToken, folderId, cur.branchName);
+    const remoteVer = Number(folderCheck.manifest?.dbVersion || existingRemote?.appProperties?.dbVersion || 0);
+    const localVer = Number(cur.dbVersion) || 1;
+    const remoteAhead = (remoteVer > 0 && cur.lastRemoteVersion > 0 && remoteVer > cur.lastRemoteVersion) || isRemoteNewerFromOtherPc(existingRemote, cur);
+
+    if (!forceOverwrite && remoteAhead) {
+      const msg = `Newer backup found (v${remoteVer || '?'} from ${existingRemote?.appProperties?.deviceName || 'another PC'}). Restore or resolve conflict before uploading.`;
+      const updated = {
+        ...cur,
+        driveFolderName: folderCheck.folderName || cur.driveFolderName,
+        blockedByNewerRemote: true,
+        lastStatus: 'error',
+        lastError: msg,
+      };
+      saveState(userDataDir, updated);
+      return {
+        ok: false,
+        conflict: true,
+        remote: { ...formatRemoteInfo(existingRemote), dbVersion: remoteVer },
+        localVersion: localVer,
+        error: msg,
+        state: sanitizePublicState(updated, userDataDir),
+      };
+    }
+
+    // Re-verify active account before reading/uploading DB (prevents cross-account leakage during account switch)
+    const latestActive = loadState(userDataDir, safeStorage);
+    if (latestActive.accountId !== jobAccountId || !latestActive.connected) {
+      return { ok: false, aborted: true, error: 'Backup aborted because Google account session changed.' };
     }
 
     const snap = db.backupNow();
@@ -712,6 +1122,8 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwr
     if (!buf || buf.length === 0) {
       throw new Error('Source database is empty.');
     }
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    const nextVersion = Math.max(localVer, remoteVer) + (sha256 !== cur.lastDbSha256 ? 1 : 0);
 
     const slug = slugBranch(cur.branchName);
     const today = new Date().toISOString().slice(0, 10);
@@ -721,10 +1133,38 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwr
       deviceId,
       deviceName: String(os.hostname() || 'School PC').slice(0, 64),
       branchSlug: slug,
+      accountId: jobAccountId,
+      schoolId: cur.schoolId || 'school-main',
+      dbVersion: String(nextVersion),
     };
 
     const latestMeta = await upsertDriveFile(accessToken, folderId, latestName, buf, appProperties);
     const dailyMeta = await upsertDriveFile(accessToken, folderId, dailyName, buf, appProperties);
+
+    const nowIso = new Date().toISOString();
+    const manifestPayload = {
+      app: 'School Management Pro',
+      accountId: jobAccountId,
+      email: cur.user?.email || '',
+      schoolId: cur.schoolId || 'school-main',
+      schoolName: cur.schoolName || 'Main School',
+      folderId,
+      folderName: folderCheck.folderName || cur.driveFolderName || '',
+      branchName: cur.branchName || 'Main Branch',
+      dbVersion: nextVersion,
+      sha256,
+      sizeBytes: buf.length,
+      deviceId,
+      deviceName: String(os.hostname() || 'School PC').slice(0, 64),
+      updatedAt: nowIso,
+    };
+    await upsertDriveFile(
+      accessToken,
+      folderId,
+      MANIFEST_FILE,
+      Buffer.from(JSON.stringify(manifestPayload, null, 2), 'utf8'),
+      { accountId: jobAccountId, schoolId: cur.schoolId || 'school-main' }
+    );
 
     const dataDir = path.dirname(snap.dbPath);
     let mediaSync = { photos: { uploaded: 0, skipped: 0 }, assets: { uploaded: 0, skipped: 0 } };
@@ -735,9 +1175,24 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwr
       console.warn('[GDrive] Non-fatal media sync warning:', mediaErr?.message || mediaErr);
     }
 
-    const nowIso = new Date().toISOString();
+    const hist = Array.isArray(cur.backupHistory) ? cur.backupHistory : [];
+    const nextHist = [
+      {
+        type: 'backup',
+        at: nowIso,
+        fileName: dailyMeta.name || dailyName,
+        sizeBytes: buf.length,
+        dbVersion: nextVersion,
+        folderId,
+        folderName: folderCheck.folderName || cur.driveFolderName || '',
+        deviceName: manifestPayload.deviceName,
+      },
+      ...hist,
+    ].slice(0, 50);
+
     const updated = {
       ...cur,
+      driveFolderName: folderCheck.folderName || cur.driveFolderName,
       lastBackupAt: nowIso,
       lastBackupFile: dailyMeta.name || dailyName,
       lastBackupSize: buf.length,
@@ -745,9 +1200,13 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwr
       lastError: '',
       pendingCloudBackup: false,
       blockedByNewerRemote: false,
+      dbVersion: nextVersion,
+      lastRemoteVersion: nextVersion,
+      lastDbSha256: sha256,
       lastSyncedRemoteTime: latestMeta.modifiedTime || nowIso,
       lastRemoteBackupId: latestMeta.id || '',
       lastRemoteDeviceId: deviceId,
+      backupHistory: nextHist,
     };
     saveState(userDataDir, updated);
     return {
@@ -755,6 +1214,7 @@ async function backupDatabaseToDrive({ db, userDataDir, safeStorage, forceOverwr
       fileName: dailyName,
       latestName,
       sizeBytes: buf.length,
+      dbVersion: nextVersion,
       mediaSync,
       state: sanitizePublicState(updated, userDataDir),
     };
@@ -831,12 +1291,20 @@ async function syncPendingDriveBackup({ db, userDataDir, safeStorage, onStatus, 
   }
 }
 
-async function listDriveBackups({ userDataDir, safeStorage }) {
+async function listDriveBackups({ userDataDir, safeStorage, folderId: explicitFolderId = '' }) {
+  const cur = loadState(userDataDir, safeStorage);
   const accessToken = await getValidAccessToken(userDataDir, safeStorage);
-  const folderId = await ensureDriveBackupFolder(accessToken);
-  const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+  const targetFolderId = explicitFolderId || cur.driveFolderId;
+  if (!targetFolderId) {
+    throw new Error('No Google Drive backup folder is registered for this account.');
+  }
+  const v = await verifyDriveFolder(accessToken, targetFolderId, '', cur.accountId);
+  if (!v.ok) {
+    throw new Error(v.message || 'Registered Google Drive folder is inaccessible.');
+  }
+  const q = encodeURIComponent(`'${v.folderId}' in parents and trashed=false`);
   const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&fields=files(id,name,size,modifiedTime)`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&fields=files(id,name,size,modifiedTime,appProperties)`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
   const json = await res.json();
@@ -846,28 +1314,37 @@ async function listDriveBackups({ userDataDir, safeStorage }) {
   return (json.files || []).filter((f) => String(f.name || '').endsWith('.db'));
 }
 
-async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) {
+async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId, folderId: explicitFolderId = '' }) {
   const deviceId = getOrCreateDeviceId(userDataDir, safeStorage);
   const cur = { ...loadState(userDataDir, safeStorage), deviceId };
   const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  const targetFolderId = explicitFolderId || cur.driveFolderId;
+
   let targetId = fileId;
   let targetMeta = null;
   if (!targetId) {
-    const files = await listDriveBackups({ userDataDir, safeStorage });
+    const files = await listDriveBackups({ userDataDir, safeStorage, folderId: targetFolderId });
     if (files.length === 0) {
-      throw new Error('No .db backup files found in your Google Drive "School Management Pro Backups" folder.');
+      throw new Error('No .db backup files found in the selected Google Drive folder.');
     }
     targetId = files[0].id;
     targetMeta = files[0];
   } else {
     try {
       const mRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?fields=id,name,size,modifiedTime,appProperties`,
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?fields=id,name,size,modifiedTime,appProperties,parents`,
         { headers: { Authorization: `Bearer ${accessToken}` } }
       );
       if (mRes.ok) targetMeta = await mRes.json();
     } catch {}
   }
+
+  // Create local recovery backup before importing remote database
+  try {
+    if (typeof db.backupNow === 'function') {
+      db.backupNow();
+    }
+  } catch {}
 
   const dlRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?alt=media`, {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -877,24 +1354,46 @@ async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) 
   }
   const arrBuf = await dlRes.arrayBuffer();
   const buf = Buffer.from(arrBuf);
+  const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
   const out = await db.restoreFromBuffer(buf);
 
+  const effectiveFolderId = targetFolderId || targetMeta?.parents?.[0] || '';
   let mediaRestored = { photos: { downloaded: 0, skipped: 0 }, assets: { downloaded: 0, skipped: 0 } };
-  try {
-    const folderId = await ensureDriveBackupFolder(accessToken);
-    const dbPath = typeof db.getDbPath === 'function' ? db.getDbPath() : '';
-    if (dbPath) {
-      const dataDir = path.dirname(dbPath);
-      mediaRestored.photos = await restoreMediaDirFromDrive(accessToken, folderId, 'photos', path.join(dataDir, 'photos'));
-      mediaRestored.assets = await restoreMediaDirFromDrive(accessToken, folderId, 'assets', path.join(dataDir, 'assets'));
+  if (effectiveFolderId) {
+    try {
+      const dbPath = typeof db.getDbPath === 'function' ? db.getDbPath() : '';
+      if (dbPath) {
+        const dataDir = path.dirname(dbPath);
+        mediaRestored.photos = await restoreMediaDirFromDrive(accessToken, effectiveFolderId, 'photos', path.join(dataDir, 'photos'));
+        mediaRestored.assets = await restoreMediaDirFromDrive(accessToken, effectiveFolderId, 'assets', path.join(dataDir, 'assets'));
+      }
+    } catch (mediaErr) {
+      console.warn('[GDrive] Non-fatal media restore warning:', mediaErr?.message || mediaErr);
     }
-  } catch (mediaErr) {
-    console.warn('[GDrive] Non-fatal media restore warning:', mediaErr?.message || mediaErr);
   }
 
   const nowIso = new Date().toISOString();
+  const remoteVer = Number(targetMeta?.appProperties?.dbVersion || cur.lastRemoteVersion || 1);
+  const hist = Array.isArray(cur.backupHistory) ? cur.backupHistory : [];
+  const nextHist = [
+    {
+      type: 'restore',
+      at: nowIso,
+      fileName: targetMeta?.name || targetId,
+      sizeBytes: buf.length,
+      dbVersion: remoteVer,
+      folderId: effectiveFolderId,
+      folderName: cur.driveFolderName || '',
+      deviceName: String(os.hostname() || 'School PC').slice(0, 64),
+    },
+    ...hist,
+  ].slice(0, 50);
+
   const updated = {
     ...cur,
+    driveFolderId: effectiveFolderId || cur.driveFolderId,
+    firstLoginCompleted: true,
+    lastRestoreAt: nowIso,
     lastBackupAt: nowIso,
     lastBackupFile: targetMeta?.name || targetId,
     lastBackupSize: buf.length,
@@ -902,9 +1401,13 @@ async function restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId }) 
     lastError: '',
     pendingCloudBackup: false,
     blockedByNewerRemote: false,
+    dbVersion: remoteVer,
+    lastRemoteVersion: remoteVer,
+    lastDbSha256: sha256,
     lastSyncedRemoteTime: targetMeta?.modifiedTime || nowIso,
     lastRemoteBackupId: targetMeta?.id || targetId,
     lastRemoteDeviceId: targetMeta?.appProperties?.deviceId || '',
+    backupHistory: nextHist,
   };
   saveState(userDataDir, updated);
   return { ok: true, restoredFile: targetMeta?.name || targetId, mediaRestored, state: sanitizePublicState(updated, userDataDir), ...out };
@@ -1094,27 +1597,64 @@ async function releaseSessionLock({ userDataDir, safeStorage }) {
 }
 
 function signOutGoogle(userDataDir, safeStorage) {
+  const store = loadStore(userDataDir);
+  const activeId = store.activeAccountId;
+  if (activeId && store.accounts[activeId]) {
+    store.accounts[activeId] = {
+      ...store.accounts[activeId],
+      connected: false,
+      accessTokenEnc: '',
+      refreshTokenEnc: '',
+      expiresAt: 0,
+      lastError: '',
+    };
+  }
+  store.activeAccountId = '';
+  saveStore(userDataDir, store);
+  return sanitizePublicState(defaultAccountProfile(), userDataDir);
+}
+
+async function listDriveFoldersForAccount({ userDataDir, safeStorage, search = '' }) {
+  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  return listDriveFolders(accessToken, search);
+}
+
+async function createDriveFolderForAccount({ userDataDir, safeStorage, folderName = '' }) {
+  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  return createDriveFolder(accessToken, folderName);
+}
+
+async function verifyDriveFolderForAccount({ userDataDir, safeStorage, folderId = '' }) {
   const cur = loadState(userDataDir, safeStorage);
-  const next = {
-    ...cur,
-    connected: false,
-    user: null,
-    accessTokenEnc: '',
-    refreshTokenEnc: '',
-    expiresAt: 0,
-    lastError: '',
-  };
-  saveState(userDataDir, next);
-  return sanitizePublicState(next, userDataDir);
+  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  const targetId = folderId || cur.driveFolderId;
+  return verifyDriveFolder(accessToken, targetId, cur.schoolId, cur.accountId);
+}
+
+async function discoverBackupsForAccount({ userDataDir, safeStorage }) {
+  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  return discoverAccountBackupsOnDrive(accessToken);
 }
 
 module.exports = {
   getClientConfig,
+  loadStore,
+  saveStore,
   loadState,
   saveState,
   sanitizePublicState,
+  getDefaultProfileRoot,
   signInWithGoogle,
   signOutGoogle,
+  verifyDriveFolder,
+  listDriveFolders,
+  createDriveFolder,
+  discoverAccountBackupsOnDrive,
+  listDriveFoldersForAccount,
+  createDriveFolderForAccount,
+  verifyDriveFolderForAccount,
+  discoverBackupsForAccount,
+  registerDriveFolderForAccount,
   backupDatabaseToDrive,
   checkNewerRemoteBackup,
   isRemoteNewerFromOtherPc,
