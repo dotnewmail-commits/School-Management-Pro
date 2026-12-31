@@ -151,6 +151,9 @@ function createWindow() {
           const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
           const recPass = localAuthUsb.unprotectLocalSecret(profCfg.schools?.[syncState.schoolId]?.recoveryEnc || '', safeStorage);
           if (recPass) {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('usbSync:progress', { stage: 'Saving to PC & Preparing USB Backup...', percent: 10, modal: true, title: 'Closing Software — Syncing PC & USB' });
+            }
             await localAuthUsb.performUsbBackupAsync({
               db,
               userDataDir,
@@ -158,6 +161,11 @@ function createWindow() {
               recoveryPassword: recPass,
               backupType: 'auto_on_close',
               operator: 'AutoClose',
+              onProgress: (p) => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  mainWindow.webContents.send('usbSync:progress', { ...p, modal: true, title: 'Closing Software — Syncing PC & USB' });
+                }
+              },
             });
             finishAndClose();
             return;
@@ -179,6 +187,9 @@ function createWindow() {
         } else if (choice.response === 1) {
           finishAndClose();
         } else {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('usbSync:progress', { stage: '', percent: 0, modal: false });
+          }
           isBackingUpOnClose = false;
         }
       } catch {

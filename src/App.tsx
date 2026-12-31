@@ -186,6 +186,7 @@ export default function App() {
   } | null>(null);
   const [checkingSessionLock, setCheckingSessionLock] = useState(false);
   const [usbSyncProgress, setUsbSyncProgress] = useState<{ stage: string; percent: number } | null>(null);
+  const [syncModalOverlay, setSyncModalOverlay] = useState<{ title: string; stage: string; percent: number } | null>(null);
   const branding = useSchoolBranding();
 
   useEffect(() => {
@@ -239,7 +240,22 @@ export default function App() {
       } catch {}
     };
     const unsubProg = window.api.onUsbSyncProgress?.((p) => {
-      if (p?.stage) setUsbSyncProgress(p);
+      if (p?.modal === false) {
+        setSyncModalOverlay(null);
+        return;
+      }
+      if (p?.stage) {
+        setUsbSyncProgress({ stage: p.stage, percent: p.percent });
+        if (p.modal) {
+          setSyncModalOverlay({
+            title: p.title || 'Saving & Synchronizing PC and USB',
+            stage: p.stage,
+            percent: p.percent,
+          });
+        } else {
+          setSyncModalOverlay((prev) => (prev ? { ...prev, stage: p.stage, percent: p.percent } : prev));
+        }
+      }
     });
     pollUsb();
     timer = setInterval(pollUsb, 5000);
@@ -848,18 +864,41 @@ export default function App() {
           <span className="hidden xl:inline">User: <strong className="text-white">{branding?.admin_name || 'Admin'}</strong></span>
           <button
             type="button"
-            onClick={() => {
-              window.api.usbSyncSyncNow?.().catch(() => {});
-              setIsUnlocked(false);
+            onClick={async () => {
+              setSyncModalOverlay({
+                title: 'Logging Out — Syncing PC & USB',
+                stage: 'Saving database to PC...',
+                percent: 10,
+              });
               try {
-                localStorage.removeItem('smp_unlocked');
-                sessionStorage.removeItem('smp_unlocked');
-              } catch {}
-              setSessionLockedByOther(null);
-              setIsUnlocked(false);
+                await window.api.backupNow?.().catch(() => null);
+                setSyncModalOverlay({
+                  title: 'Logging Out — Syncing PC & USB',
+                  stage: 'Checking registered USB...',
+                  percent: 20,
+                });
+                const res = await window.api.usbSyncSyncNow?.().catch(() => null);
+                if (res?.ok) {
+                  setSyncModalOverlay({
+                    title: 'Logging Out — Syncing PC & USB',
+                    stage: res.message || 'Synchronization complete!',
+                    percent: 100,
+                  });
+                }
+              } finally {
+                setTimeout(() => {
+                  setSyncModalOverlay(null);
+                  try {
+                    localStorage.removeItem('smp_unlocked');
+                    sessionStorage.removeItem('smp_unlocked');
+                  } catch {}
+                  setSessionLockedByOther(null);
+                  setIsUnlocked(false);
+                }, 350);
+              }
             }}
             className="px-2 py-1 rounded-lg bg-white/10 hover:bg-rose-500/80 border border-white/15 text-slate-100 flex items-center gap-1 text-xs font-semibold transition"
-            title="Log Out / Lock Screen"
+            title="Log Out & Sync PC + USB"
           >
             <Lock className="w-3.5 h-3.5" />
           </button>
@@ -1273,6 +1312,34 @@ export default function App() {
             <p className="text-[11px] text-slate-400">
               All your school data, fees, and backups are safely preserved during the update.
             </p>
+          </div>
+        </div>
+      )}
+
+      {syncModalOverlay && (
+        <div className="fixed inset-0 z-[130] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-600 shrink-0">
+                <RefreshCw className="w-5 h-5 animate-spin" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">{syncModalOverlay.title}</h3>
+                <p className="text-xs text-slate-600">{syncModalOverlay.stage}</p>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-sky-600 rounded-full transition-all duration-300 ease-out"
+                  style={{ width: `${Math.max(5, Math.min(100, syncModalOverlay.percent))}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[11px] font-semibold text-slate-500">
+                <span>Please wait...</span>
+                <span className="font-mono text-sky-700">{syncModalOverlay.percent}%</span>
+              </div>
+            </div>
           </div>
         </div>
       )}
