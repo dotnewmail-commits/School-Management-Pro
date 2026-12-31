@@ -22,27 +22,45 @@ interface DashboardProps {
 export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const [stats, setStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string>('');
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [showDuesPdf, setShowDuesPdf] = useState(false);
 
-  const loadStats = async (isManual = false) => {
+  const loadStats = async (isManual = false, isCancelled?: () => boolean) => {
     if (isManual) setRefreshing(true);
+    setLoadError('');
     try {
-      const data = await window.api.dashboardStats();
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Dashboard data request timed out. Please retry.')), 10000)
+      );
+      const data = await Promise.race([window.api.dashboardStats(), timeoutPromise]);
+      if (isCancelled?.()) return;
+      if (!data) {
+        throw new Error('Dashboard returned empty data.');
+      }
       setStats(data);
       setLastUpdated(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    } catch (err: any) {
+      if (isCancelled?.()) return;
+      setLoadError(String(err?.message || err || 'Failed to load dashboard data from local SQLite database.'));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!isCancelled?.()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadStats();
+    let cancelled = false;
+    loadStats(false, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  if (loading || !stats) {
+  if (loading && !stats && !loadError) {
     return (
       <div className="space-y-3.5 max-w-[1600px] mx-auto animate-pulse">
         <div className="h-24 rounded-2xl bg-slate-200/80" />
@@ -58,6 +76,38 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       </div>
     );
   }
+
+  if (loadError && !stats) {
+    return (
+      <div className="max-w-xl mx-auto mt-8 bg-white rounded-2xl border border-red-200 shadow-sm p-6 space-y-3">
+        <div className="flex items-center gap-2.5 text-red-700 font-bold text-base">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          <span>Could not load Dashboard</span>
+        </div>
+        <p className="text-xs text-slate-600 font-mono bg-slate-50 border border-slate-200 rounded-xl p-3">
+          {loadError}
+        </p>
+        <div className="flex items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => { setLoading(true); loadStats(true); }}
+            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} /> Retry Loading
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('settings')}
+            className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold"
+          >
+            Open Settings
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!stats) return null;
 
   const currency = stats.settings?.currency || 'PKR';
   const maxClassCount = Math.max(...(stats.classDistribution?.map((c: any) => c.count) || [1]), 1);
