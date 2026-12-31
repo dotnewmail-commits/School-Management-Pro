@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { DriveFolderRecoveryBanner } from './components/DriveFolderRecoveryBanner';
+import { Usb } from 'lucide-react';
 import {
   LayoutDashboard,
   Wallet,
@@ -189,118 +189,38 @@ export default function App() {
 
   useEffect(() => {
     if (!isUnlocked || isStandaloneSubWindow) return;
-
-    const acquireLock = () => {
-      window.api.googleAcquireSessionLock?.().then((res) => {
-        if (res && res.ok === false && res.lockedByOther && res.lock) {
-          setSessionLockedByOther(res.lock);
+    let timer: any = null;
+    const pollUsb = async () => {
+      try {
+        const det = await window.api.usbSyncDetect?.();
+        if (!det) return;
+        if (det.status === 'registered_usb_detected') {
+          if (det.syncState?.hasLocalChanges) {
+            setDriveSyncStatus('syncing');
+            const res = await window.api.usbSyncSyncNow?.();
+            if (res?.ok) {
+              setDriveSyncStatus('synced');
+            } else if (res?.conflict) {
+              setDriveSyncStatus('error');
+            } else {
+              setDriveSyncStatus('pending');
+            }
+          } else {
+            setDriveSyncStatus('synced');
+          }
+        } else if (det.syncState?.hasLocalChanges) {
           setDriveSyncStatus('pending');
-        } else if (res?.ok) {
-          setSessionLockedByOther(null);
+        } else {
+          setDriveSyncStatus('idle');
         }
-      }).catch(() => {});
+      } catch {}
     };
-
-    acquireLock();
-    window.api.googleCheckNewerRemote?.().then((res) => {
-      if (res?.hasNewer && res?.remote) {
-        setNewerRemoteBackup(res.remote);
-        setDriveSyncStatus('pending');
-      }
-    }).catch(() => {});
-
-    const hbTimer = setInterval(() => {
-      window.api.googleHeartbeatSessionLock?.().then((res) => {
-        if (res && res.ok === false && res.takenOver && res.lock) {
-          setSessionLockedByOther(res.lock);
-          setDriveSyncStatus('pending');
-        }
-      }).catch(() => {});
-    }, 60 * 1000);
-
-    const onOnlineLock = () => acquireLock();
-    window.addEventListener('online', onOnlineLock);
+    pollUsb();
+    timer = setInterval(pollUsb, 60 * 1000);
     return () => {
-      clearInterval(hbTimer);
-      window.removeEventListener('online', onOnlineLock);
+      if (timer) clearInterval(timer);
     };
   }, [isUnlocked]);
-
-  useEffect(() => {
-    const checkRemote = () => {
-      window.api.googleCheckNewerRemote?.().then((res) => {
-        if (res?.hasNewer && res?.remote) {
-          setNewerRemoteBackup(res.remote);
-        }
-      }).catch(() => {});
-    };
-
-    window.api.googleAuthGetState?.().then((st) => {
-      if (st?.connected) {
-        if (st.pendingCloudBackup || st.blockedByNewerRemote) {
-          setDriveSyncStatus('pending');
-        }
-        checkRemote();
-      }
-    }).catch(() => {});
-
-    let clearTimer: any = null;
-    const unsubSync = window.api.onGoogleDriveSyncStatus?.((payload) => {
-      if (!payload?.status) return;
-      if (clearTimer) {
-        clearTimeout(clearTimer);
-        clearTimer = null;
-      }
-      if (payload.status === 'closing-upload') {
-        setClosingUpload(true);
-        setDriveSyncStatus('syncing');
-      } else if (payload.status === 'syncing') {
-        setDriveSyncStatus('syncing');
-        showToast('Internet connected — updating Google Drive backup...', 'info');
-      } else if (payload.status === 'synced') {
-        setClosingUpload(false);
-        setDriveSyncStatus('synced');
-        showToast('Google Drive backup updated!', 'success');
-        clearTimer = setTimeout(() => setDriveSyncStatus('idle'), 6000);
-      } else if (payload.status === 'error') {
-        setClosingUpload(false);
-        setDriveSyncStatus('error');
-        showToast('Cloud backup could not finish — will retry automatically when online.', 'error');
-      }
-    });
-
-    const unsubNewer = window.api.onGoogleNewerBackup?.((remote) => {
-      if (remote?.id) {
-        setClosingUpload(false);
-        setNewerRemoteBackup(remote);
-        setDriveSyncStatus('pending');
-      }
-    });
-
-    const onCustomNewer = (e: any) => {
-      if (e?.detail?.id) {
-        setNewerRemoteBackup(e.detail);
-        setDriveSyncStatus('pending');
-      }
-    };
-    window.addEventListener('app:newer-remote-backup', onCustomNewer);
-
-    const handleOnline = () => {
-      setIsOnline(true);
-      checkRemote();
-    };
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      if (clearTimer) clearTimeout(clearTimer);
-      if (typeof unsubSync === 'function') unsubSync();
-      if (typeof unsubNewer === 'function') unsubNewer();
-      window.removeEventListener('app:newer-remote-backup', onCustomNewer);
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
 
   useEffect(() => {
     window.api.getAppVersion?.().then((v) => {
@@ -530,30 +450,30 @@ export default function App() {
           setDriveSyncStatus('syncing');
           setDriveShortcutOverlay({
             status: 'updating',
-            message: 'Please wait, data is updating in Google Drive...',
+            message: 'Synchronizing encrypted backup with registered USB...',
           });
           (async () => {
             try {
               await window.api.backupNow?.().catch(() => null);
-              const res = await window.api.googleDriveBackupNow();
+              const res = await window.api.usbSyncSyncNow?.();
               if (res?.ok) {
                 setDriveSyncStatus('synced');
                 setDriveShortcutOverlay({
                   status: 'success',
-                  message: 'Data updated in Google Drive!',
+                  message: res.message || 'USB synchronization complete — Safe to Remove USB!',
                 });
-                showToast('Google Drive backup updated!', 'success');
+                showToast(res.message || 'USB synchronization complete!', 'success');
                 setTimeout(() => setDriveShortcutOverlay(null), 2200);
               } else {
-                setDriveSyncStatus('error');
-                const errMsg = res?.error || 'Could not update Google Drive (check internet or sign-in).';
+                setDriveSyncStatus(res?.conflict ? 'error' : 'pending');
+                const errMsg = res?.message || 'Connect your registered USB drive to synchronize.';
                 setDriveShortcutOverlay({ status: 'error', message: errMsg });
                 showToast(errMsg, 'error');
                 setTimeout(() => setDriveShortcutOverlay(null), 3500);
               }
             } catch (err: any) {
               setDriveSyncStatus('error');
-              const errMsg = err?.message || 'Failed to update Google Drive.';
+              const errMsg = err?.message || 'USB synchronization failed.';
               setDriveShortcutOverlay({ status: 'error', message: errMsg });
               showToast(errMsg, 'error');
               setTimeout(() => setDriveShortcutOverlay(null), 3500);
@@ -782,30 +702,30 @@ export default function App() {
           </span>
         </div>
         <div className="text-xs text-slate-200 flex items-center gap-2 shrink-0">
-          {/* Google Drive Cloud Sync Status Pill */}
+          {/* Local & USB Sync Status Pill */}
           {driveSyncStatus === 'syncing' ? (
             <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-300/30 text-sky-100 text-[11px] font-semibold">
               <RefreshCw className="w-3 h-3 animate-spin text-sky-300" />
-              <span className="hidden md:inline">Syncing to Drive...</span>
+              <span className="hidden md:inline">Synchronizing USB...</span>
             </span>
           ) : driveSyncStatus === 'synced' ? (
             <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-300/30 text-emerald-100 text-[11px] font-semibold">
-              <Cloud className="w-3 h-3 text-emerald-300" />
-              <span className="hidden md:inline">Synced &bull; Just now</span>
+              <Usb className="w-3 h-3 text-emerald-300" />
+              <span className="hidden md:inline">USB Synced</span>
             </span>
-          ) : !isOnline || driveSyncStatus === 'pending' || driveSyncStatus === 'error' ? (
+          ) : (
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-300/30 text-amber-100 text-[11px] font-semibold transition"
-              title="Open Backup Settings"
+              title="Open Local & USB Backup Settings"
             >
-              <Cloud className="w-3 h-3 text-amber-300" />
+              <Usb className="w-3 h-3 text-amber-300" />
               <span className="hidden md:inline">
-                {!isOnline ? 'Offline • Backup Pending' : 'Cloud Backup Pending'}
+                {driveSyncStatus === 'error' ? 'USB Sync Conflict' : driveSyncStatus === 'pending' ? 'Local Changes Pending USB' : 'Local Data Saved — USB Not Connected'}
               </span>
             </button>
-          ) : null}
+          )}
           {/* New User Interactive Guide */}
           <button
             type="button"
@@ -888,7 +808,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              window.api.googleReleaseSessionLock?.().catch(() => {});
+              window.api.usbSyncSyncNow?.().catch(() => {});
               try {
                 localStorage.removeItem('smp_unlocked');
                 sessionStorage.removeItem('smp_unlocked');
@@ -968,7 +888,6 @@ export default function App() {
           className={`flex-1 min-h-0 ${(activeTab === 'make-fee-bill' || activeTab === 'fee-collection' || activeTab === 'fee-defaulters' || activeTab === 'fee-register') ? 'overflow-hidden p-1.5 sm:p-2' : 'overflow-y-auto p-3 sm:p-5'} print:bg-white print:p-0 print:overflow-visible`}
           style={{ backgroundColor: 'var(--smp-bg)' }}
         >
-          <DriveFolderRecoveryBanner />
           {activeTab !== 'dashboard' && activeMeta?.parentTab && (
             <div className="flex items-center justify-between gap-2 mb-3 pb-2 border-b border-slate-200/80 text-xs no-print">
               <div className="flex items-center gap-1.5 text-slate-500 flex-wrap">
@@ -1312,166 +1231,6 @@ export default function App() {
             <p className="text-[11px] text-slate-400">
               All your school data, fees, and backups are safely preserved during the update.
             </p>
-          </div>
-        </div>
-      )}
-      {/* Closing Backup Upload Overlay */}
-      {closingUpload && (
-        <div className="fixed inset-0 z-[10000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-sky-200 p-7 text-center space-y-4">
-            <div className="w-16 h-16 rounded-2xl bg-sky-50 border border-sky-200 text-sky-600 flex items-center justify-center mx-auto">
-              <RefreshCw className="w-8 h-8 animate-spin" />
-            </div>
-            <div className="space-y-1">
-              <h2 className="text-xl font-extrabold text-slate-900">Uploading Backup to Google Drive</h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Please wait while your latest <strong>school.db</strong> backup is saved to Google Drive. The app will close automatically once the upload finishes.
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Account Already Active on Another PC Overlay */}
-      {isUnlocked && sessionLockedByOther && !closingUpload && (
-        <div className="fixed inset-0 z-[9998] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-amber-200 p-7 text-center space-y-4">
-            <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
-              <Lock className="w-8 h-8" />
-            </div>
-            <div className="space-y-1">
-              <h2 className="text-xl font-extrabold text-slate-900">Someone is using this account right now</h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                This Gmail account (<strong>{sessionLockedByOther.userEmail || 'your account'}</strong>) is currently active on another PC. Please close the app or log out there first.
-              </p>
-            </div>
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-left text-xs space-y-1">
-              <div><strong className="text-slate-700">Active PC:</strong> <span className="font-semibold text-slate-900">{sessionLockedByOther.deviceName || 'Another PC'}</span></div>
-              {sessionLockedByOther.branchName && (
-                <div><strong className="text-slate-700">Branch:</strong> <span className="text-slate-800">{sessionLockedByOther.branchName}</span></div>
-              )}
-              <div>
-                <strong className="text-slate-700">Last Active:</strong>{' '}
-                {sessionLockedByOther.lastHeartbeatAt ? new Date(sessionLockedByOther.lastHeartbeatAt).toLocaleString() : 'Just now'}
-              </div>
-            </div>
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={checkingSessionLock}
-                onClick={async () => {
-                  setCheckingSessionLock(true);
-                  try {
-                    const res = await window.api.googleAcquireSessionLock?.();
-                    if (res?.ok) {
-                      setSessionLockedByOther(null);
-                      showToast('Session unlocked — you can now work on this PC.', 'success');
-                    } else if (res?.lock) {
-                      setSessionLockedByOther(res.lock);
-                      showToast('Still active on the other PC.', 'info');
-                    }
-                  } finally {
-                    setCheckingSessionLock(false);
-                  }
-                }}
-                className="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-extrabold transition"
-              >
-                {checkingSessionLock ? 'Checking...' : 'Check Again'}
-              </button>
-              <button
-                type="button"
-                disabled={checkingSessionLock}
-                onClick={async () => {
-                  if (!confirm('Force take over this account? Only do this if the other PC crashed or lost power.')) return;
-                  setCheckingSessionLock(true);
-                  try {
-                    const res = await window.api.googleAcquireSessionLock?.({ force: true });
-                    if (res?.ok) {
-                      setSessionLockedByOther(null);
-                      showToast('Session taken over on this PC.', 'success');
-                    }
-                  } finally {
-                    setCheckingSessionLock(false);
-                  }
-                }}
-                className="w-full py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-amber-900 text-xs font-bold transition"
-              >
-                Force Take Over (If Other PC Crashed)
-              </button>
-              <button
-                type="button"
-                disabled={checkingSessionLock}
-                onClick={() => {
-                  try {
-                    localStorage.removeItem('smp_unlocked');
-                    sessionStorage.removeItem('smp_unlocked');
-                  } catch {}
-                  setSessionLockedByOther(null);
-                  setIsUnlocked(false);
-                }}
-                className="w-full py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition"
-              >
-                Log Out
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Newer Backup Found on Another PC Modal */}
-      {newerRemoteBackup && !closingUpload && (
-        <div className="fixed inset-0 z-[9995] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-amber-200 p-7 text-center space-y-4">
-            <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
-              <Cloud className="w-8 h-8" />
-            </div>
-            <div className="space-y-1">
-              <h2 className="text-xl font-extrabold text-slate-900">Newer Backup Found on Google Drive</h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Another PC using this account saved a newer backup for this branch. Restore it first before continuing so you do not overwrite newer work.
-              </p>
-            </div>
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-left text-xs space-y-1">
-              <div><strong className="text-slate-700">From PC:</strong> <span className="font-semibold text-slate-900">{newerRemoteBackup.deviceName || 'Another PC'}</span></div>
-              <div><strong className="text-slate-700">File:</strong> <span className="font-mono text-slate-800 break-all">{newerRemoteBackup.name}</span></div>
-              <div>
-                <strong className="text-slate-700">Saved:</strong>{' '}
-                {newerRemoteBackup.modifiedTime ? new Date(newerRemoteBackup.modifiedTime).toLocaleString() : '—'}
-                {newerRemoteBackup.size ? ` (${Math.round(newerRemoteBackup.size / 1024)} KB)` : ''}
-              </div>
-            </div>
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={restoringRemoteModal}
-                onClick={async () => {
-                  setRestoringRemoteModal(true);
-                  try {
-                    const res = await window.api.googleDriveRestoreBackup(newerRemoteBackup.id);
-                    if (res?.ok) {
-                      showToast('Latest backup restored from Google Drive! Reloading...', 'success');
-                      setNewerRemoteBackup(null);
-                      setTimeout(() => window.location.reload(), 800);
-                    }
-                  } catch (err: any) {
-                    showToast(err?.message || 'Failed to restore latest backup.', 'error');
-                  } finally {
-                    setRestoringRemoteModal(false);
-                  }
-                }}
-                className="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-extrabold shadow-sm transition"
-              >
-                {restoringRemoteModal ? 'Restoring Latest Backup...' : 'Restore Latest Backup Now'}
-              </button>
-              <button
-                type="button"
-                disabled={restoringRemoteModal}
-                onClick={() => setNewerRemoteBackup(null)}
-                className="w-full py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition"
-              >
-                Later (Keep Cloud Upload Blocked Until Restored)
-              </button>
-            </div>
           </div>
         </div>
       )}

@@ -171,39 +171,25 @@ contextBridge.exposeInMainWorld('api', {
   backupToGoogleDrive: () => ipcRenderer.invoke('system:backupToGoogleDrive'),
   openGoogleDriveFolder: () => ipcRenderer.invoke('system:openGoogleDriveFolder'),
   restoreFromGoogleDrive: () => ipcRenderer.invoke('system:restoreFromGoogleDrive'),
-  googleAuthGetState: () => ipcRenderer.invoke('googleAuth:getState'),
-  googleSignIn: (purpose) => ipcRenderer.invoke('googleAuth:signIn', purpose),
-  googleSignOut: () => ipcRenderer.invoke('googleAuth:signOut'),
-  googleAuthSaveConfig: (partial) => ipcRenderer.invoke('googleAuth:saveConfig', partial),
-  googleDriveBackupNow: (opts) => ipcRenderer.invoke('googleAuth:backupNow', opts),
-  googleDriveListBackups: (folderId) => ipcRenderer.invoke('googleAuth:listBackups', folderId),
-  googleDriveRestoreBackup: (payload) => ipcRenderer.invoke('googleAuth:restoreBackup', payload),
-  googleListDriveFolders: (search) => ipcRenderer.invoke('googleAuth:listDriveFolders', search),
-  googleCreateDriveFolder: (folderName) => ipcRenderer.invoke('googleAuth:createDriveFolder', folderName),
-  googleVerifyDriveFolder: (folderId) => ipcRenderer.invoke('googleAuth:verifyDriveFolder', folderId),
-  googleRegisterDriveFolder: (payload) => ipcRenderer.invoke('googleAuth:registerDriveFolder', payload),
-  googleDiscoverBackups: () => ipcRenderer.invoke('googleAuth:discoverBackups'),
-  googleStartNewSchoolDb: (payload) => ipcRenderer.invoke('googleAuth:startNewSchoolDb', payload),
-  googleOpenDriveFolderUrl: (folderId) => ipcRenderer.invoke('googleAuth:openDriveFolderUrl', folderId),
-  googleCheckNewerRemote: () => ipcRenderer.invoke('googleAuth:checkNewerRemote'),
-  googleAcquireSessionLock: (opts) => ipcRenderer.invoke('googleAuth:acquireSessionLock', opts),
-  googleHeartbeatSessionLock: () => ipcRenderer.invoke('googleAuth:heartbeatSessionLock'),
-  googleReleaseSessionLock: () => ipcRenderer.invoke('googleAuth:releaseSessionLock'),
-  onGoogleDriveSyncStatus: (cb) => {
-    const handler = (_e, payload) => cb(payload);
-    ipcRenderer.on('googleAuth:syncStatus', handler);
-    return () => ipcRenderer.removeListener('googleAuth:syncStatus', handler);
-  },
-  onGoogleNewerBackup: (cb) => {
-    const handler = (_e, payload) => cb(payload);
-    ipcRenderer.on('googleAuth:newerBackup', handler);
-    return () => ipcRenderer.removeListener('googleAuth:newerBackup', handler);
-  },
-  onGoogleFolderHealth: (cb) => {
-    const handler = (_e, payload) => cb(payload);
-    ipcRenderer.on('googleAuth:folderHealth', handler);
-    return () => ipcRenderer.removeListener('googleAuth:folderHealth', handler);
-  },
+  localAuthStatus: () => ipcRenderer.invoke('localAuth:status'),
+  localAuthCreateNewSchool: (payload) => ipcRenderer.invoke('localAuth:createNewSchool', payload),
+  localAuthRestoreExistingSchool: (payload) => ipcRenderer.invoke('localAuth:restoreExistingSchool', payload),
+  localAuthLogin: (payload) => ipcRenderer.invoke('localAuth:login', payload),
+  localAuthEmergencyLogin: (payload) => ipcRenderer.invoke('localAuth:emergencyLogin', payload),
+  localAuthBootstrapAdmin: (payload) => ipcRenderer.invoke('localAuth:bootstrapAdmin', payload),
+  localAuthListUsers: () => ipcRenderer.invoke('localAuth:listUsers'),
+  localAuthCreateUser: (payload) => ipcRenderer.invoke('localAuth:createUser', payload),
+  localAuthUpdateUser: (payload) => ipcRenderer.invoke('localAuth:updateUser', payload),
+  localAuthGetAuditLogs: () => ipcRenderer.invoke('localAuth:getAuditLogs'),
+  usbSyncDetect: () => ipcRenderer.invoke('usbSync:detect'),
+  usbSyncChooseFolder: () => ipcRenderer.invoke('usbSync:chooseFolder'),
+  usbSyncChooseBackupFile: () => ipcRenderer.invoke('usbSync:chooseBackupFile'),
+  usbSyncRegisterUsb: (payload) => ipcRenderer.invoke('usbSync:registerUsb', payload),
+  usbSyncBackupNow: (payload) => ipcRenderer.invoke('usbSync:backupNow', payload),
+  usbSyncSyncNow: (payload) => ipcRenderer.invoke('usbSync:syncNow', payload),
+  usbSyncRestoreFile: (payload) => ipcRenderer.invoke('usbSync:restoreFile', payload),
+  usbSyncUpdateConfig: (payload) => ipcRenderer.invoke('usbSync:updateConfig', payload),
+  usbSyncOpenFolder: (folderPath) => ipcRenderer.invoke('usbSync:openFolder', folderPath),
   restoreBackup: () => ipcRenderer.invoke('system:restoreBackup'),
   restoreBackupBuffer: (payload) => ipcRenderer.invoke('system:restoreBackupBuffer', payload),
   getExamSubjects: (payload) => ipcRenderer.invoke('examSettings:getSubjects', payload),

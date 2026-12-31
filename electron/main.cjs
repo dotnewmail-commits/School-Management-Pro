@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, protocol, session, shell, Menu, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const googleOAuthDrive = require('./google-oauth-drive.cjs');
+const localAuthUsb = require('./local-auth-usb.cjs');
 const { execFile } = require('child_process');
 const db = require('./db.cjs');
 const studentQueries = require('./student-queries.cjs');
@@ -95,11 +95,12 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
 
-  // When closing the main window, wait for Google Drive auto-backup (if enabled & needed) with a safe timeout, then close child windows, clear session login, and quit cleanly
+  // When closing the main window, check for unsynchronized local changes & sync to registered USB if connected
   let isBackingUpOnClose = false;
   let allowCloseAfterBackup = false;
 
   const finishCloseCleanup = () => {
+    try { db.saveDatabase(true); } catch {}
     for (const win of BrowserWindow.getAllWindows()) {
       if (win !== mainWindow && !win.isDestroyed()) {
         try { win.destroy(); } catch {}
@@ -117,185 +118,75 @@ function createWindow() {
       return;
     }
 
-    let shouldUpload = false;
-    let isBlockedByRemote = false;
-    let isGoogleConnected = false;
-    const userDataDir = app.getPath('userData');
-    try {
-      const gState = googleOAuthDrive.loadState(userDataDir, safeStorage);
-      isGoogleConnected = Boolean(gState.connected);
-      if (gState.connected && gState.autoBackupOnClose) {
-        isBlockedByRemote = Boolean(gState.blockedByNewerRemote);
-        shouldUpload = googleOAuthDrive.needsDriveBackup({ db, userDataDir, safeStorage });
-      }
-    } catch {}
-
-    const releaseLockQuick = () => {
-      if (!isGoogleConnected) return Promise.resolve();
-      return Promise.race([
-        googleOAuthDrive.releaseSessionLock({ userDataDir, safeStorage }).catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 4000)),
-      ]);
-    };
-
-    if (!shouldUpload && !isBlockedByRemote) {
-      if (!isGoogleConnected) {
-        finishCloseCleanup();
-        return;
-      }
-      event.preventDefault();
-      isBackingUpOnClose = true;
-      releaseLockQuick().finally(() => {
-        isBackingUpOnClose = false;
-        allowCloseAfterBackup = true;
-        try {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            finishCloseCleanup();
-            mainWindow.close();
-          }
-        } catch {}
-      });
+    const dbPath = db.getDbPath?.();
+    if (!dbPath || !fs.existsSync(dbPath)) {
+      finishCloseCleanup();
+      return;
+    }
+    const dataDir = path.dirname(dbPath);
+    const syncState = localAuthUsb.refreshLocalRevision(dbPath, dataDir);
+    if (!syncState.hasLocalChanges || !syncState.usbRegistrationId) {
+      finishCloseCleanup();
       return;
     }
 
     event.preventDefault();
     isBackingUpOnClose = true;
-    const prevTitle = !mainWindow.isDestroyed() ? mainWindow.getTitle() : 'School Management Pro';
-
-    const sendSync = (payload) => {
-      try {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('googleAuth:syncStatus', payload);
-        }
-      } catch {}
-    };
-
-    const sendNewer = (remote) => {
-      try {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('googleAuth:newerBackup', remote);
-        }
-      } catch {}
-    };
-
+    const userDataDir = app.getPath('userData');
     const finishAndClose = () => {
-      releaseLockQuick().finally(() => {
-        isBackingUpOnClose = false;
-        allowCloseAfterBackup = true;
-        try {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.setTitle(prevTitle);
-            finishCloseCleanup();
-            mainWindow.close();
-          }
-        } catch {}
-      });
-    };
-
-    const cancelClose = () => {
       isBackingUpOnClose = false;
-      sendSync({ status: 'error' });
+      allowCloseAfterBackup = true;
       try {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.setTitle(prevTitle);
+          finishCloseCleanup();
+          mainWindow.close();
         }
       } catch {}
     };
 
-    const attemptCloseUpload = async () => {
+    const tryUsbCloseSync = async () => {
       try {
-        if (!mainWindow.isDestroyed()) {
-          mainWindow.setTitle('School Management Pro — Saving Google Drive Backup...');
-        }
-        sendSync({ status: 'closing-upload' });
-
-        const CLOSE_BACKUP_TIMEOUT_MS = 60000;
-        let timer = null;
-        const timeoutPromise = new Promise((resolve) => {
-          timer = setTimeout(
-            () => resolve({ ok: false, timedOut: true, error: 'Upload timed out after 60 seconds. Check your internet connection.' }),
-            CLOSE_BACKUP_TIMEOUT_MS
-          );
-        });
-
-        let res;
-        try {
-          res = await Promise.race([
-            googleOAuthDrive.backupDatabaseToDrive({ db, userDataDir, safeStorage }),
-            timeoutPromise,
-          ]);
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-
-        if (res?.ok) {
-          sendSync({ status: 'synced', ...res });
-          finishAndClose();
-          return;
-        }
-
-        if (res?.conflict && res?.remote) {
-          sendNewer(res.remote);
-          const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-          const choice = await dialog.showMessageBox(win, {
-            type: 'warning',
-            title: 'Newer Backup Found on Another PC',
-            message: 'Another PC uploaded a newer backup for this branch.',
-            detail: `Device: ${res.remote.deviceName || 'Another PC'}\nBackup: ${res.remote.name || 'latest.db'}\n\nGoogle Drive was NOT overwritten. Restore the newer backup first to keep your data in sync.`,
-            buttons: ['Cancel Close & Restore Latest', 'Close Without Uploading'],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-          });
-          if (choice.response === 1) {
+        const det = await localAuthUsb.detectAndVerifyRegisteredUsb(userDataDir, dataDir);
+        if (det.status === 'registered_usb_detected' && det.folderPath) {
+          const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
+          const recPass = localAuthUsb.unprotectLocalSecret(profCfg.schools?.[syncState.schoolId]?.recoveryEnc || '', safeStorage);
+          if (recPass) {
+            localAuthUsb.performUsbBackup({
+              db,
+              userDataDir,
+              safeStorage,
+              usbFolderPath: det.folderPath,
+              recoveryPassword: recPass,
+              backupType: 'auto_on_close',
+              operator: 'AutoClose',
+            });
             finishAndClose();
-          } else {
-            cancelClose();
+            return;
           }
-          return;
         }
-
-        const errMsg = res?.error || 'Could not upload backup to Google Drive.';
-        googleOAuthDrive.markPendingCloudBackup(userDataDir, safeStorage, errMsg);
         const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
         const choice = await dialog.showMessageBox(win, {
           type: 'warning',
-          title: 'Cloud Backup Not Uploaded Yet',
-          message: 'Please wait — backup has not uploaded to Google Drive yet.',
-          detail: `${errMsg}\n\nYour data is saved safely on this PC. Retry now to upload before closing, or close offline to auto-upload when internet returns.`,
-          buttons: ['Retry Upload', 'Close Offline (Auto-Upload Later)'],
+          title: 'Unsynchronized Local Changes',
+          message: 'You have unsynchronized local changes. Please connect your registered USB to transfer your latest work.',
+          detail: 'Your data is saved safely on this computer. Connect your registered USB and click Retry, or close without USB synchronization.',
+          buttons: ['Connect USB & Retry', 'Close Without USB Backup', 'Cancel'],
           defaultId: 0,
-          cancelId: 0,
+          cancelId: 2,
           noLink: true,
         });
         if (choice.response === 0) {
-          await attemptCloseUpload();
-        } else {
+          await tryUsbCloseSync();
+        } else if (choice.response === 1) {
           finishAndClose();
-        }
-      } catch (err) {
-        const errMsg = err?.message || String(err);
-        googleOAuthDrive.markPendingCloudBackup(userDataDir, safeStorage, errMsg);
-        const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-        const choice = await dialog.showMessageBox(win, {
-          type: 'warning',
-          title: 'Cloud Backup Not Uploaded Yet',
-          message: 'Please wait — backup has not uploaded to Google Drive yet.',
-          detail: errMsg,
-          buttons: ['Retry Upload', 'Close Offline (Auto-Upload Later)'],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-        });
-        if (choice.response === 0) {
-          await attemptCloseUpload();
         } else {
-          finishAndClose();
+          isBackingUpOnClose = false;
         }
+      } catch {
+        finishAndClose();
       }
     };
-
-    attemptCloseUpload();
+    tryUsbCloseSync();
   });
 
   mainWindow.on('closed', () => {
@@ -1010,195 +901,308 @@ function registerIpcHandlers() {
     return { canceled: false, restoredFrom: res.filePaths[0], ...out };
   });
 
-  ipcMain.handle('googleAuth:getState', () => {
+  ipcMain.handle('localAuth:status', () => {
     const userDataDir = app.getPath('userData');
-    const state = googleOAuthDrive.loadState(userDataDir, safeStorage);
-    return googleOAuthDrive.sanitizePublicState(state, userDataDir);
-  });
-
-  ipcMain.handle('googleAuth:signIn', async (_event, purpose = 'login') => {
-    const userDataDir = app.getPath('userData');
-    const result = await googleOAuthDrive.signInWithGoogle({ userDataDir, safeStorage, shell, purpose });
-    const accountId = String(result?.state?.accountId || '').trim();
-    const email = String(result?.state?.user?.email || '').trim().toLowerCase();
-    let switchedDataRoot = '';
-    let needsDataFolderSelection = false;
-    if (accountId || email) {
-      const dataLocFile = path.join(userDataDir, 'data-location.json');
-      let loc = {};
-      try {
-        if (fs.existsSync(dataLocFile)) loc = JSON.parse(fs.readFileSync(dataLocFile, 'utf8')) || {};
-      } catch {}
-      const perAccount = loc.perAccount && typeof loc.perAccount === 'object' ? { ...loc.perAccount } : {};
-      const mappedRoot = perAccount[accountId] || perAccount[email] || result?.state?.localDataRoot || '';
-      if (mappedRoot && fs.existsSync(mappedRoot) && fs.existsSync(path.join(mappedRoot, 'data', 'school.db'))) {
-        if (path.resolve(mappedRoot) !== path.resolve(dbBaseDir)) {
-          try { db.saveDatabase(true); } catch {}
-          dbBaseDir = mappedRoot;
-          await db.initDatabase(dbBaseDir);
-          if (accountId) perAccount[accountId] = mappedRoot;
-          if (email) perAccount[email] = mappedRoot;
-          fs.writeFileSync(dataLocFile, JSON.stringify({ dataRoot: mappedRoot, perAccount }, null, 2));
-          switchedDataRoot = mappedRoot;
-        }
-      } else {
-        needsDataFolderSelection = true;
-      }
-    }
-    return { ...result, switchedDataRoot, needsDataFolderSelection };
-  });
-
-  ipcMain.handle('googleAuth:signOut', async () => {
-    const userDataDir = app.getPath('userData');
+    const dbPath = db.getDbPath?.() || '';
+    const dataDir = dbPath ? path.dirname(dbPath) : path.join(dbBaseDir, 'data');
+    const hasUsers = localAuthUsb.hasAnyLocalUsers(db);
+    let schoolName = 'School Management Pro';
+    let studentCount = 0;
     try {
-      await Promise.race([
-        googleOAuthDrive.releaseSessionLock({ userDataDir, safeStorage }).catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 4000)),
-      ]);
+      const s = db.queryOne('SELECT school_name FROM school_settings WHERE id = 1');
+      if (s?.school_name) schoolName = s.school_name;
+      studentCount = Number(db.queryOne('SELECT COUNT(*) AS c FROM students')?.c || 0);
     } catch {}
-    return googleOAuthDrive.signOutGoogle(userDataDir, safeStorage);
-  });
-
-  ipcMain.handle('googleAuth:saveConfig', (_event, partial = {}) => {
-    const userDataDir = app.getPath('userData');
-    const cur = googleOAuthDrive.loadState(userDataDir, safeStorage);
-    const next = {
-      ...cur,
-      ...(typeof partial.branchName === 'string' ? { branchName: partial.branchName.trim() || 'Main Branch' } : {}),
-      ...(typeof partial.schoolName === 'string' ? { schoolName: partial.schoolName.trim() || 'Main School' } : {}),
-      ...(typeof partial.autoBackupOnClose === 'boolean' ? { autoBackupOnClose: partial.autoBackupOnClose } : {}),
-      ...(typeof partial.autoBackupIntervalMin === 'number' ? { autoBackupIntervalMin: Math.max(1, Math.round(partial.autoBackupIntervalMin)) } : {}),
-      ...(typeof partial.allowedEmails === 'string' ? { allowedEmails: partial.allowedEmails } : {}),
-      ...(typeof partial.offlineCredsConfigured === 'boolean' ? { offlineCredsConfigured: partial.offlineCredsConfigured } : {}),
+    const syncState = localAuthUsb.refreshLocalRevision(dbPath, dataDir);
+    const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
+    const hasSavedRecovery = Boolean(profCfg.schools?.[syncState.schoolId]?.recoveryEnc);
+    return {
+      hasUsers,
+      hasSchoolData: studentCount > 0 || hasUsers,
+      schoolName,
+      dataRoot: dbBaseDir,
+      dbPath,
+      syncState,
+      hasSavedRecovery,
+      computerId: localAuthUsb.getComputerId(userDataDir),
     };
-    googleOAuthDrive.saveState(userDataDir, next);
-    return googleOAuthDrive.sanitizePublicState(next, userDataDir);
   });
 
-  ipcMain.handle('googleAuth:backupNow', async (_event, opts = {}) => {
+  ipcMain.handle('localAuth:createNewSchool', async (_event, payload = {}) => {
     const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.backupDatabaseToDrive({
-      db,
-      userDataDir,
-      safeStorage,
-      forceOverwrite: Boolean(opts?.forceOverwrite),
-    });
-  });
-
-  ipcMain.handle('googleAuth:listBackups', async (_event, folderId = '') => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.listDriveBackups({ userDataDir, safeStorage, folderId });
-  });
-
-  ipcMain.handle('googleAuth:restoreBackup', async (_event, payload) => {
-    const userDataDir = app.getPath('userData');
-    const fileId = typeof payload === 'string' ? payload : (payload?.fileId || '');
-    const folderId = typeof payload === 'object' && payload ? (payload.folderId || '') : '';
-    return googleOAuthDrive.restoreBackupFromDrive({ db, userDataDir, safeStorage, fileId, folderId });
-  });
-
-  ipcMain.handle('googleAuth:listDriveFolders', async (_event, search = '') => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.listDriveFoldersForAccount({ userDataDir, safeStorage, search });
-  });
-
-  ipcMain.handle('googleAuth:createDriveFolder', async (_event, folderName = '') => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.createDriveFolderForAccount({ userDataDir, safeStorage, folderName });
-  });
-
-  ipcMain.handle('googleAuth:verifyDriveFolder', async (_event, folderId = '') => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.verifyDriveFolderForAccount({ userDataDir, safeStorage, folderId });
-  });
-
-  ipcMain.handle('googleAuth:registerDriveFolder', async (_event, payload = {}) => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.registerDriveFolderForAccount({
-      userDataDir,
-      safeStorage,
-      folderId: payload?.folderId || '',
-      folderName: payload?.folderName || '',
-      schoolName: payload?.schoolName || '',
-      schoolId: payload?.schoolId || '',
-      confirmCopy: Boolean(payload?.confirmCopy),
-    });
-  });
-
-  ipcMain.handle('googleAuth:discoverBackups', async () => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.discoverBackupsForAccount({ userDataDir, safeStorage });
-  });
-
-  ipcMain.handle('googleAuth:startNewSchoolDb', async (_event, payload = {}) => {
-    const userDataDir = app.getPath('userData');
-    const cur = googleOAuthDrive.loadState(userDataDir, safeStorage);
-    if (!cur.connected || !cur.accountId) {
-      throw new Error('Please sign in with Google first.');
+    const { schoolName, adminUsername, adminDisplayName, adminPassword, recoveryPassword, usbDriveRoot, usbFolderPath } = payload || {};
+    if (!schoolName || !adminUsername || !adminPassword || !recoveryPassword) {
+      throw new Error('School name, admin username, admin password, and recovery password are required.');
     }
-    const schoolName = String(payload?.schoolName || cur.schoolName || 'New School').trim();
-    const schoolId = String(payload?.schoolId || `school-${Date.now()}`).trim();
-    const profileRoot = googleOAuthDrive.getDefaultProfileRoot(userDataDir, cur.accountId, schoolId);
+    const schoolId = `school-${Date.now()}`;
+    const profileRoot = path.join(userDataDir, 'Profiles', schoolId);
     fs.mkdirSync(path.join(profileRoot, 'data'), { recursive: true });
     try { db.saveDatabase(true); } catch {}
     dbBaseDir = profileRoot;
     await db.initDatabase(dbBaseDir);
-    if (schoolName) {
-      try {
-        db.runSql('UPDATE school_settings SET school_name = ? WHERE id = 1', [schoolName]);
-      } catch {}
-    }
+    try { db.runSql('UPDATE school_settings SET school_name = ? WHERE id = 1', [String(schoolName).trim()]); } catch {}
+    localAuthUsb.createLocalUser(db, {
+      username: adminUsername,
+      displayName: adminDisplayName || 'Administrator',
+      role: 'admin',
+      permissions: ['*'],
+      password: adminPassword,
+    });
+    const dataDir = path.dirname(db.getDbPath());
+    localAuthUsb.saveSyncState(dataDir, {
+      ...localAuthUsb.loadSyncState(dataDir),
+      schoolId,
+      schoolName: String(schoolName).trim(),
+    });
     const dataLocFile = path.join(userDataDir, 'data-location.json');
-    let loc = {};
-    try {
-      if (fs.existsSync(dataLocFile)) loc = JSON.parse(fs.readFileSync(dataLocFile, 'utf8')) || {};
-    } catch {}
-    const perAccount = loc.perAccount && typeof loc.perAccount === 'object' ? { ...loc.perAccount } : {};
-    perAccount[cur.accountId] = profileRoot;
-    if (cur.user?.email) perAccount[String(cur.user.email).toLowerCase()] = profileRoot;
-    fs.writeFileSync(dataLocFile, JSON.stringify({ dataRoot: profileRoot, perAccount }, null, 2));
+    fs.writeFileSync(dataLocFile, JSON.stringify({ dataRoot: profileRoot }, null, 2));
+
+    let usbResult = null;
+    if (usbDriveRoot && usbFolderPath) {
+      usbResult = localAuthUsb.registerUsbDevice({
+        db,
+        userDataDir,
+        safeStorage,
+        driveRoot: usbDriveRoot,
+        folderPath: usbFolderPath,
+        recoveryPassword,
+        rememberRecovery: true,
+        isReplacement: false,
+        operator: adminUsername,
+      });
+    }
+    return { ok: true, schoolId, dataRoot: profileRoot, usbResult };
+  });
+
+  ipcMain.handle('localAuth:restoreExistingSchool', async (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    const { backupFilePath, recoveryPassword } = payload || {};
+    const res = await localAuthUsb.performUsbRestore({
+      db,
+      userDataDir,
+      backupFilePath,
+      recoveryPassword,
+      operator: 'RestoreWizard',
+    });
+    return res;
+  });
+
+  ipcMain.handle('localAuth:login', (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    const dbPath = db.getDbPath?.() || '';
+    const dataDir = dbPath ? path.dirname(dbPath) : path.join(dbBaseDir, 'data');
+    const syncState = localAuthUsb.loadSyncState(dataDir);
+    return localAuthUsb.authenticateLocalUser(db, {
+      username: payload?.username || '',
+      password: payload?.password || '',
+      schoolId: syncState.schoolId,
+      computerId: localAuthUsb.getComputerId(userDataDir),
+      usbId: syncState.usbRegistrationId,
+    });
+  });
+
+  ipcMain.handle('localAuth:emergencyLogin', (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    const dbPath = db.getDbPath?.() || '';
+    const dataDir = dbPath ? path.dirname(dbPath) : path.join(dbBaseDir, 'data');
+    const syncState = localAuthUsb.loadSyncState(dataDir);
+    const authRes = localAuthUsb.authenticateLocalUser(db, {
+      username: payload?.username || '',
+      password: payload?.password || '',
+      schoolId: syncState.schoolId,
+      computerId: localAuthUsb.getComputerId(userDataDir),
+      usbId: 'EMERGENCY_ACCESS',
+    });
+    if (!authRes.ok) return authRes;
+    if (authRes.user.role !== 'admin') {
+      return { ok: false, error: 'Emergency access is restricted to Administrator accounts only.' };
+    }
+    const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
+    const recHash = profCfg.schools?.[syncState.schoolId]?.recoveryHash;
+    if (recHash && !localAuthUsb.verifyPassword(payload?.recoveryPassword || '', recHash)) {
+      return { ok: false, error: 'Incorrect backup recovery password.' };
+    }
+    localAuthUsb.logAuthAudit(db, {
+      eventType: 'emergency_access',
+      username: authRes.user.username,
+      schoolId: syncState.schoolId,
+      computerId: localAuthUsb.getComputerId(userDataDir),
+      usbId: 'EMERGENCY_ACCESS',
+      status: 'ok',
+      details: 'Administrator emergency access granted without USB',
+    });
+    return { ...authRes, emergency: true };
+  });
+
+  ipcMain.handle('localAuth:bootstrapAdmin', (_event, payload = {}) => {
+    if (localAuthUsb.hasAnyLocalUsers(db)) {
+      throw new Error('Administrator account already exists.');
+    }
+    const user = localAuthUsb.createLocalUser(db, {
+      username: payload?.username || 'admin',
+      displayName: payload?.displayName || 'Administrator',
+      role: 'admin',
+      permissions: ['*'],
+      password: payload?.password || '',
+    });
+    return { ok: true, user };
+  });
+
+  ipcMain.handle('localAuth:listUsers', () => localAuthUsb.listLocalUsers(db));
+  ipcMain.handle('localAuth:createUser', (_event, payload) => localAuthUsb.createLocalUser(db, payload || {}));
+  ipcMain.handle('localAuth:updateUser', (_event, payload) => localAuthUsb.updateLocalUser(db, payload || {}));
+  ipcMain.handle('localAuth:getAuditLogs', () => {
+    localAuthUsb.ensureLocalAuthTables(db);
+    return db.queryAll('SELECT * FROM auth_audit_logs ORDER BY id DESC LIMIT 100');
+  });
+
+  ipcMain.handle('usbSync:detect', async () => {
+    const userDataDir = app.getPath('userData');
+    const dbPath = db.getDbPath?.() || '';
+    const dataDir = dbPath ? path.dirname(dbPath) : path.join(dbBaseDir, 'data');
+    localAuthUsb.refreshLocalRevision(dbPath, dataDir);
+    return localAuthUsb.detectAndVerifyRegisteredUsb(userDataDir, dataDir);
+  });
+
+  ipcMain.handle('usbSync:chooseFolder', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const drives = await localAuthUsb.detectRemovableDrives();
+    const defaultPath = drives[0]?.rootPath || dbBaseDir;
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Select USB Backup Folder',
+      defaultPath,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+    const folderPath = res.filePaths[0];
+    const driveRoot = path.parse(folderPath).root;
+    return { canceled: false, folderPath, driveRoot };
+  });
+
+  ipcMain.handle('usbSync:chooseBackupFile', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const drives = await localAuthUsb.detectRemovableDrives();
+    const defaultPath = drives[0]?.rootPath || dbBaseDir;
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Select Encrypted School Backup File (.backup.enc)',
+      defaultPath,
+      filters: [{ name: 'Encrypted School Backup', extensions: ['enc'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+    return { canceled: false, filePath: res.filePaths[0] };
+  });
+
+  ipcMain.handle('usbSync:registerUsb', (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    return localAuthUsb.registerUsbDevice({
+      db,
+      userDataDir,
+      safeStorage,
+      driveRoot: payload?.driveRoot || path.parse(payload?.folderPath || '').root,
+      folderPath: payload?.folderPath || '',
+      recoveryPassword: payload?.recoveryPassword || '',
+      rememberRecovery: payload?.rememberRecovery !== false,
+      isReplacement: Boolean(payload?.isReplacement),
+      operator: payload?.operator || 'Admin',
+    });
+  });
+
+  ipcMain.handle('usbSync:backupNow', (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    const dbPath = db.getDbPath?.() || '';
+    const dataDir = dbPath ? path.dirname(dbPath) : path.join(dbBaseDir, 'data');
+    const syncState = localAuthUsb.loadSyncState(dataDir);
+    const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
+    const recPass = payload?.recoveryPassword || localAuthUsb.unprotectLocalSecret(profCfg.schools?.[syncState.schoolId]?.recoveryEnc || '', safeStorage);
+    return localAuthUsb.performUsbBackup({
+      db,
+      userDataDir,
+      safeStorage,
+      usbFolderPath: payload?.folderPath || '',
+      recoveryPassword: recPass,
+      backupType: payload?.backupType || 'manual',
+      operator: payload?.operator || 'Admin',
+    });
+  });
+
+  ipcMain.handle('usbSync:syncNow', async (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    const dbPath = db.getDbPath?.() || '';
+    const dataDir = dbPath ? path.dirname(dbPath) : path.join(dbBaseDir, 'data');
+    const syncState = localAuthUsb.refreshLocalRevision(dbPath, dataDir);
+    const det = await localAuthUsb.detectAndVerifyRegisteredUsb(userDataDir, dataDir);
+    if (det.status !== 'registered_usb_detected') {
+      return { ok: false, status: det.status, message: det.message || 'Registered USB is not connected.' };
+    }
+    const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
+    const recPass = payload?.recoveryPassword || localAuthUsb.unprotectLocalSecret(profCfg.schools?.[syncState.schoolId]?.recoveryEnc || '', safeStorage);
+    const rel = localAuthUsb.compareRevisions(syncState, det.manifest);
+    if (rel.relation === 'up_to_date') {
+      return { ok: true, relation: 'up_to_date', message: 'Your database is already up to date.', syncState };
+    }
+    if (rel.relation === 'conflict' && !payload?.resolution) {
+      return {
+        ok: false,
+        conflict: true,
+        relation: 'conflict',
+        localSync: syncState,
+        remoteManifest: det.manifest,
+        message: 'Database synchronization conflict detected. Both computers contain independent changes. Administrator review is required.',
+      };
+    }
+    if (rel.relation === 'usb_newer' || payload?.resolution === 'use_usb') {
+      const latestEnc = path.join(det.folderPath, localAuthUsb.LATEST_REL_PATH);
+      const res = await localAuthUsb.performUsbRestore({
+        db,
+        userDataDir,
+        backupFilePath: latestEnc,
+        recoveryPassword: recPass,
+        operator: payload?.operator || 'Admin',
+      });
+      return { ok: true, relation: 'usb_newer', restored: true, message: 'Synchronization Complete — Updated from USB.', ...res };
+    }
+    const res = localAuthUsb.performUsbBackup({
+      db,
+      userDataDir,
+      safeStorage,
+      usbFolderPath: det.folderPath,
+      recoveryPassword: recPass,
+      backupType: 'two_way_sync',
+      operator: payload?.operator || 'Admin',
+    });
+    return { ok: true, relation: 'local_newer', exported: true, message: 'Synchronization Complete — Safe to Remove USB.', ...res };
+  });
+
+  ipcMain.handle('usbSync:restoreFile', async (_event, payload = {}) => {
+    const userDataDir = app.getPath('userData');
+    return localAuthUsb.performUsbRestore({
+      db,
+      userDataDir,
+      backupFilePath: payload?.filePath || '',
+      recoveryPassword: payload?.recoveryPassword || '',
+      operator: payload?.operator || 'Admin',
+    });
+  });
+
+  ipcMain.handle('usbSync:updateConfig', (_event, payload = {}) => {
+    const dbPath = db.getDbPath?.() || '';
+    const dataDir = dbPath ? path.dirname(dbPath) : path.join(dbBaseDir, 'data');
+    const cur = localAuthUsb.loadSyncState(dataDir);
     const next = {
       ...cur,
-      schoolId,
-      schoolName,
-      localDataRoot: profileRoot,
-      firstLoginCompleted: true,
-      dbVersion: 1,
-      lastRemoteVersion: 0,
+      ...(typeof payload?.autoSyncIntervalMin === 'number' ? { autoSyncIntervalMin: Math.max(1, Number(payload.autoSyncIntervalMin)) } : {}),
     };
-    googleOAuthDrive.saveState(userDataDir, next);
-    return {
-      ok: true,
-      dataRoot: profileRoot,
-      state: googleOAuthDrive.sanitizePublicState(next, userDataDir),
-    };
+    localAuthUsb.saveSyncState(dataDir, next);
+    return { ok: true, syncState: next };
   });
 
-  ipcMain.handle('googleAuth:openDriveFolderUrl', async (_event, folderId = '') => {
-    const id = String(folderId || '').trim();
-    if (!id) return { ok: false };
-    await shell.openExternal(`https://drive.google.com/drive/folders/${encodeURIComponent(id)}`);
-    return { ok: true };
-  });
-
-  ipcMain.handle('googleAuth:checkNewerRemote', async () => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.checkNewerRemoteBackup({ userDataDir, safeStorage });
-  });
-
-  ipcMain.handle('googleAuth:acquireSessionLock', async (_event, opts = {}) => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.acquireSessionLock({ userDataDir, safeStorage, force: Boolean(opts?.force) });
-  });
-
-  ipcMain.handle('googleAuth:heartbeatSessionLock', async () => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.heartbeatSessionLock({ userDataDir, safeStorage });
-  });
-
-  ipcMain.handle('googleAuth:releaseSessionLock', async () => {
-    const userDataDir = app.getPath('userData');
-    return googleOAuthDrive.releaseSessionLock({ userDataDir, safeStorage });
+  ipcMain.handle('usbSync:openFolder', async (_event, folderPath = '') => {
+    if (folderPath && fs.existsSync(folderPath)) {
+      await shell.openPath(folderPath);
+      return { ok: true };
+    }
+    return { ok: false };
   });
 
   ipcMain.handle('system:restoreBackup', async (event) => {
@@ -1281,31 +1285,6 @@ function registerIpcHandlers() {
     triggerAutoUpdateCheck(false);
     infinityFree.pullTeacherAttendanceSafe(db, app.getPath('userData'));
     infinityFree.schedulePortalSync(db, app.getPath('userData'), 1500);
-    googleOAuthDrive.verifyDriveFolderForAccount({
-      userDataDir: app.getPath('userData'),
-      safeStorage,
-    }).then((v) => {
-      if (v && !v.ok && !v.transient && v.reason !== 'not_signed_in' && v.reason !== 'not_configured') {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('googleAuth:folderHealth', v);
-        }
-      }
-    }).catch(() => {});
-    googleOAuthDrive.syncPendingDriveBackup({
-      db,
-      userDataDir: app.getPath('userData'),
-      safeStorage,
-      onStatus: (payload) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('googleAuth:syncStatus', payload);
-        }
-      },
-      onNewerBackup: (remote) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('googleAuth:newerBackup', remote);
-        }
-      },
-    }).catch(() => {});
     return updateState;
   });
   ipcMain.handle('infinity:getConfig', () => infinityFree.loadConfig(app.getPath('userData')));

@@ -120,11 +120,6 @@ function checkTypeScript() {
 
 function checkDistArtifacts(pkg) {
   const ver = pkg.version;
-  const unpackedOAuth = path.join(root, 'release', 'win-unpacked', 'resources', 'data', 'google-oauth-client.json');
-  if (!fs.existsSync(unpackedOAuth)) {
-    fail(`Missing bundled OAuth client in build output: ${unpackedOAuth}`);
-  }
-  ok('Bundled google-oauth-client.json exists in release/win-unpacked/resources/data/');
 
   const exeName = `School-Management-Pro-Setup-${ver}.exe`;
   const exePath = path.join(root, 'release', exeName);
@@ -165,7 +160,6 @@ const pkg = readJson('package.json');
 checkSyntaxInDir('electron');
 checkSyntaxInDir('scripts');
 checkIpcIntegrity();
-checkOAuthClient('data/google-oauth-client.json');
 if (!verifyDist) {
   checkTypeScript();
 } else {
