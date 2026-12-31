@@ -199,6 +199,11 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('googleAuth:newerBackup', handler);
     return () => ipcRenderer.removeListener('googleAuth:newerBackup', handler);
   },
+  onGoogleFolderHealth: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('googleAuth:folderHealth', handler);
+    return () => ipcRenderer.removeListener('googleAuth:folderHealth', handler);
+  },
   restoreBackup: () => ipcRenderer.invoke('system:restoreBackup'),
   restoreBackupBuffer: (payload) => ipcRenderer.invoke('system:restoreBackupBuffer', payload),
   getExamSubjects: (payload) => ipcRenderer.invoke('examSettings:getSubjects', payload),

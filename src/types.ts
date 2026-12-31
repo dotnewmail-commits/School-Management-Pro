@@ -791,7 +791,7 @@ declare global {
       googleDriveRestoreBackup: (payload: string | { fileId?: string; folderId?: string }) => Promise<{ ok: boolean; restoredFile?: string; dbPath?: string; state?: GoogleOAuthState }>;
       googleListDriveFolders: (search?: string) => Promise<Array<{ id: string; name: string; modifiedTime?: string }>>;
       googleCreateDriveFolder: (folderName?: string) => Promise<{ id: string; name: string }>;
-      googleVerifyDriveFolder: (folderId?: string) => Promise<{ ok: boolean; reason?: string; folderId?: string; folderName?: string; message?: string; manifest?: any }>;
+      googleVerifyDriveFolder: (folderId?: string) => Promise<{ ok: boolean; reason?: string; confirmedDeleted?: boolean; transient?: boolean; folderId?: string; folderName?: string; message?: string; manifest?: any }>;
       googleRegisterDriveFolder: (payload: { folderId: string; folderName?: string; schoolName?: string; schoolId?: string; confirmCopy?: boolean }) => Promise<{ ok: boolean; state: GoogleOAuthState }>;
       googleDiscoverBackups: () => Promise<Array<{ folderId: string; folderName: string; schoolId: string; schoolName: string; dbVersion: number; modifiedTime: string; latestFile?: any }>>;
       googleStartNewSchoolDb: (payload?: { schoolName?: string; schoolId?: string }) => Promise<{ ok: boolean; dataRoot: string; state: GoogleOAuthState }>;
@@ -802,6 +802,7 @@ declare global {
       googleReleaseSessionLock: () => Promise<{ ok: boolean; skipped?: boolean; offline?: boolean; error?: string }>;
       onGoogleDriveSyncStatus: (cb: (payload: { status: 'syncing' | 'closing-upload' | 'synced' | 'error'; error?: string; sizeBytes?: number; fileName?: string }) => void) => () => void;
       onGoogleNewerBackup: (cb: (remote: GoogleRemoteBackupInfo) => void) => () => void;
+      onGoogleFolderHealth: (cb: (health: { ok: boolean; reason?: string; confirmedDeleted?: boolean; transient?: boolean; message?: string; folderName?: string }) => void) => () => void;
       restoreBackup: () => Promise<{ canceled?: boolean; ok?: boolean; restoredFrom?: string }>;
       restoreBackupBuffer: (payload: { base64: string; fileName?: string }) => Promise<{ ok: boolean }>;
       getExamSubjects: (payload: { session?: string; class_name?: string; section?: string; group_name?: string }) => Promise<any[]>;

@@ -846,31 +846,99 @@ async function readDriveJsonFile(accessToken, folderId, fileName) {
 
 async function verifyDriveFolder(accessToken, folderId, expectedSchoolId = '', expectedAccountId = '') {
   if (!folderId) {
-    return { ok: false, reason: 'not_configured', message: 'No Google Drive backup folder is selected for this account.' };
+    return {
+      ok: false,
+      reason: 'not_configured',
+      confirmedDeleted: false,
+      transient: false,
+      message: 'No Google Drive backup folder is selected for this account.',
+    };
   }
   const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=id,name,mimeType,trashed,parents,capabilities(canAddChildren,canEdit,canListChildren)`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
-  if (res.status === 404) {
-    return { ok: false, reason: 'missing_or_deleted', message: 'The registered Google Drive backup folder was not found or was deleted.' };
+  let res;
+  try {
+    res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  } catch (netErr) {
+    return {
+      ok: false,
+      reason: 'network_offline',
+      confirmedDeleted: false,
+      transient: true,
+      message: 'Cannot reach Google Drive (offline or network error). Your local database remains safe and backups are queued.',
+      detail: String(netErr?.message || netErr),
+    };
   }
-  const meta = await res.json();
+  if (res.status === 401) {
+    return {
+      ok: false,
+      reason: 'auth_expired',
+      confirmedDeleted: false,
+      transient: false,
+      message: 'Google authentication expired. Please reconnect your Google account.',
+    };
+  }
+  if (res.status === 403) {
+    return {
+      ok: false,
+      reason: 'no_write_permission',
+      confirmedDeleted: false,
+      transient: false,
+      message: 'Your Google account no longer has permission to access this backup folder.',
+    };
+  }
+  if (res.status === 404) {
+    return {
+      ok: false,
+      reason: 'missing_or_deleted',
+      confirmedDeleted: true,
+      transient: false,
+      message: 'Your Google Drive backup folder has been deleted. Your existing local database remains safe. Please select or create a new backup folder to resume automatic backups.',
+    };
+  }
+  let meta;
+  try {
+    meta = await res.json();
+  } catch {
+    return {
+      ok: false,
+      reason: 'inaccessible',
+      confirmedDeleted: false,
+      transient: true,
+      message: 'Google Drive returned an unexpected response. Retrying later.',
+    };
+  }
   if (!res.ok || !meta?.id) {
-    return { ok: false, reason: 'inaccessible', message: meta?.error?.message || 'Cannot access the registered Google Drive folder.' };
+    return {
+      ok: false,
+      reason: 'inaccessible',
+      confirmedDeleted: false,
+      transient: res.status >= 500,
+      message: meta?.error?.message || 'Cannot access the registered Google Drive folder.',
+    };
   }
   if (meta.trashed) {
-    return { ok: false, reason: 'trashed', folderName: meta.name || '', message: `Backup folder "${meta.name}" is in Google Drive Trash. Restore it or select another folder.` };
+    return {
+      ok: false,
+      reason: 'trashed',
+      confirmedDeleted: true,
+      transient: false,
+      folderName: meta.name || '',
+      message: 'Your Google Drive backup folder has been deleted. Your existing local database remains safe. Please select or create a new backup folder to resume automatic backups.',
+    };
   }
   if (meta.mimeType !== 'application/vnd.google-apps.folder') {
-    return { ok: false, reason: 'not_a_folder', message: 'The registered Google Drive ID is not a folder.' };
+    return { ok: false, reason: 'not_a_folder', confirmedDeleted: false, transient: false, message: 'The registered Google Drive ID is not a folder.' };
   }
   if (meta.capabilities && (meta.capabilities.canAddChildren === false || meta.capabilities.canEdit === false)) {
-    return { ok: false, reason: 'no_write_permission', folderName: meta.name || '', message: `Your Google account does not have write permission for "${meta.name}".` };
+    return { ok: false, reason: 'no_write_permission', confirmedDeleted: false, transient: false, folderName: meta.name || '', message: `Your Google account does not have write permission for "${meta.name}".` };
   }
   const manifest = await readDriveJsonFile(accessToken, folderId, MANIFEST_FILE);
   if (manifest && manifest.folderId && manifest.folderId !== folderId) {
     return {
       ok: false,
       reason: 'copied_folder',
+      confirmedDeleted: false,
+      transient: false,
       folderId,
       folderName: meta.name || '',
       manifest,
@@ -881,6 +949,8 @@ async function verifyDriveFolder(accessToken, folderId, expectedSchoolId = '', e
     return {
       ok: false,
       reason: 'school_mismatch',
+      confirmedDeleted: false,
+      transient: false,
       folderId,
       folderName: meta.name || '',
       manifest,
@@ -889,6 +959,8 @@ async function verifyDriveFolder(accessToken, folderId, expectedSchoolId = '', e
   }
   return {
     ok: true,
+    confirmedDeleted: false,
+    transient: false,
     folderId: meta.id,
     folderName: meta.name || '',
     parents: meta.parents || [],
@@ -1626,9 +1698,29 @@ async function createDriveFolderForAccount({ userDataDir, safeStorage, folderNam
 
 async function verifyDriveFolderForAccount({ userDataDir, safeStorage, folderId = '' }) {
   const cur = loadState(userDataDir, safeStorage);
-  const accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  if (!cur.connected || !cur.user?.email) {
+    return { ok: false, reason: 'not_signed_in', confirmedDeleted: false, transient: false, message: 'Google account is not signed in.' };
+  }
+  let accessToken;
+  try {
+    accessToken = await getValidAccessToken(userDataDir, safeStorage);
+  } catch (err) {
+    const msg = String(err?.message || err);
+    const isNet = /fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|network/i.test(msg);
+    return {
+      ok: false,
+      reason: isNet ? 'network_offline' : 'auth_expired',
+      confirmedDeleted: false,
+      transient: isNet,
+      message: isNet ? 'Offline or network unavailable. Local database remains safe.' : msg,
+    };
+  }
   const targetId = folderId || cur.driveFolderId;
-  return verifyDriveFolder(accessToken, targetId, cur.schoolId, cur.accountId);
+  const v = await verifyDriveFolder(accessToken, targetId, cur.schoolId, cur.accountId);
+  if (v.ok && v.folderName && v.folderName !== cur.driveFolderName && !folderId) {
+    saveState(userDataDir, { ...cur, driveFolderName: v.folderName, driveFolderParents: v.parents || [] });
+  }
+  return v;
 }
 
 async function discoverBackupsForAccount({ userDataDir, safeStorage }) {

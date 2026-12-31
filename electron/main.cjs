@@ -1281,6 +1281,16 @@ function registerIpcHandlers() {
     triggerAutoUpdateCheck(false);
     infinityFree.pullTeacherAttendanceSafe(db, app.getPath('userData'));
     infinityFree.schedulePortalSync(db, app.getPath('userData'), 1500);
+    googleOAuthDrive.verifyDriveFolderForAccount({
+      userDataDir: app.getPath('userData'),
+      safeStorage,
+    }).then((v) => {
+      if (v && !v.ok && !v.transient && v.reason !== 'not_signed_in' && v.reason !== 'not_configured') {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('googleAuth:folderHealth', v);
+        }
+      }
+    }).catch(() => {});
     googleOAuthDrive.syncPendingDriveBackup({
       db,
       userDataDir: app.getPath('userData'),

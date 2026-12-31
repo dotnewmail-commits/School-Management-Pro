@@ -145,6 +145,55 @@ async function runTests() {
     const vCopy = await gdrive.verifyDriveFolder('tokB', 'copied-folder-id');
     assert.strictEqual(vCopy.ok, false);
     assert.strictEqual(vCopy.reason, 'copied_folder');
+
+    // 4d. Network outage must NOT report folder deletion
+    global.fetch = async () => { throw new Error('fetch failed: ENOTFOUND www.googleapis.com'); };
+    const vNet = await gdrive.verifyDriveFolder('tokB', 'folder-id-B');
+    assert.strictEqual(vNet.ok, false);
+    assert.strictEqual(vNet.reason, 'network_offline');
+    assert.strictEqual(vNet.transient, true);
+    assert.strictEqual(vNet.confirmedDeleted, false);
+
+    // 4e. 401 auth expired vs 403 lost permission vs 404 confirmed deleted
+    global.fetch = async () => ({ ok: false, status: 401, json: async () => ({}) });
+    const v401 = await gdrive.verifyDriveFolder('tokB', 'folder-id-B');
+    assert.strictEqual(v401.reason, 'auth_expired');
+    assert.strictEqual(v401.confirmedDeleted, false);
+
+    global.fetch = async () => ({ ok: false, status: 403, json: async () => ({}) });
+    const v403 = await gdrive.verifyDriveFolder('tokB', 'folder-id-B');
+    assert.strictEqual(v403.reason, 'no_write_permission');
+    assert.strictEqual(v403.confirmedDeleted, false);
+
+    global.fetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+    const v404 = await gdrive.verifyDriveFolder('tokB', 'folder-id-B');
+    assert.strictEqual(v404.reason, 'missing_or_deleted');
+    assert.strictEqual(v404.confirmedDeleted, true);
+    assert.ok(v404.message.includes('Your Google Drive backup folder has been deleted. Your existing local database remains safe.'));
+
+    // 4f. Recovering Account B to a new folder leaves Account A's folder untouched
+    global.fetch = async (url) => {
+      if (url.includes('/files/new-folder-B?')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            id: 'new-folder-B', name: 'Recovered Beta', mimeType: 'application/vnd.google-apps.folder',
+            trashed: false, capabilities: { canAddChildren: true, canEdit: true },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ files: [] }) };
+    };
+    const regB = await gdrive.registerDriveFolderForAccount({
+      userDataDir: tmpDir,
+      safeStorage,
+      folderId: 'new-folder-B',
+      folderName: 'Recovered Beta',
+    });
+    assert.strictEqual(regB.ok, true);
+    assert.strictEqual(regB.state.driveFolderId, 'new-folder-B');
+    const storeCheck = gdrive.loadStore(tmpDir);
+    assert.strictEqual(storeCheck.accounts['google-sub-A'].driveFolderId, 'folder-id-A', 'Account A folder must remain untouched');
   } finally {
     global.fetch = origFetch;
   }
@@ -153,7 +202,7 @@ async function runTests() {
   const signedOut = gdrive.signOutGoogle(tmpDir, safeStorage);
   assert.strictEqual(signedOut.connected, false);
   const storeAfterOut = gdrive.loadStore(tmpDir);
-  assert.strictEqual(storeAfterOut.accounts['google-sub-B'].driveFolderId, 'folder-id-B');
+  assert.strictEqual(storeAfterOut.accounts['google-sub-B'].driveFolderId, 'new-folder-B');
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log('[PASS] All Google Account Isolation & Drive Folder ID tests passed!');

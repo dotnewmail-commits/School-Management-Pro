@@ -234,6 +234,27 @@ function backupNow() {
     };
   }
   saveDatabase(true);
+  // Maintain independent Weekly & Monthly local recovery backups (isolated from Google Drive)
+  try {
+    if (dbPath && fs.existsSync(dbPath)) {
+      const dataDir = path.dirname(dbPath);
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const startOfYear = new Date(yyyy, 0, 1);
+      const weekNo = String(Math.ceil((((now - startOfYear) / 86400000) + startOfYear.getDay() + 1) / 7)).padStart(2, '0');
+
+      const weeklyDir = path.join(dataDir, 'Weekly_Backups');
+      const monthlyDir = path.join(dataDir, 'Monthly_Backups');
+      fs.mkdirSync(weeklyDir, { recursive: true });
+      fs.mkdirSync(monthlyDir, { recursive: true });
+
+      const weeklyFile = path.join(weeklyDir, `school_${yyyy}-W${weekNo}.db`);
+      const monthlyFile = path.join(monthlyDir, `school_${yyyy}-${mm}.db`);
+      fs.copyFileSync(dbPath, weeklyFile);
+      fs.copyFileSync(dbPath, monthlyFile);
+    }
+  } catch {}
   const health = getBackupHealth();
   return {
     ok: health.lastStatus !== 'error',

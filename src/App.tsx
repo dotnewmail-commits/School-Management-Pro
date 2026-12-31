@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { DriveFolderRecoveryBanner } from './components/DriveFolderRecoveryBanner';
 import {
   LayoutDashboard,
   Wallet,
@@ -967,6 +968,7 @@ export default function App() {
           className={`flex-1 min-h-0 ${(activeTab === 'make-fee-bill' || activeTab === 'fee-collection' || activeTab === 'fee-defaulters' || activeTab === 'fee-register') ? 'overflow-hidden p-1.5 sm:p-2' : 'overflow-y-auto p-3 sm:p-5'} print:bg-white print:p-0 print:overflow-visible`}
           style={{ backgroundColor: 'var(--smp-bg)' }}
         >
+          <DriveFolderRecoveryBanner />
           {activeTab !== 'dashboard' && activeMeta?.parentTab && (
             <div className="flex items-center justify-between gap-2 mb-3 pb-2 border-b border-slate-200/80 text-xs no-print">
               <div className="flex items-center gap-1.5 text-slate-500 flex-wrap">
