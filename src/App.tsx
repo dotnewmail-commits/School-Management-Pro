@@ -830,6 +830,7 @@ export default function App() {
             type="button"
             onClick={() => {
               window.api.usbSyncSyncNow?.().catch(() => {});
+              setIsUnlocked(false);
               try {
                 localStorage.removeItem('smp_unlocked');
                 sessionStorage.removeItem('smp_unlocked');

@@ -263,7 +263,7 @@ function encryptBackupPackage({ dbBuffer, assets = {}, photos = {}, metadata = {
     assets,
     photos,
   };
-  const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'), { level: 1 });
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
   const key = crypto.scryptSync(String(recoveryPassword), salt, 32, { N: 16384, r: 8, p: 1 });
@@ -485,8 +485,59 @@ function findUsbFolderCandidates(driveRoot, preferredRelFolder = 'SchoolManageme
   return candidates;
 }
 
+let cachedUsb = null; // { drive, folderPath, relativeFolder, usbRegistrationId, schoolId }
+
+function syncIncrementalMediaDir(srcDir, destDir) {
+  if (!srcDir || !fs.existsSync(srcDir)) return 0;
+  fs.mkdirSync(destDir, { recursive: true });
+  let copied = 0;
+  for (const name of fs.readdirSync(srcDir)) {
+    const srcFile = path.join(srcDir, name);
+    const destFile = path.join(destDir, name);
+    try {
+      const sStat = fs.statSync(srcFile);
+      if (!sStat.isFile() || sStat.size === 0) continue;
+      if (fs.existsSync(destFile)) {
+        const dStat = fs.statSync(destFile);
+        if (dStat.isFile() && dStat.size === sStat.size) continue;
+      }
+      const tmp = `${destFile}.tmp`;
+      fs.copyFileSync(srcFile, tmp);
+      fs.renameSync(tmp, destFile);
+      copied++;
+    } catch {}
+  }
+  return copied;
+}
+
 async function detectAndVerifyRegisteredUsb(userDataDir, dataDir) {
   const syncState = loadSyncState(dataDir);
+
+  // Fast path (< 1 ms): check cached USB folder without spawning PowerShell
+  if (cachedUsb && syncState.usbRegistrationId && cachedUsb.usbRegistrationId === syncState.usbRegistrationId && cachedUsb.schoolId === syncState.schoolId) {
+    try {
+      const idPath = path.join(cachedUsb.folderPath, USB_IDENTITY_FILE);
+      if (fs.existsSync(idPath)) {
+        const uid = JSON.parse(fs.readFileSync(idPath, 'utf8'));
+        if (uid?.usbRegistrationId === syncState.usbRegistrationId && Number(uid.registrationGeneration || 1) >= Number(syncState.minAcceptedGeneration || 1)) {
+          const manPath = path.join(cachedUsb.folderPath, BACKUP_MANIFEST_FILE);
+          const manifest = fs.existsSync(manPath) ? JSON.parse(fs.readFileSync(manPath, 'utf8')) : null;
+          return {
+            status: 'registered_usb_detected',
+            drive: cachedUsb.drive,
+            folderPath: cachedUsb.folderPath,
+            relativeFolder: cachedUsb.relativeFolder,
+            usbIdentity: uid,
+            manifest,
+            drives: [cachedUsb.drive],
+            syncState,
+          };
+        }
+      }
+    } catch {}
+    cachedUsb = null;
+  }
+
   const drives = await detectRemovableDrives();
   if (drives.length === 0) {
     return { status: 'usb_not_connected', drives: [], syncState };
@@ -540,6 +591,13 @@ async function detectAndVerifyRegisteredUsb(userDataDir, dataDir) {
         syncState.usbRelativeFolder = cand.relativeFolder;
         saveSyncState(dataDir, syncState);
       }
+      cachedUsb = {
+        drive: cand.drive,
+        folderPath: cand.folderPath,
+        relativeFolder: cand.relativeFolder,
+        usbRegistrationId: uid.usbRegistrationId,
+        schoolId: uid.schoolId,
+      };
       return {
         status: 'registered_usb_detected',
         drive: cand.drive,
@@ -633,8 +691,11 @@ function performUsbBackup({ db, userDataDir, safeStorage, usbFolderPath, recover
   const dataDir = path.dirname(snap.dbPath);
   const syncState = refreshLocalRevision(snap.dbPath, dataDir);
   const dbBuffer = fs.readFileSync(snap.dbPath);
-  const assets = collectDirFilesMap(path.join(dataDir, 'assets'));
-  const photos = collectDirFilesMap(path.join(dataDir, 'photos'));
+  // Sync photos & assets incrementally to USB Assets/ folder (zero lag on repeated syncs)
+  syncIncrementalMediaDir(path.join(dataDir, 'assets'), path.join(usbFolderPath, 'Assets', 'assets'));
+  syncIncrementalMediaDir(path.join(dataDir, 'photos'), path.join(usbFolderPath, 'Assets', 'photos'));
+  const assets = {};
+  const photos = {};
 
   const now = new Date();
   const nowIso = now.toISOString();
@@ -742,6 +803,18 @@ async function performUsbRestore({ db, userDataDir, backupFilePath, recoveryPass
   const dataDir = path.dirname(dbPath);
   restoreDirFilesMap(path.join(dataDir, 'assets'), assets);
   restoreDirFilesMap(path.join(dataDir, 'photos'), photos);
+  try {
+    const p1 = path.dirname(backupFilePath);
+    const p2 = path.dirname(p1);
+    const p3 = path.dirname(p2);
+    for (const dir of [p1, p2, p3]) {
+      if (fs.existsSync(path.join(dir, 'Assets'))) {
+        syncIncrementalMediaDir(path.join(dir, 'Assets', 'assets'), path.join(dataDir, 'assets'));
+        syncIncrementalMediaDir(path.join(dir, 'Assets', 'photos'), path.join(dataDir, 'photos'));
+        break;
+      }
+    }
+  } catch {}
 
   const nowIso = new Date().toISOString();
   const curSync = loadSyncState(dataDir);
