@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Eye, EyeOff, Shield, User, Usb, RefreshCw, FolderOpen, FileKey,
-  AlertTriangle, CheckCircle2, KeyRound, Database,
+  Eye, EyeOff, Shield, User, AlertTriangle, CheckCircle2, Database, KeyRound,
 } from 'lucide-react';
 import { SchoolSettings } from '../types';
 
@@ -11,10 +10,8 @@ interface LoginScreenProps {
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) => {
-  const [authStatus, setAuthStatus] = useState<any>(null);
-  const [usbInfo, setUsbInfo] = useState<any>(null);
-  const [checkingUsb, setCheckingUsb] = useState(true);
-  const [appVer, setAppVer] = useState('1.0.45');
+  const [schoolName, setSchoolName] = useState(branding?.school_name || 'School Management Pro');
+  const [appVer, setAppVer] = useState('1.0.48');
 
   const [username, setUsername] = useState(() => {
     try { return localStorage.getItem('smp_remembered_user') || 'admin'; } catch { return 'admin'; }
@@ -26,72 +23,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
   const [infoMsg, setInfoMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const [mode, setMode] = useState<'login' | 'wizard' | 'bootstrap_admin' | 'emergency' | 'register_usb' | 'restore_file' | 'conflict'>('login');
-  const [wizardTab, setWizardTab] = useState<'new' | 'restore'>('new');
-
-  const [schoolName, setSchoolName] = useState(branding?.school_name || 'School Management Pro');
-  const [adminUser, setAdminUser] = useState('admin');
-  const [adminDisplay, setAdminDisplay] = useState('Administrator');
-  const [adminPass, setAdminPass] = useState('');
-  const [recoveryPass, setRecoveryPass] = useState('');
-  const [selectedUsbFolder, setSelectedUsbFolder] = useState('');
-  const [selectedUsbRoot, setSelectedUsbRoot] = useState('');
-  const [selectedBackupFile, setSelectedBackupFile] = useState('');
-  const [conflictData, setConflictData] = useState<any>(null);
-
-  const refreshStatusAndUsb = async () => {
-    setCheckingUsb(true);
+  const refreshStatus = async () => {
     try {
-      const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000));
-      const [st, usb] = await Promise.all([
-        Promise.race([window.api.localAuthStatus(), timeout]),
-        Promise.race([window.api.usbSyncDetect(), timeout]),
-      ]);
-      if (st) {
-        setAuthStatus(st);
-        if (st.schoolName) setSchoolName(st.schoolName);
-        if (!st.hasSchoolData && !st.hasUsers) {
-          setMode('wizard');
-        } else if (st.hasSchoolData && !st.hasUsers) {
-          setMode('bootstrap_admin');
-        }
-      }
-      if (usb) setUsbInfo(usb);
-    } catch (err: any) {
-      setError(err?.message || 'Could not check local database or USB status.');
-    } finally {
-      setCheckingUsb(false);
-    }
+      const st = await window.api?.localAuthStatus?.();
+      if (st?.schoolName) setSchoolName(st.schoolName);
+    } catch {}
   };
 
   useEffect(() => {
-    refreshStatusAndUsb();
+    refreshStatus();
     window.api?.getAppVersion?.().then((v) => {
       if (v?.version) setAppVer(v.version);
     }).catch(() => {});
   }, []);
 
-  const isUsbVerified = usbInfo?.status === 'registered_usb_detected';
-  const usbNotRequiredYet = !authStatus?.syncState?.usbRegistrationId;
-
-  const finishUnlock = (uname: string, isEmergency = false) => {
-    try {
-      if (rememberMe) localStorage.setItem('smp_remembered_user', uname);
-      else localStorage.removeItem('smp_remembered_user');
-      if (isEmergency) sessionStorage.setItem('smp_emergency_session', '1');
-      else sessionStorage.removeItem('smp_emergency_session');
-    } catch {}
-    onUnlock(uname);
-  };
-
   const handleNormalLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setInfoMsg('');
-    if (!isUsbVerified && !usbNotRequiredYet) {
-      setError('Please connect your registered USB backup device to continue, or use Emergency Administrator Access.');
-      return;
-    }
     setSubmitting(true);
     try {
       const res = await window.api.localAuthLogin({ username, password });
@@ -99,16 +48,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
         setError(res?.error || 'Invalid username or password.');
         return;
       }
-      if (isUsbVerified) {
-        const syncRes = await window.api.usbSyncSyncNow({ operator: res.user.username });
-        if (syncRes?.conflict) {
-          setConflictData(syncRes);
-          setMode('conflict');
-          return;
-        }
-        if (syncRes?.message) setInfoMsg(syncRes.message);
-      }
-      finishUnlock(res.user.displayName || res.user.username, false);
+      const display = res.user.displayName || res.user.username;
+      try {
+        if (rememberMe) localStorage.setItem('smp_remembered_user', res.user.username);
+        else localStorage.removeItem('smp_remembered_user');
+        sessionStorage.removeItem('smp_emergency_session');
+      } catch {}
+      onUnlock(display);
     } catch (err: any) {
       setError(err?.message || 'Login failed.');
     } finally {
@@ -116,148 +62,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
     }
   };
 
-  const handleEmergencyLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRestoreLocalBackup = async () => {
     setError('');
-    setSubmitting(true);
+    setInfoMsg('');
     try {
-      const res = await window.api.localAuthEmergencyLogin({ username, password, recoveryPassword: recoveryPass });
-      if (!res?.ok || !res.user) {
-        setError(res?.error || 'Emergency administrator authentication failed.');
-        return;
-      }
-      finishUnlock(res.user.displayName || res.user.username, true);
+      const res = await window.api.restoreBackup?.();
+      if (!res || res.canceled) return;
+      await refreshStatus();
+      setInfoMsg('Local database backup restored successfully. Please sign in.');
     } catch (err: any) {
-      setError(err?.message || 'Emergency access failed.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleBootstrapAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSubmitting(true);
-    try {
-      await window.api.localAuthBootstrapAdmin({ username: adminUser, displayName: adminDisplay, password: adminPass });
-      if (selectedUsbFolder && recoveryPass) {
-        await window.api.usbSyncRegisterUsb({
-          driveRoot: selectedUsbRoot,
-          folderPath: selectedUsbFolder,
-          recoveryPassword: recoveryPass,
-          operator: adminUser,
-        });
-      }
-      setUsername(adminUser);
-      setMode('login');
-      await refreshStatusAndUsb();
-      setInfoMsg('Administrator account created on your existing school database. You can now log in.');
-    } catch (err: any) {
-      setError(err?.message || 'Could not create administrator account.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleCreateNewSchool = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSubmitting(true);
-    try {
-      await window.api.localAuthCreateNewSchool({
-        schoolName,
-        adminUsername: adminUser,
-        adminDisplayName: adminDisplay,
-        adminPassword: adminPass,
-        recoveryPassword: recoveryPass,
-        usbDriveRoot: selectedUsbRoot,
-        usbFolderPath: selectedUsbFolder,
-      });
-      setUsername(adminUser);
-      setMode('login');
-      await refreshStatusAndUsb();
-      setInfoMsg('School database initialized & USB registered. Please sign in.');
-    } catch (err: any) {
-      setError(err?.message || 'Could not create new school.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleRestoreFromFile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (!selectedBackupFile || !recoveryPass) {
-      setError('Select an encrypted backup file and enter your backup recovery password.');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await window.api.localAuthRestoreExistingSchool({
-        backupFilePath: selectedBackupFile,
-        recoveryPassword: recoveryPass,
-      });
-      setMode('login');
-      await refreshStatusAndUsb();
-      setInfoMsg('School database restored & verified! Please log in with your school username and password.');
-    } catch (err: any) {
-      setError(err?.message || 'Failed to decrypt or restore backup.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleRegisterUsb = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (!selectedUsbFolder || !recoveryPass) {
-      setError('Please select a USB folder and enter a backup recovery password.');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const res = await window.api.usbSyncRegisterUsb({
-        driveRoot: selectedUsbRoot,
-        folderPath: selectedUsbFolder,
-        recoveryPassword: recoveryPass,
-        isReplacement: false,
-        operator: username || 'Admin',
-      });
-      setMode('login');
-      await refreshStatusAndUsb();
-      setInfoMsg(res?.message || 'USB registered successfully.');
-    } catch (err: any) {
-      setError(err?.message || 'Could not register USB.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const usbStatusPill = () => {
-    if (checkingUsb) return <span className="text-sky-700 bg-sky-50 border border-sky-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">Checking USB...</span>;
-    switch (usbInfo?.status) {
-      case 'registered_usb_detected':
-        return <span className="text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">USB Verified ({usbInfo.drive?.driveLetter})</span>;
-      case 'adoptable_usb_detected':
-        return <span className="text-sky-700 bg-sky-50 border border-sky-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">School USB Found ({usbInfo.drive?.driveLetter})</span>;
-      case 'usb_id_mismatch':
-        return <span className="text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">USB ID Mismatch ({usbInfo.drive?.driveLetter})</span>;
-      case 'usb_revoked':
-        return <span className="text-red-700 bg-red-50 border border-red-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">Revoked / Old USB</span>;
-      case 'backup_folder_missing':
-        return <span className="text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">USB Folder Missing</span>;
-      case 'unknown_usb_detected':
-        return <span className="text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">Unknown USB</span>;
-      case 'usb_not_registered':
-        return <span className="text-slate-600 bg-slate-100 border border-slate-300 px-2.5 py-0.5 rounded-full text-[11px] font-bold">No USB Registered</span>;
-      default:
-        return <span className="text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">USB Not Connected</span>;
+      setError(err?.message || 'Could not restore local backup file.');
     }
   };
 
   return (
     <div className="min-h-screen w-full flex flex-col md:flex-row bg-white select-none">
-      {/* Left Hero Panel (Restored Classic Teal/Emerald Design) */}
+      {/* Left Hero Panel (Classic Teal/Emerald Design) */}
       <div
         className="relative md:w-[48%] lg:w-[46%] flex flex-col justify-between p-8 sm:p-10 text-white overflow-hidden"
         style={{
@@ -365,13 +185,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
         </div>
 
         <div className="relative z-10 text-xs text-cyan-100/70 hidden md:block">
-          {authStatus?.schoolName || branding?.school_name || 'Local School Workspace'} &bull; Session {branding?.session || '2026-2027'}
+          {schoolName} &bull; Session {branding?.session || '2026-2027'}
         </div>
       </div>
 
       {/* Right Sign-In Form Panel */}
       <div className="flex-1 bg-white flex flex-col justify-between p-6 sm:p-10 overflow-y-auto">
-        <div className="w-full max-w-md mx-auto my-auto space-y-4">
+        <div className="w-full max-w-md mx-auto my-auto space-y-5">
           <div className="text-center space-y-1.5">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
               Welcome Back
@@ -379,14 +199,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
             <p className="text-xs sm:text-sm text-slate-500">
               Sign in to access your local school workspace.
             </p>
-            <div className="pt-1 flex items-center justify-center gap-2 flex-wrap">
-              {usbStatusPill()}
-              {(authStatus?.syncState?.usbRegistrationId || usbInfo?.usbIdentity?.usbRegistrationId) && (
-                <span className="text-[10px] font-mono text-slate-400">
-                  {(authStatus?.syncState?.usbRegistrationId || usbInfo?.usbIdentity?.usbRegistrationId).slice(0, 16)}
-                </span>
-              )}
-            </div>
           </div>
 
           {error && (
@@ -400,279 +212,83 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ branding, onUnlock }) 
             </div>
           )}
 
-          {mode === 'wizard' && (
-            <div className="space-y-3">
-              <div className="flex gap-2 text-xs">
-                <button type="button" onClick={() => setWizardTab('new')} className={`flex-1 py-2 rounded-lg font-bold border ${wizardTab === 'new' ? 'bg-[#1d63ed] text-white border-[#1d63ed]' : 'bg-slate-50 text-slate-700 border-slate-200'}`}>
-                  Create New School
-                </button>
-                <button type="button" onClick={() => setWizardTab('restore')} className={`flex-1 py-2 rounded-lg font-bold border ${wizardTab === 'restore' ? 'bg-amber-600 text-white border-amber-600' : 'bg-slate-50 text-slate-700 border-slate-200'}`}>
-                  Restore Existing School
-                </button>
-              </div>
-              {wizardTab === 'new' ? (
-                <form onSubmit={handleCreateNewSchool} className="space-y-3 text-xs">
-                  <input required value={schoolName} onChange={(e) => setSchoolName(e.target.value)} placeholder="School Name" className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg" />
-                  <div className="grid grid-cols-2 gap-2">
-                    <input required value={adminUser} onChange={(e) => setAdminUser(e.target.value)} placeholder="Admin Username" className="px-3 py-2 border border-slate-300 rounded-lg" />
-                    <input required value={adminDisplay} onChange={(e) => setAdminDisplay(e.target.value)} placeholder="Display Name" className="px-3 py-2 border border-slate-300 rounded-lg" />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input required type="password" value={adminPass} onChange={(e) => setAdminPass(e.target.value)} placeholder="Admin Password" className="px-3 py-2 border border-slate-300 rounded-lg" />
-                    <input required type="password" value={recoveryPass} onChange={(e) => setRecoveryPass(e.target.value)} placeholder="USB Recovery Password" className="px-3 py-2 border border-slate-300 rounded-lg" />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={async () => { const r = await window.api.usbSyncChooseFolder(); if (!r.canceled && r.folderPath) { setSelectedUsbFolder(r.folderPath); setSelectedUsbRoot(r.driveRoot || ''); } }} className="px-3 py-2 bg-slate-100 border border-slate-300 rounded-lg font-semibold flex items-center gap-1.5">
-                      <FolderOpen className="w-3.5 h-3.5" /> Select USB Folder
-                    </button>
-                    <span className="font-mono text-[11px] text-slate-600 truncate">{selectedUsbFolder || 'Optional'}</span>
-                  </div>
-                  <button type="submit" disabled={submitting} className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] text-white text-sm font-bold shadow-sm transition">
-                    {submitting ? 'Creating School...' : 'Initialize School & Register USB'}
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleRestoreFromFile} className="space-y-3 text-xs">
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={async () => { const r = await window.api.usbSyncChooseBackupFile(); if (!r.canceled && r.filePath) setSelectedBackupFile(r.filePath); }} className="px-3 py-2 bg-slate-100 border border-slate-300 rounded-lg font-semibold flex items-center gap-1.5">
-                      <FileKey className="w-3.5 h-3.5" /> Select Encrypted Backup (.enc)
-                    </button>
-                    <span className="font-mono text-[11px] text-slate-600 truncate">{selectedBackupFile || 'No file selected'}</span>
-                  </div>
-                  <input required type="password" value={recoveryPass} onChange={(e) => setRecoveryPass(e.target.value)} placeholder="Backup Recovery Password" className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg" />
-                  <button type="submit" disabled={submitting} className="w-full py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold shadow-sm transition">
-                    {submitting ? 'Decrypting & Restoring...' : 'Restore Existing School Database'}
-                  </button>
-                </form>
-              )}
-            </div>
-          )}
-
-          {mode === 'bootstrap_admin' && (
-            <form onSubmit={handleBootstrapAdmin} className="space-y-3 p-3.5 bg-sky-50 border border-sky-200 rounded-xl text-xs">
-              <div className="font-bold text-sky-900 flex items-center gap-1.5">
-                <Database className="w-4 h-4" /> Set Local Administrator Password
-              </div>
-              <p className="text-[11px] text-sky-800">Existing school records are preserved. Create your local administrator login below.</p>
-              <div className="grid grid-cols-2 gap-2">
-                <input required value={adminUser} onChange={(e) => setAdminUser(e.target.value)} placeholder="Admin Username" className="px-3 py-2 border border-slate-300 rounded-lg bg-white" />
-                <input required type="password" value={adminPass} onChange={(e) => setAdminPass(e.target.value)} placeholder="Admin Password" className="px-3 py-2 border border-slate-300 rounded-lg bg-white" />
-              </div>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={async () => { const r = await window.api.usbSyncChooseFolder(); if (!r.canceled && r.folderPath) { setSelectedUsbFolder(r.folderPath); setSelectedUsbRoot(r.driveRoot || ''); } }} className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold">
-                  Select USB Folder (Optional)
-                </button>
-                {selectedUsbFolder && (
-                  <input type="password" value={recoveryPass} onChange={(e) => setRecoveryPass(e.target.value)} placeholder="Recovery Password" className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg bg-white" />
-                )}
-              </div>
-              <button type="submit" disabled={submitting} className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] text-white text-sm font-bold shadow-sm transition">
-                Save Administrator Account &amp; Continue
-              </button>
-            </form>
-          )}
-
-          {mode === 'login' && (usbInfo?.status === 'adoptable_usb_detected' || usbInfo?.status === 'usb_id_mismatch') && (
-            <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl space-y-2 text-xs">
-              <div className="font-bold text-sky-900">
-                {usbInfo.status === 'usb_id_mismatch' ? 'USB Registration ID Mismatch' : 'Existing Registered School USB Detected'}
-              </div>
-              <p className="text-[11px] text-sky-900">
-                {usbInfo.status === 'usb_id_mismatch'
-                  ? `This PC expects ${usbInfo.localRegistrationId}, connected USB has ${usbInfo.usbIdentity?.usbRegistrationId}.`
-                  : `USB ID: ${usbInfo.usbIdentity?.usbRegistrationId} (${usbInfo.usbIdentity?.schoolName || 'School'}). Enter recovery password to adopt.`}
-              </p>
-              <div className="flex gap-2">
+          <form onSubmit={handleNormalLogin} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Username</label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
-                  type="password"
-                  value={recoveryPass}
-                  onChange={(e) => setRecoveryPass(e.target.value)}
-                  placeholder="Backup Recovery Password"
-                  className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  type="text"
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="admin"
+                  className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showPass ? 'text' : 'password'}
+                  required
+                  autoFocus
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter password"
+                  className="w-full pl-10 pr-10 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
                 <button
                   type="button"
-                  disabled={submitting || !recoveryPass}
-                  onClick={async () => {
-                    setError('');
-                    setSubmitting(true);
-                    try {
-                      const res = await window.api.usbSyncAdoptUsb({
-                        driveRoot: usbInfo.drive?.rootPath,
-                        folderPath: usbInfo.folderPath,
-                        recoveryPassword: recoveryPass,
-                        operator: username || 'Admin',
-                      });
-                      setRecoveryPass('');
-                      setInfoMsg(res?.message || 'USB adopted on this computer.');
-                      await refreshStatusAndUsb();
-                    } catch (err: any) {
-                      setError(err?.message || 'Could not adopt USB.');
-                    } finally {
-                      setSubmitting(false);
-                    }
-                  }}
-                  className="px-3 py-1.5 bg-[#1d63ed] text-white rounded-lg font-bold"
+                  onClick={() => setShowPass((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  title={showPass ? 'Hide password' : 'Show password'}
                 >
-                  Adopt USB
+                  {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
-          )}
 
-          {mode === 'login' && (
-            <form onSubmit={handleNormalLogin} className="space-y-4">
-              {!isUsbVerified && !usbNotRequiredYet && (
-                <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs font-semibold flex items-center gap-2">
-                  <Usb className="w-4 h-4 shrink-0 text-amber-700" />
-                  <span>Please connect your registered USB backup device to continue.</span>
-                </div>
-              )}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">Username</label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    required
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] focus:border-[#1d63ed] text-slate-900"
-                    placeholder="Enter your username"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">Password</label>
-                <div className="relative">
-                  <input
-                    required
-                    type={showPass ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full pl-3.5 pr-10 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d63ed] focus:border-[#1d63ed] text-slate-900"
-                    placeholder="Enter your password"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPass((v) => !v)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                    tabIndex={-1}
-                  >
-                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+            <div className="flex items-center justify-between text-xs">
+              <label className="flex items-center gap-2 text-slate-600 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
-                  className="w-4 h-4 accent-[#1d63ed] rounded"
+                  className="rounded border-slate-300"
                 />
-                Remember me
+                Remember username
               </label>
-
-              <button
-                type="submit"
-                disabled={submitting || (!isUsbVerified && !usbNotRequiredYet)}
-                className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] disabled:opacity-50 text-white text-sm font-bold shadow-sm transition"
-              >
-                {submitting ? 'Verifying & Synchronizing...' : 'Sign In Offline'}
-              </button>
-            </form>
-          )}
-
-          {mode === 'emergency' && (
-            <form onSubmit={handleEmergencyLogin} className="space-y-3 p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs">
-              <div className="font-bold text-rose-900 flex items-center gap-1.5">
-                <KeyRound className="w-4 h-4" /> Emergency Administrator Access
-              </div>
-              <input required value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Administrator Username" className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white" />
-              <input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Administrator Password" className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white" />
-              <input type="password" value={recoveryPass} onChange={(e) => setRecoveryPass(e.target.value)} placeholder="Backup Recovery Password" className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white" />
-              <div className="flex gap-2">
-                <button type="submit" disabled={submitting} className="flex-1 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold">Grant Emergency Access</button>
-                <button type="button" onClick={() => setMode('login')} className="px-4 py-2 bg-white border border-slate-300 rounded-lg font-semibold">Cancel</button>
-              </div>
-            </form>
-          )}
-
-          {mode === 'register_usb' && (
-            <form onSubmit={handleRegisterUsb} className="space-y-3 p-3.5 bg-sky-50 border border-sky-200 rounded-xl text-xs">
-              <div className="font-bold text-sky-900">Register / Select USB Backup Folder</div>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={async () => { const r = await window.api.usbSyncChooseFolder(); if (!r.canceled && r.folderPath) { setSelectedUsbFolder(r.folderPath); setSelectedUsbRoot(r.driveRoot || ''); } }} className="px-3 py-2 bg-white border border-slate-300 rounded-lg font-semibold">
-                  Select USB Folder
-                </button>
-                <span className="font-mono text-[11px] text-slate-700 truncate">{selectedUsbFolder || 'No folder selected'}</span>
-              </div>
-              <input required type="password" value={recoveryPass} onChange={(e) => setRecoveryPass(e.target.value)} placeholder="Backup Recovery Password" className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white" />
-              <div className="flex gap-2">
-                <button type="submit" disabled={submitting} className="flex-1 py-2 bg-[#1d63ed] text-white rounded-lg font-bold">Register USB</button>
-                <button type="button" onClick={() => setMode('login')} className="px-4 py-2 bg-white border border-slate-300 rounded-lg font-semibold">Cancel</button>
-              </div>
-            </form>
-          )}
-
-          {mode === 'restore_file' && (
-            <form onSubmit={handleRestoreFromFile} className="space-y-3 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs">
-              <div className="font-bold text-amber-900">Restore from Encrypted USB Backup</div>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={async () => { const r = await window.api.usbSyncChooseBackupFile(); if (!r.canceled && r.filePath) setSelectedBackupFile(r.filePath); }} className="px-3 py-2 bg-white border border-slate-300 rounded-lg font-semibold">
-                  Select .backup.enc File
-                </button>
-                <span className="font-mono text-[11px] text-slate-700 truncate">{selectedBackupFile || 'No file selected'}</span>
-              </div>
-              <input required type="password" value={recoveryPass} onChange={(e) => setRecoveryPass(e.target.value)} placeholder="Backup Recovery Password" className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white" />
-              <div className="flex gap-2">
-                <button type="submit" disabled={submitting} className="flex-1 py-2 bg-amber-600 text-white rounded-lg font-bold">Decrypt &amp; Restore</button>
-                <button type="button" onClick={() => setMode('login')} className="px-4 py-2 bg-white border border-slate-300 rounded-lg font-semibold">Cancel</button>
-              </div>
-            </form>
-          )}
-
-          {mode === 'conflict' && conflictData && (
-            <div className="space-y-3 p-3.5 bg-amber-50 border border-amber-300 rounded-xl text-xs">
-              <div className="font-bold text-amber-900">Database Synchronization Conflict</div>
-              <p className="text-[11px] text-amber-900">Both computers contain independent changes. Choose which version to keep:</p>
-              <div className="flex gap-2">
-                <button type="button" onClick={async () => { await window.api.usbSyncSyncNow({ resolution: 'use_usb', operator: username }); finishUnlock(username); }} className="flex-1 py-2 bg-amber-600 text-white rounded-lg font-bold">Use USB Database</button>
-                <button type="button" onClick={async () => { await window.api.usbSyncSyncNow({ resolution: 'use_local', operator: username }); finishUnlock(username); }} className="flex-1 py-2 bg-[#1d63ed] text-white rounded-lg font-bold">Keep This PC &amp; Update USB</button>
-              </div>
+              <span className="text-[11px] text-slate-400">
+                Default: <span className="font-mono text-slate-500">admin / 1234</span>
+              </span>
             </div>
-          )}
 
-          {/* Compact USB Controls */}
-          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-center gap-2 text-[11px]">
-            <button type="button" onClick={refreshStatusAndUsb} disabled={checkingUsb} className="px-2.5 py-1 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg font-semibold flex items-center gap-1 text-slate-700">
-              <RefreshCw className={`w-3 h-3 ${checkingUsb ? 'animate-spin' : ''}`} /> Detect USB
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 rounded-lg bg-[#1d63ed] hover:bg-[#1552cc] text-white font-semibold text-sm shadow-sm transition disabled:opacity-50"
+            >
+              {submitting ? 'Signing in...' : 'Login'}
             </button>
-            <button type="button" onClick={() => setMode('register_usb')} className="px-2.5 py-1 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg font-semibold flex items-center gap-1 text-slate-700">
-              <Usb className="w-3 h-3" /> USB Folder
-            </button>
-            <button type="button" onClick={() => setMode('restore_file')} className="px-2.5 py-1 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg font-semibold flex items-center gap-1 text-slate-700">
-              <FileKey className="w-3 h-3" /> Backup File
-            </button>
-            <button type="button" onClick={() => setMode('emergency')} className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-semibold">
-              Emergency Access
-            </button>
-          </div>
+          </form>
 
-          <div className="text-center text-xs text-slate-500">
-            Need help?{' '}
-            <a href="https://wa.me/923244201147" target="_blank" rel="noreferrer" className="text-[#1d63ed] font-semibold hover:underline">
-              Contact System Admin
-            </a>{' '}
-            &bull; Version {appVer} Local
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-center">
+            <button
+              type="button"
+              onClick={handleRestoreLocalBackup}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold flex items-center gap-1.5 transition"
+            >
+              <Database className="w-3.5 h-3.5 text-slate-500" /> Restore Local Backup (.db)
+            </button>
           </div>
         </div>
 
-        {/* Classic Footer */}
-        <div className="pt-6 text-center text-xs font-semibold text-slate-900">
-          Developed by Danish Ishaque &nbsp;|&nbsp; Drop Solutions &nbsp;|&nbsp; +92 324 4201147
+        <div className="pt-6 text-center text-[11px] text-slate-400">
+          Offline Local Database &bull; v{appVer}
         </div>
       </div>
     </div>

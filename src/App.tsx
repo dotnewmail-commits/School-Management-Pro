@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Usb } from 'lucide-react';
+import { CheckCircle2 } from 'lucide-react';
 import {
   LayoutDashboard,
   Wallet,
@@ -191,78 +191,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isUnlocked || isStandaloneSubWindow) return;
-    let timer: any = null;
-    let lastSyncAttempt = 0;
-    const pollUsb = async () => {
-      try {
-        const det = await window.api.usbSyncDetect?.();
-        if (!det) return;
-        const hasRegisteredUsb = Boolean(det.syncState?.usbRegistrationId);
-        const isEmergency = (() => {
-          try { return sessionStorage.getItem('smp_emergency_session') === '1'; } catch { return false; }
-        })();
-
-        // Automatically log out when the registered USB is disconnected
-        if (hasRegisteredUsb && !isEmergency && det.status !== 'registered_usb_detected') {
-          try {
-            await window.api.backupNow?.().catch(() => null);
-            localStorage.removeItem('smp_unlocked');
-            sessionStorage.removeItem('smp_unlocked');
-          } catch {}
-          setDriveSyncStatus('idle');
-          setIsUnlocked(false);
-          showToast('Registered USB disconnected — logged out for security.', 'info');
-          return;
-        }
-
-        if (det.status === 'registered_usb_detected') {
-          const now = Date.now();
-          const intervalMs = Math.max(1, Number(det.syncState?.autoSyncIntervalMin || 5)) * 60 * 1000;
-          if (det.syncState?.hasLocalChanges && now - lastSyncAttempt >= intervalMs) {
-            lastSyncAttempt = now;
-            setDriveSyncStatus('syncing');
-            const res = await window.api.usbSyncSyncNow?.();
-            if (res?.ok) {
-              setDriveSyncStatus('synced');
-            } else if (res?.conflict) {
-              setDriveSyncStatus('error');
-            } else {
-              setDriveSyncStatus('pending');
-            }
-          } else if (!det.syncState?.hasLocalChanges) {
-            setDriveSyncStatus('synced');
-          }
-        } else if (det.syncState?.hasLocalChanges) {
-          setDriveSyncStatus('pending');
-        } else {
-          setDriveSyncStatus('idle');
-        }
-      } catch {}
-    };
-    const unsubProg = window.api.onUsbSyncProgress?.((p) => {
-      if (p?.modal === false) {
-        setSyncModalOverlay(null);
-        return;
-      }
-      if (p?.stage) {
-        setUsbSyncProgress({ stage: p.stage, percent: p.percent });
-        if (p.modal) {
-          setSyncModalOverlay({
-            title: p.title || 'Saving & Synchronizing PC and USB',
-            stage: p.stage,
-            percent: p.percent,
-          });
-        } else {
-          setSyncModalOverlay((prev) => (prev ? { ...prev, stage: p.stage, percent: p.percent } : prev));
-        }
-      }
-    });
-    pollUsb();
-    timer = setInterval(pollUsb, 5000);
-    return () => {
-      if (unsubProg) unsubProg();
-      if (timer) clearInterval(timer);
-    };
+    setDriveSyncStatus('synced');
   }, [isUnlocked]);
 
   useEffect(() => {
@@ -493,30 +422,21 @@ export default function App() {
           setDriveSyncStatus('syncing');
           setDriveShortcutOverlay({
             status: 'updating',
-            message: 'Synchronizing encrypted backup with registered USB...',
+            message: 'Saving local database backup...',
           });
           (async () => {
             try {
-              await window.api.backupNow?.().catch(() => null);
-              const res = await window.api.usbSyncSyncNow?.();
-              if (res?.ok) {
-                setDriveSyncStatus('synced');
-                setDriveShortcutOverlay({
-                  status: 'success',
-                  message: res.message || 'USB synchronization complete — Safe to Remove USB!',
-                });
-                showToast(res.message || 'USB synchronization complete!', 'success');
-                setTimeout(() => setDriveShortcutOverlay(null), 2200);
-              } else {
-                setDriveSyncStatus(res?.conflict ? 'error' : 'pending');
-                const errMsg = res?.message || 'Connect your registered USB drive to synchronize.';
-                setDriveShortcutOverlay({ status: 'error', message: errMsg });
-                showToast(errMsg, 'error');
-                setTimeout(() => setDriveShortcutOverlay(null), 3500);
-              }
+              const res = await window.api.backupNow?.();
+              setDriveSyncStatus('synced');
+              setDriveShortcutOverlay({
+                status: 'success',
+                message: res?.dailyPath ? `Local backup saved: ${res.dailyPath}` : 'Local database backup saved!',
+              });
+              showToast('Local database backup saved!', 'success');
+              setTimeout(() => setDriveShortcutOverlay(null), 2200);
             } catch (err: any) {
               setDriveSyncStatus('error');
-              const errMsg = err?.message || 'USB synchronization failed.';
+              const errMsg = err?.message || 'Local backup failed.';
               setDriveShortcutOverlay({ status: 'error', message: errMsg });
               showToast(errMsg, 'error');
               setTimeout(() => setDriveShortcutOverlay(null), 3500);
@@ -745,44 +665,16 @@ export default function App() {
           </span>
         </div>
         <div className="text-xs text-slate-200 flex items-center gap-2 shrink-0">
-          {/* Local & USB Sync Status Pill */}
-          {driveSyncStatus === 'syncing' ? (
-            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-300/30 text-sky-100 text-[11px] font-semibold">
-              <RefreshCw className="w-3 h-3 animate-spin text-sky-300" />
-              <span className="hidden md:inline">
-                {usbSyncProgress ? `${usbSyncProgress.stage} (${usbSyncProgress.percent}%)` : 'Checking USB...'}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  window.api.usbSyncCancel?.().catch(() => {});
-                  setDriveSyncStatus('pending');
-                  setUsbSyncProgress(null);
-                }}
-                className="ml-1 px-1 rounded hover:bg-white/20 text-sky-200 font-bold"
-                title="Cancel USB Sync"
-              >
-                ×
-              </button>
-            </span>
-          ) : driveSyncStatus === 'synced' ? (
-            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-300/30 text-emerald-100 text-[11px] font-semibold">
-              <Usb className="w-3 h-3 text-emerald-300" />
-              <span className="hidden md:inline">USB Synced</span>
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setActiveTab('settings')}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-300/30 text-amber-100 text-[11px] font-semibold transition"
-              title="Open Local & USB Backup Settings"
-            >
-              <Usb className="w-3 h-3 text-amber-300" />
-              <span className="hidden md:inline">
-                {driveSyncStatus === 'error' ? 'USB Sync Conflict' : driveSyncStatus === 'pending' ? 'Local Changes Pending USB' : 'Local Data Saved — USB Not Connected'}
-              </span>
-            </button>
-          )}
+          {/* Local Backup Status Pill */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('settings')}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-300/30 text-emerald-100 text-[11px] font-semibold transition"
+            title="Open Local Backup & User Settings"
+          >
+            <CheckCircle2 className="w-3 h-3 text-emerald-300" />
+            <span className="hidden md:inline">Local Backup Ready</span>
+          </button>
           {/* New User Interactive Guide */}
           <button
             type="button"
@@ -866,25 +758,17 @@ export default function App() {
             type="button"
             onClick={async () => {
               setSyncModalOverlay({
-                title: 'Logging Out — Syncing PC & USB',
-                stage: 'Saving database to PC...',
-                percent: 10,
+                title: 'Logging Out',
+                stage: 'Saving local database backup...',
+                percent: 40,
               });
               try {
                 await window.api.backupNow?.().catch(() => null);
                 setSyncModalOverlay({
-                  title: 'Logging Out — Syncing PC & USB',
-                  stage: 'Checking registered USB...',
-                  percent: 20,
+                  title: 'Logging Out',
+                  stage: 'Local database saved!',
+                  percent: 100,
                 });
-                const res = await window.api.usbSyncSyncNow?.().catch(() => null);
-                if (res?.ok) {
-                  setSyncModalOverlay({
-                    title: 'Logging Out — Syncing PC & USB',
-                    stage: res.message || 'Synchronization complete!',
-                    percent: 100,
-                  });
-                }
               } finally {
                 setTimeout(() => {
                   setSyncModalOverlay(null);
@@ -894,11 +778,11 @@ export default function App() {
                   } catch {}
                   setSessionLockedByOther(null);
                   setIsUnlocked(false);
-                }, 350);
+                }, 250);
               }
             }}
             className="px-2 py-1 rounded-lg bg-white/10 hover:bg-rose-500/80 border border-white/15 text-slate-100 flex items-center gap-1 text-xs font-semibold transition"
-            title="Log Out & Sync PC + USB"
+            title="Log Out"
           >
             <Lock className="w-3.5 h-3.5" />
           </button>

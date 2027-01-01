@@ -119,84 +119,13 @@ function createWindow() {
     }
 
     const dbPath = db.getDbPath?.();
-    if (!dbPath || !fs.existsSync(dbPath)) {
-      finishCloseCleanup();
-      return;
-    }
-    const dataDir = path.dirname(dbPath);
-    const syncState = localAuthUsb.refreshLocalRevision(dbPath, dataDir);
-    if (!syncState.hasLocalChanges || !syncState.usbRegistrationId) {
-      finishCloseCleanup();
-      return;
-    }
-
-    event.preventDefault();
-    isBackingUpOnClose = true;
-    const userDataDir = app.getPath('userData');
-    const finishAndClose = () => {
-      isBackingUpOnClose = false;
-      allowCloseAfterBackup = true;
+    if (dbPath && fs.existsSync(dbPath)) {
       try {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          finishCloseCleanup();
-          mainWindow.close();
-        }
+        db.saveDatabase(true);
+        db.backupNow();
       } catch {}
-    };
-
-    const tryUsbCloseSync = async () => {
-      try {
-        const det = await localAuthUsb.detectAndVerifyRegisteredUsb(userDataDir, dataDir);
-        if (det.status === 'registered_usb_detected' && det.folderPath) {
-          const profCfg = localAuthUsb.loadProfilesConfig(userDataDir);
-          const recPass = localAuthUsb.unprotectLocalSecret(profCfg.schools?.[syncState.schoolId]?.recoveryEnc || '', safeStorage);
-          if (recPass) {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('usbSync:progress', { stage: 'Saving to PC & Preparing USB Backup...', percent: 10, modal: true, title: 'Closing Software — Syncing PC & USB' });
-            }
-            await localAuthUsb.performUsbBackupAsync({
-              db,
-              userDataDir,
-              usbFolderPath: det.folderPath,
-              recoveryPassword: recPass,
-              backupType: 'auto_on_close',
-              operator: 'AutoClose',
-              onProgress: (p) => {
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                  mainWindow.webContents.send('usbSync:progress', { ...p, modal: true, title: 'Closing Software — Syncing PC & USB' });
-                }
-              },
-            });
-            finishAndClose();
-            return;
-          }
-        }
-        const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-        const choice = await dialog.showMessageBox(win, {
-          type: 'warning',
-          title: 'Unsynchronized Local Changes',
-          message: 'You have unsynchronized local changes. Please connect your registered USB to transfer your latest work.',
-          detail: 'Your data is saved safely on this computer. Connect your registered USB and click Retry, or close without USB synchronization.',
-          buttons: ['Connect USB & Retry', 'Close Without USB Backup', 'Cancel'],
-          defaultId: 0,
-          cancelId: 2,
-          noLink: true,
-        });
-        if (choice.response === 0) {
-          await tryUsbCloseSync();
-        } else if (choice.response === 1) {
-          finishAndClose();
-        } else {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('usbSync:progress', { stage: '', percent: 0, modal: false });
-          }
-          isBackingUpOnClose = false;
-        }
-      } catch {
-        finishAndClose();
-      }
-    };
-    tryUsbCloseSync();
+    }
+    finishCloseCleanup();
   });
 
   mainWindow.on('closed', () => {
@@ -314,6 +243,7 @@ app.whenReady().then(async () => {
     copyMissingDirFiles(path.join(process.resourcesPath, 'data', 'photos'), path.join(dbBaseDir, 'data', 'photos'));
   }
   await db.initDatabase(dbBaseDir);
+  try { localAuthUsb.ensureDefaultAdminUser(db); } catch {}
   db.backupNow();
   infinityFree.startAutoAttendancePull(db, app.getPath('userData'));
 
@@ -915,6 +845,7 @@ function registerIpcHandlers() {
     const userDataDir = app.getPath('userData');
     const dbPath = db.getDbPath?.() || '';
     const dataDir = dbPath ? path.dirname(dbPath) : path.join(dbBaseDir, 'data');
+    try { localAuthUsb.ensureDefaultAdminUser(db); } catch {}
     const hasUsers = localAuthUsb.hasAnyLocalUsers(db);
     let schoolName = 'School Management Pro';
     let studentCount = 0;

@@ -144,8 +144,21 @@ function createLocalUser(db, { username, displayName, role = 'staff', permission
   return db.queryOne('SELECT id, username, display_name, role, permissions_json, is_active, last_login_at, created_at FROM local_users WHERE LOWER(username) = ?', [uname]);
 }
 
-function authenticateLocalUser(db, { username, password, schoolId = '', computerId = '', usbId = '' }) {
+function ensureDefaultAdminUser(db) {
   ensureLocalAuthTables(db);
+  if (hasAnyLocalUsers(db)) return false;
+  createLocalUser(db, {
+    username: 'admin',
+    displayName: 'Administrator',
+    role: 'admin',
+    permissions: ['*'],
+    password: '1234',
+  });
+  return true;
+}
+
+function authenticateLocalUser(db, { username, password, schoolId = '', computerId = '', usbId = '' }) {
+  ensureDefaultAdminUser(db);
   const uname = String(username || '').trim().toLowerCase();
   if (!uname || !password) {
     return { ok: false, error: 'Please enter both username and password.' };
@@ -194,7 +207,7 @@ function authenticateLocalUser(db, { username, password, schoolId = '', computer
 }
 
 function listLocalUsers(db) {
-  ensureLocalAuthTables(db);
+  ensureDefaultAdminUser(db);
   return db.queryAll('SELECT id, username, display_name, role, permissions_json, is_active, failed_attempts, locked_until, last_login_at, created_at, updated_at FROM local_users ORDER BY role ASC, username ASC')
     .map((u) => {
       let permissions = [];
@@ -1192,6 +1205,7 @@ module.exports = {
   hashPassword,
   verifyPassword,
   ensureLocalAuthTables,
+  ensureDefaultAdminUser,
   logAuthAudit,
   hasAnyLocalUsers,
   createLocalUser,

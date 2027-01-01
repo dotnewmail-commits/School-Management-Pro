@@ -799,6 +799,10 @@ export const Settings: React.FC = () => {
                   showToast('Password / PIN cannot be empty.', 'error');
                   return;
                 }
+                if (p.length < 4) {
+                  showToast('Password must be at least 4 characters.', 'error');
+                  return;
+                }
                 if (p !== confirmPassword.trim()) {
                   showToast('New Password and Confirm Password do not match.', 'error');
                   return;
@@ -806,6 +810,39 @@ export const Settings: React.FC = () => {
                 const next = { ...settings, admin_name: u, security_pin: p };
                 setSettings(next);
                 await window.api.updateSettings(next);
+                try {
+                  const usersList = await window.api.localAuthListUsers?.();
+                  const unameLower = u.toLowerCase();
+                  const existingUser = Array.isArray(usersList)
+                    ? (usersList.find((usr: any) => String(usr.username || '').toLowerCase() === unameLower)
+                      || usersList.find((usr: any) => String(usr.username || '').toLowerCase() === 'admin' || usr.role === 'admin'))
+                    : null;
+                  if (existingUser) {
+                    await window.api.localAuthUpdateUser?.({
+                      id: existingUser.id,
+                      displayName: u,
+                      isActive: true,
+                      newPassword: p,
+                    });
+                    if (String(existingUser.username || '').toLowerCase() !== unameLower) {
+                      await window.api.localAuthCreateUser?.({
+                        username: u,
+                        displayName: u,
+                        role: 'admin',
+                        permissions: ['*'],
+                        password: p,
+                      }).catch(() => {});
+                    }
+                  } else {
+                    await window.api.localAuthCreateUser?.({
+                      username: u,
+                      displayName: u,
+                      role: 'admin',
+                      permissions: ['*'],
+                      password: p,
+                    });
+                  }
+                } catch {}
                 try {
                   localStorage.setItem('smp_remembered_user', u);
                   localStorage.setItem('smp_offline_creds_set', '1');
